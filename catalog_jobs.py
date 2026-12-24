@@ -1198,6 +1198,47 @@ class CatalogJobs:
                 'SELECT 1 FROM catalog_deleted_direct_revisions WHERE owner=? AND revision=?',
                 (owner,revision)).fetchone()
 
+    def panel_list_source(self,db,device,owner):
+        """Resolve only the authorized slot's real saved origin, never infer
+        a URL from stream items. The HTTP caller verifies owner and MAC password.
+        """
+        if not owner or (owner!=device and not db.execute(
+                'SELECT 1 FROM device_playlists WHERE device=? AND id=?',(device,owner)).fetchone()):
+            raise ValueError('Lista não vinculada ao cliente')
+        if self._removed_owner(db,owner):
+            raise ValueError('Lista excluída')
+        active=self._active(db,owner)
+        if active:
+            if active['mode']=='xtream':
+                row=db.execute('SELECT source FROM direct_playlists WHERE owner=? AND revision=?',(owner,active['id'])).fetchone()
+                if not row:return None
+                conf=json.loads(self.vault.open(row[0],'direct:'+owner+':'+active['id']))
+                # Standard M3U link derived from the actual stored Xtream access.
+                # It is labeled as generated, not presented as the exact original.
+                base=base_url(conf['base'])
+                url=base+'/get.php?'+provider_query(dict(conf['auth'],type='m3u_plus',output=conf.get('output','mpegts')))
+                validate_url(url)
+                return url,'xtream'
+            row=db.execute('SELECT source FROM m3u_refresh_sources WHERE owner=? AND revision=?',(owner,active['id'])).fetchone()
+            if not row:return None
+            url=self.vault.open(row[0],'m3u:'+owner+':'+active['id'])
+            validate_url(url)
+            return url,'saved'
+        latest=self._latest_job(db,owner)
+        if not latest:return None
+        if latest['state']=='failed':
+            source,url,_=self._panel_retry_data(db,owner,latest['id'])
+            if source and source==url and not source.startswith('{'):
+                return url,'failed'
+        elif latest['state'] in ('queued','running'):
+            row=db.execute('SELECT source FROM import_jobs WHERE owner=? AND id=?',(owner,latest['id'])).fetchone()
+            if row and row[0]:
+                source=self.vault.open(row[0],'job:'+owner+':'+latest['id'])
+                if not source.startswith('{'):
+                    validate_url(source)
+                    return source,'pending'
+        return None
+
     def direct_source(self,owner):
         with self.store.connect() as db:
             db.execute('BEGIN')

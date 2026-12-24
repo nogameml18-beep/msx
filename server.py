@@ -124,7 +124,7 @@ _API_SCOPE={'/api/admin/login':'login','/api/device/register':'register',
     '/api/device/catalog/search':'search','/api/device/xtream/search':'search',
     '/api/admin/catalog/file-prepare':'m3u_file','/api/admin/catalog/file-chunk':'m3u_file',
     '/api/admin/catalog/file-finish':'m3u_file','/api/admin/catalog/file-status':'m3u_file','/api/admin/catalog/file-abort':'m3u_file',
-    '/api/admin/catalog/file-url':'m3u_file','/api/device/m3u-link/open':'m3u_file',
+    '/api/admin/playlist-access':'m3u_file','/api/admin/catalog/file-url':'m3u_file','/api/device/m3u-link/open':'m3u_file',
     '/api/device/m3u-link/chunk':'m3u_file','/api/device/m3u-link/finish':'m3u_file',
     '/api/device/m3u-link/status':'m3u_file','/api/device/m3u-link/abort':'m3u_file'}
 _APP_LOG=logging.getLogger('whovision')
@@ -15342,7 +15342,18 @@ class Handler(BaseHTTPRequestHandler):
         raise ValueError('Cadastro ocupado. Tente novamente.')
 
     @staticmethod
+    def refuse_other_mac_owner(db,identity,code):
+        if identity['role']!='reseller' or Handler.client_access(identity,code,db):
+            return
+        row=db.execute("""SELECT d.code FROM devices d LEFT JOIN client_meta m ON m.code=d.code
+            WHERE d.code=? AND (m.code IS NOT NULL OR d.expires>0 OR d.name!='' OR d.playlist!='[]')""",(code,)).fetchone()
+        if row:
+            raise PermissionError('MAC já cadastrado por outro usuário.')
+
+    @staticmethod
     def create_android_device(db,identity,code,mac):
+        existing=operator_device_code(db,mac)
+        Handler.refuse_other_mac_owner(db,identity,existing)
         # Recheck both namespaces after staging the M3U, under the write lock.
         if db.execute('SELECT 1 FROM devices WHERE code IN (?,?) UNION ALL '
                       'SELECT 1 FROM android_device_cloud WHERE native_mac IN (?,?)',
@@ -15358,6 +15369,8 @@ class Handler(BaseHTTPRequestHandler):
                       ON CONFLICT(device) DO UPDATE SET native_mac=excluded.native_mac''',(code,mac))
 
     def authorize_paid_activation(self,db,identity,code,data):
+        self.rate_panel_activation(code)
+        self.refuse_other_mac_owner(db,identity,code)
         if not self.client_access(identity,code,db):raise PermissionError('Cliente não autorizado')
         self.require_mac_password(db,identity,code,data)
         if identity['role']=='reseller' and not credits.monthly_enabled(db,identity['group_id']):
@@ -15507,6 +15520,8 @@ class Handler(BaseHTTPRequestHandler):
             return bool(isinstance(request,str) and db.execute(
                 'SELECT 1 FROM monthly_operations WHERE request_id=?',(request,)).fetchone())
         def authorize(db):
+            self.rate_panel_activation(code)
+            self.refuse_other_mac_owner(db,identity,code)
             if not self.client_access(identity,code,db):raise PermissionError('Cliente não autorizado')
             self.require_mac_password(db,identity,code,data)
             if identity['role']=='reseller':
@@ -17954,7 +17969,7 @@ class Handler(BaseHTTPRequestHandler):
                     # The MAC is an identifier, not proof of possession. Once a
                     # session exists, opening by MAC alone must not rotate the
                     # token and drop the legitimate device. The way back is
-                    # provider credentials, a recovery code or panel release.
+                    # provider credentials or the device's existing secure recovery proof.
                     return self.send(409,{'state':'session_active',
                         'message':'Este MAC já tem uma sessão ativa. Para reconectar este aparelho, entre com o código do provedor, usuário e senha da sua lista.'},
                         headers={'Cache-Control':'no-store'})
@@ -18314,6 +18329,8 @@ class Handler(BaseHTTPRequestHandler):
                     c.execute('BEGIN IMMEDIATE')
                     code,new_mac=self.activation_target(c,d.get('code',''))
                     if new_mac:self.create_android_device(c,identity,code,new_mac)
+                    self.rate_panel_activation(code)
+                    self.refuse_other_mac_owner(c,identity,code)
                     if not self.client_access(identity,code,c):return self.send(403,{'error':'Cliente não autorizado'})
                     phone=customer_wa.normalize(d['customer_whatsapp']) if 'customer_whatsapp' in d else None
                     if not code and android_cloud.normalize_mac(d.get('code')):return self.send(404,{'error':self.unbound_android_mac()})
@@ -18900,6 +18917,36 @@ class Handler(BaseHTTPRequestHandler):
                         return self.send(409,{'state':'importing','error':'Sua lista já está sendo importada. Aguarde a sincronização terminar.'})
                     raise
                 return self.send(202,job)
+            if path=='/api/admin/playlist-access':
+                identity=self.identity()
+                if not identity:return self.send(401,{'error':'Entre no painel'})
+                if set(d)-{'code','playlist','mac_password','mac_passwords'} or not isinstance(d.get('playlist'),str):
+                    raise ValueError('Lista inválida')
+                catalog=CATALOG_V3
+                if catalog is None:return self.send(503,{'error':'Catálogo indisponível'})
+                with connect() as c:
+                    c.execute('BEGIN IMMEDIATE')
+                    code=operator_device_code(c,d.get('code',''))
+                    if not self.client_access(identity,code,c):return self.send(403,{'error':'Cliente não autorizado'})
+                    self.require_mac_password(c,identity,code,d)
+                    if not c.execute("SELECT 1 FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE d.code=? AND COALESCE(m.archived,0)=0",(code,)).fetchone():
+                        return self.send(404,{'error':'Cliente não disponível'})
+                    try:
+                        with catalog.store.connect() as media:
+                            media.execute('BEGIN')
+                            source=catalog.panel_list_source(media,code,d['playlist'])
+                    except (ValueError,KeyError,TypeError):
+                        return self.send(404,{'error':'Origem da lista não disponível'})
+                    if source is None:return self.send(404,{'error':'Origem antiga indisponível. Substitua a URL para cadastrá-la novamente.'})
+                    url,kind=source
+                    self.check_reseller_catalog_url(identity,url,c)
+                    parsed=urlsplit(url);params=parse_qs(parsed.query,keep_blank_values=True)
+                    def field(key):
+                        values=params.get(key,[])
+                        return values[0] if len(values)==1 else None
+                    result={'url':url,'dns':parsed.scheme+'://'+parsed.netloc,
+                            'username':field('username'),'password':field('password'),'source_kind':kind}
+                return self.send(200,result,headers={'Cache-Control':'private, no-store','Pragma':'no-cache','Expires':'0','Referrer-Policy':'no-referrer'})
             if path in ('/api/admin/playlists','/api/admin/catalog/import','/api/admin/catalog/status'):
                 identity=self.identity()
                 if not identity:return self.send(401,{'error':'Entre no painel'})
@@ -19667,6 +19714,7 @@ class Handler(BaseHTTPRequestHandler):
                         if not re.fullmatch(r'[0-9A-F]{10}',code) or not isinstance(pin,str) or not re.fullmatch(r'[0-9]{8}',pin) or not isinstance(name,str) or not 1<=len(name.strip())<=100 or not isinstance(contact,str) or len(contact)>100:
                             raise ValueError('MAC, código de vínculo e nome válidos são obrigatórios')
                         if not self.rate(('claim-account',identity['id']),12,600) or not self.rate(('claim-device',code),8,600):return self.send(429,{'error':'Limite de tentativas; tente novamente mais tarde'})
+                        self.refuse_other_mac_owner(c,identity,code)
                         row=c.execute("""SELECT d.tokenhash FROM devices d JOIN claimable_devices q ON q.code=d.code
                             WHERE d.code=? AND d.expires=0 AND d.blocked=0 AND d.name='' AND d.playlist='[]'
                             AND NOT EXISTS(SELECT 1 FROM client_meta m WHERE m.code=d.code)""",(code,)).fetchone()

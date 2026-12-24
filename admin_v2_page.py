@@ -139,6 +139,7 @@ main{width:min(1340px,100%);padding:26px clamp(18px,3vw,40px) 48px}
 .detailSecurityActions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.detailSecurityActions .dangerAction{grid-column:1/-1;color:var(--red);border-color:#75465c;background:#362332}
 .playlistSection>.sectionHead{align-items:flex-start}.playlistSection>.sectionHead h2{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .playlistPrivacy{display:flex;gap:8px;align-items:flex-start;background:#221c36;border:1px solid #4c3b6a;border-radius:11px;padding:10px 12px;color:#ceb4ff}.playlistPrivacy small{font-size:.78rem;line-height:1.45;color:#e2d9f1}
+.clientQuickActions{grid-template-columns:repeat(3,minmax(0,1fr))!important}.clientQuickActions button{white-space:normal;min-height:44px}.playlistManager{width:min(760px,94vw);max-height:88vh;overflow:auto}.listManagerHero{padding:15px;background:linear-gradient(140deg,#302046,#181421);border:1px solid #5d467c;border-radius:15px;display:grid;gap:5px}.listManagerHero strong{font-size:1.18rem;overflow-wrap:anywhere}.listManagerToolbar{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}.playlistAccess{margin:6px 0;border:1px solid #504063;border-radius:12px;padding:10px;background:#100e17}.playlistAccess summary{cursor:pointer;font-weight:700;color:#d9bcff}.playlistAccess[data-access-index] [data-access-body]{display:grid;gap:7px}.accessField{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px 8px;padding:9px;background:#1b1725;border:1px solid #3d324e;border-radius:8px;min-width:0}.accessField small{grid-column:1/-1;color:#bba8d3;letter-spacing:.04em}.accessField .sourceValue{overflow-wrap:anywhere;word-break:break-word;font-size:.87rem;user-select:text;min-width:0}.accessField button{padding:4px 8px;min-height:34px;font-size:.77rem}.messageDialog{width:min(530px,94vw)}.messageCard{display:grid;gap:11px;padding:16px;background:linear-gradient(145deg,#241936,#15121c);border:1px solid #60457f;border-radius:15px}.messageCard strong{font-size:1.18rem}.messageCard textarea{resize:vertical;min-height:124px;line-height:1.5;background:#100e17;color:#f5efff}.messageActions{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}.messageActions button{min-height:46px}.waAction{background:#163d2c;color:#8df5ad;border-color:#398358;display:flex;align-items:center;justify-content:center;gap:7px}.waAction svg{width:22px;height:22px;flex-shrink:0}
 .clientPremium{background:linear-gradient(150deg,#201a2e,#14121c 65%);border-color:#4a3c60;border-radius:18px;padding:16px;box-shadow:0 8px 26px #08060d36}.clientPremium .clientHead{align-items:center;gap:10px}.clientPremium .clientName{display:flex;align-items:center;gap:11px;min-width:0}.clientPremium .clientOpenText b{font-size:1.07rem}.clientStatus{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;flex-shrink:0}.clientStatus i{width:7px;height:7px;background:currentColor;border-radius:50%}.clientFacts{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.7fr);gap:8px;margin:12px 0}.clientFacts>div{min-width:0;display:flex;flex-direction:column;justify-content:center;gap:5px;padding:11px;background:#100e18;border:1px solid #372e47;border-radius:11px}.clientFacts small{font-size:.68rem;letter-spacing:.045em;color:#b9a9d2;font-weight:650}.clientFacts b{overflow-wrap:anywhere;font-size:.92rem;color:#f4efff}.clientFacts .clientListNumber{font-size:1.37rem;color:#d0afff;font-variant-numeric:tabular-nums}.clientMacFact{grid-column:1/-1}.clientMacFact>div{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0}.clientMacFact .mono{font-size:.92rem;overflow-wrap:anywhere}.clientMacFact .copyMac{flex-shrink:0;min-height:34px}.clientValidity{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:12px}.clientPrimaryActions{display:grid;grid-template-columns:minmax(0,1fr) 48px;gap:8px}.clientPrimaryActions button{min-height:48px;border-radius:11px}.premiumEdit{display:flex;align-items:center;justify-content:center;gap:8px;font-weight:750;background:linear-gradient(125deg,#6540ba,#8256d0)!important;border-color:#a67ae9!important}.clientPrimaryActions svg{width:20px;height:20px;flex-shrink:0}.clientTrashAction{display:grid;place-items:center;background:#361d28;color:#ff9bab;border-color:#784157}.clientTrashAction:hover{background:#502332!important;border-color:#e48098!important}.clientQuickActions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) 42px;gap:6px;margin-top:8px}.clientQuickActions button{padding:6px 3px;font-size:.78rem;min-height:40px;white-space:nowrap}.trashTop{background:#251a2d;border-color:#6c527d}.trashEntry{padding:13px!important;gap:8px!important}.trashEntry strong{overflow-wrap:anywhere}@media(max-width:355px){.clientPremium{padding:12px}.clientQuickActions{grid-template-columns:repeat(2,minmax(0,1fr))}.clientMacFact .mono{font-size:.83rem}}
 .importNotice,.importFailure,.importProgress,.importOptions{display:grid;gap:7px;padding:12px;border:1px solid #49385f;border-radius:12px;background:#181424;min-width:0;overflow-wrap:anywhere}.importNotice{border-color:#67528b}.importFailure{background:#251a22;border-color:#693d4b}.importFailure strong{color:#ffd2d9}.importFailure details,.importOptions{font-size:.85rem}.importFailure details summary,.importOptions summary{cursor:pointer;color:#e7d6ff;font-weight:650}.importFailure details small{display:block;margin-top:8px}.importProgress progress{width:100%;height:8px;accent-color:#a879ef}.importProgress small,.importNotice small,.importFailure small{line-height:1.45}.importOptions[open] summary{margin-bottom:8px}
 .playlistEntry{gap:8px!important;padding:14px!important;border-left:3px solid #8060be!important}.playlistTitle{display:flex;justify-content:space-between;gap:8px;align-items:flex-start}.playlistTitle strong{min-width:0;overflow-wrap:anywhere}.playlistActions{margin-top:7px;gap:6px}.playlistActions button{font-size:.8rem;padding:7px 10px;min-height:44px}
@@ -185,9 +186,7 @@ BODY = """
 <main id="page" aria-label="Área de trabalho"></main><p id="toast" role="status" aria-live="polite"></p>
 </div>
 <dialog id="operation" aria-labelledby="operationTitle"></dialog>
-<dialog id="waDialog" aria-labelledby="waDialogTitle"><h2 id="waDialogTitle">WhatsApp do cliente</h2><p>Nenhuma mensagem é enviada automaticamente.</p><form id="waQuickForm" class="form">
-<label>Número com DDD<input id="waQuickNumber" type="tel" autocomplete="tel" maxlength="22" required></label><p id="waFeedback" role="status"></p><div class="actions"><button id="waCancel" type="button">Cancelar</button><button id="waSubmit" type="submit" class="primary">Salvar e abrir WhatsApp</button></div>
-<a id="waManualLink" hidden target="_blank" rel="noopener noreferrer">Abrir WhatsApp</a></form></dialog>
+
 """
 
 SCRIPT = r"""
@@ -315,10 +314,13 @@ function showSessionExpired(){
  $('loginMsg').textContent='Sessão expirada. Entre novamente para continuar de onde parou.';
  $('email').focus();
 }
+function clearListAccess(dialog){
+ if(dialog)for(const box of dialog.querySelectorAll('[data-access-body]'))box.replaceChildren();
+}
 function closeDialogs(){
- for(const id of ['operation','waDialog']){
+ for(const id of ['operation']){
   const dialog=$(id);
-  if(dialog&&dialog.open&&!dialog.querySelector('button.primary:disabled'))dialog.close();
+  if(dialog&&dialog.open&&!dialog.querySelector('button.primary:disabled')){clearListAccess(dialog);dialog.close()}
  }
 }
 function captureWork(){
@@ -447,7 +449,7 @@ function clientCard(d){
   '<div class="clientValidity"><small>Validade: '+esc(date(d.expires))+'</small>'+(soon(d)?'<span class="badge" data-status="soon">A vencer</span>':'')+'</div>'+
   '<div class="clientPrimaryActions"><button type="button" class="primary premiumEdit" data-client-action="detail" aria-label="Editar cliente">'+editIcon+' Editar cliente</button>'+
   '<button type="button" class="clientTrashAction" data-client-action="archive" aria-label="Excluir cliente" title="Mover para lixeira">'+trashIcon+'</button></div>'+
-  '<div class="clientQuickActions">'+btn('Renovar','data-client-action="renew"')+btn('Listas','data-client-action="m3u"')+btn('WhatsApp','data-client-action="whatsapp"')+btn('⋮','data-client-action="options" aria-label="Mais opções"')+'</div></article>';
+  '<div class="clientQuickActions">'+btn('Renovar','data-client-action="renew"')+btn('Listas','data-client-action="m3u"')+btn('Mensagem','data-client-action="whatsapp"')+'</div></article>';
 }
 function archiveClient(d){
  modal('Excluir cliente','<p>Você deseja mover <strong>'+esc(d.name||'Sem nome')+'</strong> para a lixeira?</p>'+
@@ -498,7 +500,7 @@ function detailPlatform(d){
 function clientIdentityMarkup(d){
  const state=soon(d)?'soon':status(d);
  const plan={monthly:'Mensal · 30 dias',annual:'Anual (histórico)',trial:'Teste grátis',unclassified:'Não definido'}[d.category]||'Não definido';
- return '<div class="detailHeroTop"><span class="detailAvatar" aria-hidden="true">'+esc(String(d.name||'?').trim().slice(0,1).toUpperCase()||'?')+'</span><div class="detailHeroName"><span class="pageKicker">FICHA DO CLIENTE</span><h1>'+esc(d.name||'Sem nome')+'</h1><div class="inline"><span class="badge" data-status="'+state+'">'+labels[state]+'</span><small>'+esc(group(d))+'</small></div></div><div class="detailHeroAction">'+btn(d.expires?'Renovar (+30 dias)':'Ativar mensal','data-client-action="renew"',true)+btn('WhatsApp','data-client-action="whatsapp"')+'</div></div>'+
+ return '<div class="detailHeroTop"><span class="detailAvatar" aria-hidden="true">'+esc(String(d.name||'?').trim().slice(0,1).toUpperCase()||'?')+'</span><div class="detailHeroName"><span class="pageKicker">FICHA DO CLIENTE</span><h1>'+esc(d.name||'Sem nome')+'</h1><div class="inline"><span class="badge" data-status="'+state+'">'+labels[state]+'</span><small>'+esc(group(d))+'</small></div></div><div class="detailHeroAction">'+btn(d.expires?'Renovar (+30 dias)':'Ativar mensal','data-client-action="renew"',true)+btn('Mensagem','data-client-action="whatsapp"')+'</div></div>'+
  '<div class="detailFacts"><div><small>MAC do dispositivo</small><div class="inline"><b class="mono">'+esc(mac(d))+'</b>'+btn('Copiar','data-client-action="copy-mac" class="copyMac" aria-label="Copiar MAC"')+'</div></div>'+
  '<div><small>Plataforma</small><b>'+esc(detailPlatform(d))+'</b></div><div><small>Validade</small><b>'+esc(date(d.expires))+'</b>'+
   (d.category==='monthly'&&d.expires?btn('Alterar vencimento','data-client-action="expiry" class="expiryEdit"'):'')+'</div><div><small>Plano</small><b>'+esc(plan)+'</b></div>'+
@@ -507,7 +509,7 @@ function clientIdentityMarkup(d){
 }
 function clientSecurityMarkup(d){
  return '<div class="sectionHead"><h2>Segurança e acesso</h2><span class="badge" data-status="'+(d.mac_password_protected?'active':'pending')+'">'+(d.mac_password_protected?'MAC protegido':'Sem senha do MAC')+'</span></div>'+
- '<div class="detailSecurityActions">'+btn('Senha do MAC','data-client-action="mac-password"')+btn('Sincronização de perfis','data-client-action="cloud"')+btn('Liberar novo acesso Android','data-client-action="release-android"')+btn(d.blocked?'Desbloquear aparelho':'Bloquear aparelho','data-client-action="block" class="dangerAction"')+'</div>';
+ '<div class="detailSecurityActions">'+btn('Senha do MAC','data-client-action="mac-password"')+btn('Sincronização de perfis','data-client-action="cloud"')+btn(d.blocked?'Desbloquear aparelho':'Bloquear aparelho','data-client-action="block" class="dangerAction"')+'</div>';
 }
 function clientDetailMarkup(d){
  return '<article class="stack clientDetail" data-client="'+esc(d.code)+'"><div class="detailTrail">'+btn('‹ Voltar aos clientes','id="detailBack"')+'<small>Clientes / Ficha do cliente</small></div>'+
@@ -625,16 +627,8 @@ function grantMonthlyDays(w){
 function renameClientPlaylist(d,r){
  modal('Renomear lista',field('detailPlaylistName','Nome da lista','text','required maxlength="80" value="'+esc(r.name||'')+'"'),'Salvar nome',async()=>{
   const name=$('detailPlaylistName').value.trim();if(!name)throw Error('Informe um nome para a lista.');
-  await api('playlists',{action:'rename',code:d.code,playlist:r.id,name});tell('Nome da lista atualizado.');refreshDetailLists(d)
+  await api('playlists',{action:'rename',code:d.code,playlist:r.id,name});tell('Nome da lista atualizado.');if(!refreshDetailLists(d))setTimeout(()=>managePlaylists(d),0);
  })
-}
-function releaseAndroid(d){
- modal('Liberar novo acesso Android',
-  '<p>A sessão atual deste aparelho será encerrada e o próximo acesso pelo MAC fixo poderá entrar. Use quando o cliente limpar os dados ou trocar de aparelho.</p>',
-  'Liberar novo acesso',async()=>{
-   await api(actionPath(d,'force_logout'),{action:'force_logout'});
-   tell('Novo acesso Android liberado.');
- });
 }
 function blockClient(d){
  modal(d.blocked?'Desbloquear aparelho':'Bloquear aparelho',
@@ -730,15 +724,16 @@ function watchPaidActivation(form,job){
 }
 function modal(title,html,submitLabel,fn){
  const dialog=$('operation');
+ dialog.classList.remove('playlistManager','messageDialog');
  if(!dialog.open)dialog.returnFocus=document.activeElement;
  dialog.innerHTML='<form class="form" id="operationForm"><h2 id="operationTitle">'+esc(title)+'</h2>'+html+
   '<p id="operationStatus" role="status" data-error></p><div class="actions">'+btn('Cancelar','id="operationCancel"')+
   (submitLabel?'<button class="primary" id="operationSubmit">'+esc(submitLabel)+'</button>':'')+'</div></form>';
- dialog.onclose=()=>{for(const f of dialog.querySelectorAll('input,textarea'))f.value='';if(dialog.returnFocus?.isConnected)dialog.returnFocus.focus()};
- dialog.oncancel=e=>{if($('operationSubmit')?.disabled)e.preventDefault()};
- $('operationCancel').onclick=()=>dialog.close();
+ dialog.onclose=()=>{for(const f of dialog.querySelectorAll('input,textarea'))f.value='';clearListAccess(dialog);if(dialog.returnFocus?.isConnected)dialog.returnFocus.focus()};
+ dialog.oncancel=e=>{if($('operationSubmit')?.disabled)e.preventDefault();else clearListAccess(dialog)};
+ $('operationCancel').onclick=()=>{clearListAccess(dialog);dialog.close()};
  $('operationForm').onsubmit=e=>{e.preventDefault();if(!fn)return;const submit=$('operationSubmit'),cancel=$('operationCancel');
-  busyButton(submit,async()=>{cancel.disabled=true;try{await fn();if(dialog.open)dialog.close()}catch(err){$('operationStatus').textContent=err.message}finally{cancel.disabled=false}})
+  busyButton(submit,async()=>{cancel.disabled=true;try{await fn();if(dialog.open){clearListAccess(dialog);dialog.close()}}catch(err){$('operationStatus').textContent=err.message}finally{cancel.disabled=false}})
  };
  if(!dialog.open)dialog.showModal();dialog.querySelector('input,select,button')?.focus();
  return dialog
@@ -776,28 +771,18 @@ function renew(d){
   });
  if($('renewList'))$('renewList').oninput=()=>$('renewList').setCustomValidity('');
 }
-function updateM3u(d){
- modal('Lista M3U', '<p class="subtle">A lista em uso continua disponível até a nova origem ser validada.</p>'+
-  field('newListUrl','Nova URL M3U','url','required maxlength="4000" autocomplete="off" spellcheck="false"')+
-  btn('Gerenciar listas','id="manageM3uPlaylists"'),
-  'Salvar lista',async()=>{
-   const url=normalizeUrl($('newListUrl'));if(!url)throw Error('Informe uma URL M3U válida.');
-   const rows=await api('playlists',{action:'list',code:d.code}),active=rows.find(r=>r.selected);
-   const pending=!active&&rows.find(r=>!r.ready&&['queued','running'].includes(r.state));
-   const target=active||pending;
-   const result=target?.id?await api('playlists',{action:'refresh',code:d.code,playlist:target.id,url,apply_on_device:true}):await api('playlists',{action:'add',code:d.code,name:'Lista M3U',url,apply_on_device:true});
-   tell('Lista enviada para validação.');if(result?.state==='queued')setTimeout(()=>managePlaylists(d),0);
-  });
- $('newListUrl').oninput=()=>$('newListUrl').setCustomValidity('');
- $('manageM3uPlaylists').onclick=()=>managePlaylists(d);
-}
 function managePlaylists(d){
- const dialog=modal('Listas do cliente','<p class="subtle">'+esc(d.name||mac(d))+'</p>'+
-  '<div class="rows" id="clientPlaylists" aria-live="polite" aria-busy="true"><p>Carregando listas…</p></div>'+
-  btn('Adicionar lista','id="addClientPlaylist"'),'');
+ const dialog=modal('Gerenciamento de listas',
+  '<div class="listManagerHero"><span class="sectionLabel">CONTEÚDO DO CLIENTE</span><strong>'+esc(d.name||'Sem nome')+'</strong><small class="mono">'+esc(mac(d))+'</small>'+
+  '<p class="subtle" id="managerListCount">Carregando listas…</p></div>'+
+  '<div class="listManagerToolbar">'+btn('+ Adicionar lista','id="addClientPlaylist"',true)+btn('Atualizar','id="refreshClientPlaylists"')+'</div>'+
+  '<p class="subtle">Veja o endereço e os dados de acesso de cada lista. A versão válida é mantida durante uma substituição.</p>'+
+  '<div class="rows" id="clientPlaylists" aria-live="polite" aria-busy="true"><p>Carregando listas…</p></div>','');
+ dialog.classList.add('playlistManager');
  const list=$('clientPlaylists');
  $('addClientPlaylist').onclick=()=>addClientPlaylist(d);
- bindPlaylistRows(d,list,()=>list.isConnected&&dialog.open);
+ $('refreshClientPlaylists').onclick=()=>list.reloadLists?.();
+ bindPlaylistRows(d,list,()=>list.isConnected&&dialog.open,true);
 }
 function attemptedProfilesText(r){
  // Perfis de requisição tentados (ex.: UA/Accept) quando o backend
@@ -859,6 +844,41 @@ function importFailure(r){
    (r.playlist_rev?'<small>Revisão: '+esc(r.playlist_rev)+'</small>':'')+
    '<small>'+esc((r.failure_reason||'Não foi possível validar a lista')+attemptedProfilesText(r))+'</small></details></div>';
 }
+function bindAccessDetails(d,list,rows,alive){
+ const boxes=Array.from(list.querySelectorAll('[data-access-index]'));
+ for(const box of boxes){
+  const r=rows[Number(box.dataset.accessIndex)],body=box.querySelector('[data-access-body]');
+  box.addEventListener('toggle',async()=>{
+   if(!box.open){body.replaceChildren();return}
+   if(body.dataset.loading==='1'||body.childNodes.length)return;
+   body.dataset.loading='1';body.textContent='Consultando dados autorizados…';
+   try{
+    const item=await api('playlist-access',{code:d.code,playlist:r.id});
+    if(!alive()||!box.isConnected||!box.open)return;
+    body.replaceChildren();
+    const labels={saved:'URL original cadastrada',xtream:'Link M3U gerado dos dados Xtream',pending:'URL em preparação',failed:'URL da tentativa com falha'};
+    body.append(el('small',labels[item.source_kind]||'Dados da lista'));
+    for(const [key,label] of [['url','Link da lista M3U'],['dns','DNS / servidor'],['username','Usuário'],['password','Senha']]){
+      const val=typeof item[key]==='string'&&item[key].length?item[key]:null;
+      const field=el('div','');field.className='accessField';
+      const heading=el('small',label),value=el('span',val||'Não informado na URL');value.className='sourceValue';
+      if(val){const copy=el('button','Copiar');copy.type='button';copy.setAttribute('aria-label','Copiar '+label);copy.onclick=()=>clipboard(val);field.append(heading,value,copy)}
+      else field.append(heading,value);
+      body.append(field);
+    }
+   }catch(err){
+    if(alive()&&box.isConnected&&box.open)body.textContent=err.message||'Origem indisponível.';
+   }finally{delete body.dataset.loading}
+  });
+ }
+ // Entering the dedicated list manager requests the selected list only.
+ // MAC-password-protected clients always use the explicit reveal control.
+ if(list.id==='clientPlaylists'&&!d.mac_password_protected){
+  const index=rows.findIndex(r=>r.selected);
+  const first=index>=0?boxes[index]:rows.length===1?boxes[0]:null;
+  if(first&&!list.dataset.initialAccess){list.dataset.initialAccess='1';first.open=true}
+ }
+}
 function bindPlaylistRows(d,list,alive,inline=false){
  let readTimer=0,inFlight=false,lastRows='',queuedReload=false;
  function countdown(){
@@ -878,7 +898,8 @@ function bindPlaylistRows(d,list,alive,inline=false){
   api('playlists',{action:'list',code:d.code}).then(rows=>{
   if(!alive())return;
   if(!Array.isArray(rows))throw Error('Resposta de listas inválida.');
-  if(inline&&$('detailPlaylistCount')){$('detailPlaylistCount').hidden=false;$('detailPlaylistCount').textContent=num(rows.length)}
+  if(list.id==='clientPlaylists'&&$('managerListCount'))$('managerListCount').textContent=num(rows.length)+' '+(rows.length===1?'lista':'listas');
+  if(inline&&list.id==='detailPlaylists'&&$('detailPlaylistCount')){$('detailPlaylistCount').hidden=false;$('detailPlaylistCount').textContent=num(rows.length)}
   pending=rows.some(r=>['queued','running'].includes(r.state)||['validating','ready_partial'].includes(r.phase_status));
   const signature=JSON.stringify(rows);if(signature===lastRows)return;lastRows=signature;
   const states={queued:'Validando lista',running:'Indexando em segundo plano',failed:'Falha na importação',ready:'Concluído'};
@@ -892,6 +913,7 @@ function bindPlaylistRows(d,list,alive,inline=false){
    (inline&&r.mode?'<p><small>Formato: '+esc(r.mode==='xtream'?'Xtream':r.mode==='m3u'?'M3U':r.mode)+'</small></p>':'')+
    (r.playlist_rev&&r.state!=='failed'?'<p><small>Revisão: '+esc(r.playlist_rev)+'</small></p>':'')+
    importProgress(r)+importFailure(r)+
+   '<details class="playlistAccess" data-access-index="'+i+'"><summary>Link e dados de acesso</summary><div data-access-body aria-live="off"></div></details>'+
    '<div class="inline playlistActions">'+
    btn('Substituir URL','data-replace-playlist="'+i+'"')+(inline&&r.id!==d.code?btn('Renomear','data-rename-playlist="'+i+'"'):'')+
    (r.state==='failed'&&r.retry_job_id?btn('Reimportar','data-retry-playlist="'+i+'" data-retry-until="'+
@@ -899,6 +921,7 @@ function bindPlaylistRows(d,list,alive,inline=false){
    (r.state==='failed'&&r.can_confirm_shrink&&r.retry_job_id?btn('Importar mesmo assim','data-confirm-shrink="'+i+'"'):'')+
    btn('Excluir','data-delete-playlist="'+i+'" aria-label="'+esc('Excluir '+(r.name||'lista'))+'"')+'</div></div>').join(''):
    empty('Nenhuma lista cadastrada.');
+  bindAccessDetails(d,list,rows,alive);
   for(const button of list.querySelectorAll('[data-replace-playlist]'))button.onclick=()=>editPlaylistSource(d,rows[Number(button.dataset.replacePlaylist)]);
   for(const button of list.querySelectorAll('[data-rename-playlist]'))button.onclick=()=>renameClientPlaylist(d,rows[Number(button.dataset.renamePlaylist)]);
   for(const button of list.querySelectorAll('[data-delete-playlist]'))button.onclick=()=>removeClientPlaylist(d,rows[Number(button.dataset.deletePlaylist)]);
@@ -987,9 +1010,9 @@ function addClientPlaylist(d){
    const file=$('addedListFile').files[0],apply=$('addedListApply').checked;
    if(file){
     const result=await importLocalM3u(d,name,url,file,apply);
-    tell('Arquivo importado: '+num(result.count)+' itens.');if(!refreshDetailLists(d))setTimeout(()=>managePlaylists(d),0);
+    tell('Arquivo importado: '+num(result.count)+' itens.');try{await refresh();if(page==='clients'&&!selectedClientCode)drawRows()}catch(_){}if(!refreshDetailLists(d))setTimeout(()=>managePlaylists(d),0);
    }else{
-    const result=await api('playlists',{action:'add',code:d.code,name,url,...(apply?{apply_on_device:true}:{})});tell('Lista adicionada. A validação foi iniciada.');if(!refreshDetailLists(d)&&result?.state==='queued')setTimeout(()=>managePlaylists(d),0);
+    const result=await api('playlists',{action:'add',code:d.code,name,url,...(apply?{apply_on_device:true}:{})});tell('Lista adicionada. A validação foi iniciada.');try{await refresh();if(page==='clients'&&!selectedClientCode)drawRows()}catch(_){}if(!refreshDetailLists(d)&&result?.state==='queued')setTimeout(()=>managePlaylists(d),0);
    }
   });
  $('addedListUrl').oninput=()=>$('addedListUrl').setCustomValidity('');
@@ -1000,7 +1023,7 @@ function removeClientPlaylist(d,r){
   'Excluir permanentemente',async()=>{
    await api('playlists',{action:'remove',code:d.code,playlist:r.id});
    try{await refresh();if(page==='clients')drawRows()}catch(_){refreshDetailLists(d)}
-   tell('Lista excluída permanentemente.');
+   tell('Lista excluída permanentemente.');if(!refreshDetailLists(d))setTimeout(()=>managePlaylists(d),0);
   });
 }
 function setPassword(d){
@@ -1013,27 +1036,6 @@ function setPassword(d){
  if($('removeMacPassword'))$('removeMacPassword').onclick=()=>modal('Remover senha do MAC','<p>Este MAC deixará de exigir senha nas alterações protegidas.</p>','Remover senha',async()=>{
   await api('clients',{action:'mac_password',code:d.code,remove_mac_password:true});await refresh();drawRows();tell('Senha removida.');
  });
-}
-function options(d){
- modal(d.name||'Opções do cliente','<div class="stack">'+btn('Editar nome e WhatsApp','id="editClient"')+
-  btn('Gerenciar listas','id="manageClientPlaylists"')+
-  btn('Senha do MAC','id="clientMac"')+
-  btn('Sincronização de perfis','id="clientCloud"')+
-  btn(d.blocked?'Desbloquear':'Bloquear','id="blockClient"')+
-  '</div>','');
- $('editClient').onclick=()=>modal('Editar nome e WhatsApp',
-  field('editName','Nome do cliente','text','required maxlength="100" value="'+esc(d.name||'')+'"')+
-  field('editWhatsApp','WhatsApp (opcional)','tel','maxlength="22" value="'+esc(d.customer_whatsapp||'')+'"'),
-  'Salvar cliente',async()=>{
-   // Only the edited fields are sent: resending the stale snapshot
-   // (group/category/contact/notes) would undo a transfer made meanwhile.
-   await api('clients',{action:'edit',code:d.code,name:$('editName').value,customer_whatsapp:$('editWhatsApp').value});
-   await refresh();drawRows();tell('Cliente atualizado.');
-  });
- $('clientMac').onclick=()=>setPassword(d);
- $('manageClientPlaylists').onclick=()=>managePlaylists(d);
- $('clientCloud').onclick=()=>cloudAccount(d);
- $('blockClient').onclick=()=>blockClient(d);
 }
 function cloudAccount(d){
  modal('Sincronização de perfis',
@@ -1050,28 +1052,23 @@ function cloudAccount(d){
    tell('Aparelho separado da conta.');
   });
 }
+const whatsappIcon='<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20.6 11.7a8.6 8.6 0 0 1-12.7 7.5L3.5 20.5l1.3-4.3a8.6 8.6 0 1 1 15.8-4.5Z"/><path d="M8 7.5c.4-.2.8 0 1 .4l1.1 2.2c.2.4-.1.8-.6 1.2.7 1.4 1.7 2.4 3.1 3.1.4-.5.8-.8 1.2-.6l2.2 1.1c.4.2.6.6.4 1-.4.8-1.4 1.2-2.2 1-3.5-.8-6.8-4.1-7.6-7.6-.2-.8.2-1.8 1.4-1.8Z"/></svg>';
 function whatsapp(d){
- const draft=d.whatsapp_draft;if(!draft){tell('Não foi possível preparar a mensagem.');return}
- modal('WhatsApp do cliente','<p>'+esc(draft.message)+'</p><div class="actions">'+
-  btn(draft.url?'Abrir rascunho':'Informar WhatsApp','id="openWhatsApp"')+btn('Copiar mensagem','id="copyWhatsApp"')+'</div>','');
- $('copyWhatsApp').onclick=()=>clipboard(draft.message);
- $('openWhatsApp').onclick=()=>{
-  if(draft.url&&/^https:\/\/wa\.me\/[0-9]+\?/.test(draft.url)){window.open(draft.url,'_blank','noopener,noreferrer');return}
-  $('operation').close();const dlg=$('waDialog');$('waQuickForm').reset();$('waFeedback').textContent='';$('waManualLink').hidden=true;
-  $('waCancel').onclick=()=>dlg.close();
-  $('waQuickForm').onsubmit=e=>{
-   e.preventDefault();const popup=window.open('about:blank','_blank');
-   if(popup)popup.opener=null;
-   busyButton($('waSubmit'),async()=>{try{
-    const result=await api('clients',{action:'whatsapp',code:d.code,customer_whatsapp:$('waQuickNumber').value});
-    Object.assign(d,result);const href=result.whatsapp_draft?.url;
-    if(!href||!/^https:\/\/wa\.me\/[0-9]+\?/.test(href))throw Error('Rascunho indisponível.');
-    if(popup&&!popup.closed){popup.location.replace(href);dlg.close()}
-    else{$('waManualLink').href=href;$('waManualLink').hidden=false}
-    $('waFeedback').textContent='Contato salvo.';
-   }catch(err){if(popup&&!popup.closed)popup.close();$('waFeedback').textContent=err.message}})
-  };
-  dlg.showModal();$('waQuickNumber').focus();
+ const draft=d.whatsapp_draft;
+ const number=String(d.customer_whatsapp||'');
+ const hasPhone=/^[1-9][0-9]{7,14}$/.test(number)&&!!draft?.url;
+ const message=draft?.message||('Olá '+(d.name||'')+', aqui é da WhoVision. Estamos à disposição.');
+ const dialog=modal('Mensagem do cliente','<div class="messageCard"><span class="sectionLabel">ATENDIMENTO WHOVISION</span><strong>'+esc(d.name||'Sem nome')+'</strong>'+
+  '<p class="subtle">'+(hasPhone?'Contato cadastrado · '+esc(number):'Sem número cadastrado. Você pode copiar a mensagem ou adicionar o contato em Editar cliente.')+'</p>'+
+  '<label>Mensagem personalizada<textarea id="clientMessageText" rows="5" maxlength="3000">'+esc(message)+'</textarea></label>'+
+  '<div class="messageActions">'+btn('Copiar mensagem','id="copyWhatsApp" class="primary"')+
+  (hasPhone?'<button type="button" id="openWhatsApp" class="waAction">'+whatsappIcon+' Abrir WhatsApp</button>':'')+'</div>'+
+  '<small class="subtle">Nenhuma mensagem é enviada automaticamente.</small></div>','');
+ dialog.classList.add('messageDialog');
+ $('copyWhatsApp').onclick=()=>clipboard($('clientMessageText').value);
+ if(hasPhone)$('openWhatsApp').onclick=()=>{
+  const text=$('clientMessageText').value.trim();if(!text){tell('Digite uma mensagem.');return}
+  window.open('https://wa.me/'+number+'?text='+encodeURIComponent(text),'_blank','noopener,noreferrer')
  };
 }
 
@@ -1315,7 +1312,7 @@ document.addEventListener('click',e=>{
   if(status(d)==='pending')openActivation(d);else openClients('all',mac(d));return}
  if(b.dataset.clientAction){
   const d=devices.find(x=>x.code===b.closest('[data-client]')?.dataset.client);if(!d)return;
-  const handlers={detail:()=>openClientDetail(d),expiry:()=>editExpiry(d),archive:()=>archiveClient(d),'copy-mac':()=>clipboard(mac(d)),renew:()=>renew(d),m3u:()=>updateM3u(d),options:()=>options(d),whatsapp:()=>whatsapp(d),'mac-password':()=>setPassword(d),cloud:()=>cloudAccount(d),block:()=>blockClient(d),'release-android':()=>releaseAndroid(d)};
+  const handlers={detail:()=>openClientDetail(d),expiry:()=>editExpiry(d),archive:()=>archiveClient(d),'copy-mac':()=>clipboard(mac(d)),renew:()=>renew(d),m3u:()=>managePlaylists(d),whatsapp:()=>whatsapp(d),'mac-password':()=>setPassword(d),cloud:()=>cloudAccount(d),block:()=>blockClient(d)};
   handlers[b.dataset.clientAction]?.();return
  }
  if(b.dataset.settingsAction){settingsButton(b);return}
