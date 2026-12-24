@@ -397,4 +397,28 @@ public final class NativeUiSmokeTest {
         // Controlled fixture: no real account, no real stream.
         assertNull("Unhandled fixture contract",failure.get());
     }
+    @Test public void activationClockRefreshesTheSameViewAndPreservesForm() throws Exception {
+        assertTrue(ui.wait(Until.hasObject(By.text("Quem está assistindo?")),28000));
+        instrumentation.runOnMainSync(()->{try{
+            java.lang.reflect.Method show=NativeMainActivity.class.getDeclaredMethod("showActivation",String.class);
+            show.setAccessible(true);show.invoke(activity,"Fixture de relógio");
+            java.lang.reflect.Field field=NativeMainActivity.class.getDeclaredField("activationClockView");
+            field.setAccessible(true);TextView clock=(TextView)field.get(activity);assertNotNull(clock);
+            android.widget.EditText input=findEdit(activity.getWindow().getDecorView());assertNotNull(input);input.setText("fixture-preservado");
+            clock.setText("RELOGIO_TESTE");
+            java.lang.reflect.Field ticker=NativeMainActivity.class.getDeclaredField("clockTick");ticker.setAccessible(true);
+            String before=new java.text.SimpleDateFormat("HH:mm",java.util.Locale.forLanguageTag("pt-BR")).format(new java.util.Date());
+            ((Runnable)ticker.get(activity)).run();
+            assertSame("Must not recreate the activation form",clock,field.get(activity));
+            assertSame("Input object remains attached",input,findEdit(activity.getWindow().getDecorView()));
+            assertEquals("fixture-preservado",input.getText().toString());
+            String expected=new java.text.SimpleDateFormat("HH:mm",java.util.Locale.forLanguageTag("pt-BR")).format(new java.util.Date());
+            assertTrue("Current local device time",clock.getText().toString().startsWith(expected)||clock.getText().toString().startsWith(before));
+        }catch(ReflectiveOperationException e){throw new AssertionError(e);}});
+    }
+    private android.widget.EditText findEdit(View v){
+        if(v instanceof android.widget.EditText)return (android.widget.EditText)v;
+        if(v instanceof ViewGroup)for(int i=0;i<((ViewGroup)v).getChildCount();i++){android.widget.EditText e=findEdit(((ViewGroup)v).getChildAt(i));if(e!=null)return e;}
+        return null;
+    }
 }
