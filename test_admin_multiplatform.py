@@ -112,7 +112,8 @@ class MultiplatformTests(unittest.TestCase):
         self.assertTrue(summary['capabilities']['app_notice'])
         self.assertIsNone(summary['credits'])
         legacy=self.request('POST','/api/device/status',{'token':token})[1]
-        self.assertEqual(set(legacy),{'code','mac','status','expires','revision'})
+        self.assertEqual(set(legacy),{'code','mac','status','expires','revision','brand_name'})
+        self.assertEqual(legacy['brand_name'],'WhoVision')
         _,logout,_=self.request('POST',action,{'action':'force_logout'},cookie=cookie)
         self.assertIsInstance(logout['force_logout_at'],int)
         self.assertTrue(logout['requires_client_support'])
