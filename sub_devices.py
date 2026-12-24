@@ -24,6 +24,7 @@ Regras:
 import hashlib
 import re
 import secrets
+import sqlite3
 
 MAX_SUB_DEVICES = 4
 MAX_PROFILES = 4
@@ -72,13 +73,26 @@ def migrate(db):
         profile_name TEXT,
         profile_avatar INTEGER,
         issued_logout_at INTEGER,
+        auth_kind TEXT NOT NULL DEFAULT '',
+        auth_generation TEXT NOT NULL DEFAULT '',
         created_at INTEGER NOT NULL,
         last_seen_at INTEGER NOT NULL DEFAULT 0,
         last_login_at INTEGER NOT NULL DEFAULT 0)""")
+    # Origem da sessão (alias x tradicional) para revogar só quem entrou
+    # com a credencial antiga; legado sem as colunas ganha sem apagar.
+    cols={r[1] for r in db.execute('PRAGMA table_info(sub_devices)')}
+    for col in ('auth_kind', 'auth_generation'):
+        if col not in cols:
+            db.execute("ALTER TABLE sub_devices ADD COLUMN "+col+
+                       " TEXT NOT NULL DEFAULT ''")
     # Um MAC pertence a no máximo um cliente como sub ativo; revogado
     # libera o MAC para vincular de novo (aqui ou em outro cliente).
-    db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS sub_devices_mac_active
-        ON sub_devices(mac) WHERE revoked_at IS NULL""")
+    # Duplicidade legada não trava o boot; attach confere o dono atual.
+    try:
+        db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS sub_devices_mac_active
+            ON sub_devices(mac) WHERE revoked_at IS NULL""")
+    except sqlite3.IntegrityError:
+        pass
     db.execute("""CREATE INDEX IF NOT EXISTS sub_devices_parent
         ON sub_devices(parent_code, revoked_at)""")
     db.execute("""CREATE TRIGGER IF NOT EXISTS wv_sub_devices_parent_removed
@@ -97,7 +111,7 @@ def clean_name(value, fallback=''):
 def active(db, parent_code):
     return db.execute(
         """SELECT * FROM sub_devices WHERE parent_code=? AND revoked_at IS NULL
-           ORDER BY created_at,id""", (parent_code,)).fetchall()
+           ORDER BY created_at,rowid""", (parent_code,)).fetchall()
 
 
 def count_active(db, parent_code):
@@ -131,7 +145,8 @@ def by_id(db, parent_code, sub_id):
 
 
 def attach(db, parent_code, mac, now, *, name='', platform=None,
-           app_version=None, issued_logout_at=None):
+           app_version=None, issued_logout_at=None, auth_kind='',
+           auth_generation=''):
     """Vincula (ou renova a sessão de) um sub ao cliente principal.
 
     Retorna (row, token). Levanta Problem(403, code='sub_device_limit')
@@ -157,12 +172,14 @@ def attach(db, parent_code, mac, now, *, name='', platform=None,
     if existing:
         db.execute(
             """UPDATE sub_devices SET tokenhash=?,last_seen_at=?,
-                 last_login_at=?,issued_logout_at=?,
+                 last_login_at=?,issued_logout_at=?,auth_kind=?,
+                 auth_generation=?,
                  platform=COALESCE(?,platform),
                  app_version=COALESCE(?,app_version),
                  name=CASE WHEN ?<>'' THEN ? ELSE name END
                WHERE id=?""",
-            (_hash(token), now, now, issued_logout_at, platform,
+            (_hash(token), now, now, issued_logout_at, auth_kind or '',
+             auth_generation or '', platform,
              app_version, clean_name(name), clean_name(name), existing['id']))
         sub_id = existing['id']
     else:
@@ -170,12 +187,13 @@ def attach(db, parent_code, mac, now, *, name='', platform=None,
         slot = count_active(db, parent_code) + 1
         db.execute(
             """INSERT INTO sub_devices(id,parent_code,mac,name,platform,
-                 app_version,tokenhash,issued_logout_at,created_at,
-                 last_seen_at,last_login_at)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                 app_version,tokenhash,issued_logout_at,auth_kind,
+                 auth_generation,created_at,last_seen_at,last_login_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (sub_id, parent_code, mac,
              clean_name(name, f'Sub-dispositivo {slot}'), platform,
-             app_version, _hash(token), issued_logout_at, now, now, now))
+             app_version, _hash(token), issued_logout_at, auth_kind or '',
+             auth_generation or '', now, now, now))
     row = db.execute('SELECT * FROM sub_devices WHERE id=?',
                      (sub_id,)).fetchone()
     return row, token
@@ -238,6 +256,30 @@ def revoke(db, parent_code, sub_id, now):
                WHERE id=?""",
             (now, _hash(secrets.token_urlsafe(32)), sub_id))
     return by_id(db, parent_code, sub_id)
+
+
+def revoke_sessions(db, parent_code, kinds):
+    """Rotaciona o token dos subs ativos cuja sessão veio de ``kinds``.
+
+    Usado ao trocar/desativar/remover o login novo: quem entrou com a
+    credencial antiga cai na hora; sessão tradicional legítima só cai
+    se 'traditional' estiver em ``kinds`` (modo somente-novo). Retorna
+    os ids derrubados. Habilitar de novo não ressuscita token antigo
+    porque o hash já foi rotacionado.
+    """
+    kinds=tuple(kinds)
+    if not kinds:
+        return []
+    marks=','.join('?' for _ in kinds)
+    rows=db.execute(
+        "SELECT id FROM sub_devices WHERE parent_code=? "
+        "AND revoked_at IS NULL AND auth_kind IN ("+marks+")",
+        (parent_code,)+kinds).fetchall()
+    for row in rows:
+        db.execute("UPDATE sub_devices SET tokenhash=?,auth_kind='',"
+                   "auth_generation='' WHERE id=?",
+                   (_hash(secrets.token_urlsafe(32)), row['id']))
+    return [row['id'] for row in rows]
 
 
 def public(row, *, presence=None, now=None):

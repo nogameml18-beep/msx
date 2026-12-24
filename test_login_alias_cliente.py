@@ -372,6 +372,36 @@ class LoginAliasTests(unittest.TestCase):
             self.assertNotIn('token',result)
         self.assertEqual(self.mac_post('/api/device/status',{'token':first['token'],'native_mac':MAC1})[0],200)
 
+    def test_panel_reconnection_reissues_session_without_reimport_or_new_client(self):
+        from unittest.mock import patch
+        admin=self.admin()
+        self.add_dns(admin,'http://good.example.invalid',0)
+        status, _, _=self.post('/api/admin/update',{'action':'activate','code':MAC1,'days':30,
+            'category':'monthly','name':'Fixture panel activation',
+            'm3u_url':'http://good.example.invalid/catalog?username=alice&password=fixture'},admin)
+        self.assertEqual(status,200)
+        cliente=self.bound(MAC1)['code'];expires=self.bound(MAC1)['expires']
+        opener={'action':'open','native_mac':MAC1}
+        with patch.object(server,'provider_probe',side_effect=AssertionError('unexpected provider call')) as probe:
+            status, first=self.mac_post('/api/android/device/session',opener)
+            self.assertEqual(status,200)
+            before=self.mac_post('/api/device/status',{'token':first['token'],'native_mac':MAC1})[1]
+            self.assertEqual(self.mac_post('/api/android/device/session',opener)[0],409)
+            reset='/api/admin/devices/'+cliente+'/actions'
+            self.assertEqual(self.post(reset,{'action':'force_logout'})[0],401)
+            self.assertEqual(self.mac_post('/api/android/device/session',opener)[0],409)
+            self.assertEqual(self.post(reset,{'action':'force_logout'},admin)[0],200)
+            status, second=self.mac_post('/api/android/device/session',opener)
+            self.assertEqual(status,200);self.assertEqual(second['code'],cliente)
+            self.assertNotEqual(first['token'],second['token'])
+            after=self.mac_post('/api/device/status',{'token':second['token'],'native_mac':MAC1})[1]
+            self.assertEqual(after['revision'],before['revision'])
+            self.assertEqual(self.mac_post('/api/device/status',{'token':first['token'],'native_mac':MAC1})[0],401)
+            self.assertEqual(self.mac_post('/api/android/device/session',opener)[0],409)
+            probe.assert_not_called()
+        self.assertEqual(self.bound(MAC1)['expires'],expires)
+        with server.connect() as db:self.assertEqual(db.execute('SELECT count(*) FROM devices').fetchone()[0],1)
+
     def test_alias_validation_and_panel_markers(self):
         admin, group, code, cliente = self.cliente_com_lista()
         for extra, needle in (

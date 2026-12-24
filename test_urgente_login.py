@@ -220,21 +220,19 @@ class UrgenteLoginTests(unittest.TestCase):
         self.add_dns(admin, 'http://two.example.invalid', group)
         device = self.new_device(admin, group=group)
         self.record_hosts()
+        # Causa real na hora, sem enfileirar importação com credencial
+        # errada nem criar sessão/sub: o aparelho pode tentar de novo.
         status, job, _ = self.connect(device, self.provider_code(group), username='bad')
-        self.assertEqual(status, 202, job)
-        self.assertTrue(server.CATALOG_V3.process_one())
-        state = self.post(STATUS, {'token': device['token'], 'id': job['id']})[1]
-        self.assertEqual(state['state'], 'failed')
-        self.assertEqual(state.get('error_code'), 'unauthorized', state)
+        self.assertEqual(status, 401, job)
+        self.assertEqual(job.get('state'), 'unauthorized', job)
+        self.assertFalse(server.CATALOG_V3.process_one())
 
         device2 = self.new_device(admin, group=group)
         self.record_hosts(dead={'http://one.example.invalid', 'http://two.example.invalid'})
         status, job, _ = self.connect(device2, self.provider_code(group))
-        self.assertEqual(status, 202, job)
-        self.assertTrue(server.CATALOG_V3.process_one())
-        state = self.post(STATUS, {'token': device2['token'], 'id': job['id']})[1]
-        self.assertEqual(state['state'], 'failed')
-        self.assertEqual(state.get('error_code'), 'provider_unavailable', state)
+        self.assertEqual(status, 503, job)
+        self.assertEqual(job.get('state'), 'provider_unavailable', job)
+        self.assertFalse(server.CATALOG_V3.process_one())
 
     # -- (b) DNS direta http sem porta ------------------------------------
     def test_direct_http_dns_without_port_and_default_port_spelling(self):
@@ -242,14 +240,24 @@ class UrgenteLoginTests(unittest.TestCase):
         group = self.reseller(admin)
         self.add_dns(admin, 'http://direct.example.invalid', group)
         self.record_hosts()
+        principal = None
         for typed in ('http://direct.example.invalid', 'http://direct.example.invalid:80',
                       'direct.example.invalid'):
             device = self.new_device(admin, group=group)
             status, job, _ = self.connect(device, typed)
-            self.assertEqual(status, 202, (typed, job))
-            self.assertTrue(server.CATALOG_V3.process_one())
-            state = self.post(STATUS, {'token': device['token'], 'id': job['id']})[1]
-            self.assertEqual(state['state'], 'ready', (typed, state))
+            if principal is None:
+                self.assertEqual(status, 202, (typed, job))
+                self.assertTrue(server.CATALOG_V3.process_one())
+                state = self.post(STATUS, {'token': device['token'], 'id': job['id']})[1]
+                self.assertEqual(state['state'], 'ready', (typed, state))
+                principal = device['code']
+            else:
+                # Mesma conta já vinculada: aparelho seguinte vira
+                # sub-dispositivo do principal, sem importar de novo.
+                self.assertEqual((status, job.get('state')), (200, 'ready'),
+                                 (typed, job))
+                self.assertEqual(job.get('code'), principal, (typed, job))
+                self.assertIn('sub_device', job)
         self.assertEqual(set(self.calls), {'http://direct.example.invalid'})
 
     # -- importação falhada não prende ------------------------------------

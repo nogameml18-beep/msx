@@ -861,6 +861,7 @@ function clientSecurityMarkup(d){
  '<p class="subtle">'+esc(pin)+'. Redefinir remove o PIN; o cliente cria um novo no aplicativo.</p>'+
  '<div class="detailSecurityActions">'+btn('Senha do MAC','data-client-action="mac-password"')+btn('Sincronização de perfis','data-client-action="cloud"')+
  btn('Redefinir PIN parental','data-client-action="reset-pin"'+(d.parental_pin_configured?'':' disabled title="Nenhum PIN configurado neste aparelho"'))+
+ (d.native_mac&&status(d)==='active'&&d.has_catalog?btn('Reconectar aplicativo','data-client-action="reconnect"'):'')+
  btn(d.blocked?'Desbloquear aparelho':'Bloquear aparelho','data-client-action="block" class="dangerAction"')+'</div>';
 }
 function clientAppMarkup(d){
@@ -912,6 +913,15 @@ function resetParentalPin(d){
    try{await refresh()}catch(_){}
    if(page==='clients')drawRows();
    tell('PIN parental removido. O cliente pode criar um novo no aplicativo.');
+  });
+}
+function reconnectClient(d){
+ if(!d.native_mac||status(d)!=='active'||!d.has_catalog)return;
+ modal('Reconectar aplicativo',
+  '<p>Use somente se este aparelho estiver com uma sessão antiga presa. A sessão anterior de <strong>'+esc(d.name||mac(d))+'</strong> será encerrada, permitindo que o aparelho cadastrado volte a entrar pelo MAC.</p><p>O cadastro, a validade, a lista vinculada e os perfis serão mantidos. Feche e reabra o aplicativo neste aparelho. Confirme apenas se estiver com ele em mãos.</p>',
+  'Confirmar reconexão',async()=>{
+   await api(actionPath(d,'force_logout'),{action:'force_logout'});
+   tell('Reconexão autorizada. Reabra o aplicativo no aparelho cadastrado.');
   });
 }
 function clientDetailMarkup(d){
@@ -1952,7 +1962,7 @@ document.addEventListener('click',e=>{
   if(status(d)==='pending')openActivation(d);else openClients('all',mac(d));return}
  if(b.dataset.clientAction){
   const d=devices.find(x=>x.code===b.closest('[data-client]')?.dataset.client);if(!d)return;
-  const handlers={detail:()=>openClientDetail(d),expiry:()=>editExpiry(d),archive:()=>archiveClient(d),'copy-mac':()=>clipboard(mac(d)),renew:()=>renew(d),m3u:()=>managePlaylists(d),whatsapp:()=>whatsapp(d),'mac-password':()=>setPassword(d),cloud:()=>cloudAccount(d),'reset-pin':()=>resetParentalPin(d),block:()=>blockClient(d)};
+  const handlers={detail:()=>openClientDetail(d),expiry:()=>editExpiry(d),archive:()=>archiveClient(d),'copy-mac':()=>clipboard(mac(d)),renew:()=>renew(d),m3u:()=>managePlaylists(d),whatsapp:()=>whatsapp(d),'mac-password':()=>setPassword(d),cloud:()=>cloudAccount(d),'reset-pin':()=>resetParentalPin(d),reconnect:()=>reconnectClient(d),block:()=>blockClient(d)};
   handlers[b.dataset.clientAction]?.();return
  }
  if(b.dataset.settingsAction){settingsButton(b);return}

@@ -74,12 +74,17 @@ class AndroidProviderOriginTests(unittest.TestCase):
         self.assertTrue(server.CATALOG_V3.process_one())
         state = self.post('/api/device/provider/status', {'token': device['token'], 'id': job['id']})
         self.assertEqual(state[1]['state'], 'ready')
-        self.assertEqual(self.calls, ['http://example.invalid:8080'])
+        # Probe síncrono valida a credencial e o worker importa: duas
+        # autenticações na MESMA DNS digitada, nenhuma na outra.
+        self.assertEqual(self.calls, ['http://example.invalid:8080']*2)
         status, device_status, _ = self.post('/api/device/status', {'token': device['token']})
         self.assertEqual(status, 200)
         self.assertEqual(device_status['catalog_mode'], 'xtream')
         self.assertEqual(device_status['code'], device['code'])
-        self.assertEqual(self.connect(device, 'http://example.invalid:8080')[0], 403)
+        # Reconexão da mesma conta no mesmo aparelho: ready, sem vaga nova.
+        self.assertEqual(self.connect(device, 'http://example.invalid:8080')[0], 200)
+        # Outra conta não toma aparelho já vinculado.
+        self.assertEqual(self.connect(device, 'http://example.invalid:8080', username='bob')[0], 403)
 
     def test_bare_dns_ambiguity_and_untrusted_input_do_not_contact_provider(self):
         admin = self.admin()
@@ -100,7 +105,7 @@ class AndroidProviderOriginTests(unittest.TestCase):
         status, job, _ = self.connect(device, 'OTHER.example.invalid:8080')
         self.assertEqual(status, 202, job)
         self.assertTrue(server.CATALOG_V3.process_one())
-        self.assertEqual(self.calls, ['http://other.example.invalid:8080'])
+        self.assertEqual(self.calls, ['http://other.example.invalid:8080']*2)  # probe + importação
 
     def test_authorization_and_reseller_scopes_stay_enforced(self):
         admin = self.admin()
@@ -129,14 +134,16 @@ class AndroidProviderOriginTests(unittest.TestCase):
         self.assertEqual(self.calls[-1], 'https://scoped.example.invalid')
         # Licença ativa sem lista pronta entra direto no escopo da própria
         # revenda, sem clique extra de autorização no painel.
-        status, job, _ = self.connect(not_enabled, 'https://root.example.invalid')
+        # Usuário diferente: 'alice' já virou cliente principal acima e
+        # um aparelho novo com a mesma conta viraria sub-dispositivo.
+        status, job, _ = self.connect(not_enabled, 'https://root.example.invalid', username='bob')
         self.assertEqual(status, 202, job)
         self.assertTrue(server.CATALOG_V3.process_one())
         self.assertEqual(self.calls[-1], 'https://root.example.invalid')
-        # Com lista pronta vinculada, o formulário não troca a lista.
-        self.assertEqual(self.connect(not_enabled, 'https://root.example.invalid')[0], 403)
+        # Com lista pronta vinculada, outra conta não troca a lista.
+        self.assertEqual(self.connect(not_enabled, 'https://root.example.invalid', username='carol')[0], 403)
 
-    def test_dns_disable_between_queue_and_run_prevents_any_provider_calls(self):
+    def test_dns_disable_between_queue_and_run_fails_over_same_reseller(self):
         admin = self.admin()
         ident = self.add_dns(admin, 'https://example.invalid')
         self.add_dns(admin, 'https://alternative.example.invalid')
@@ -146,25 +153,34 @@ class AndroidProviderOriginTests(unittest.TestCase):
         self.assertEqual(status, 202, job)
         status, data, _ = self.post('/api/admin/provider', {'action': 'toggle', 'id': ident}, admin)
         self.assertEqual(status, 200, data)
+        calls_before_run = list(self.calls)  # probe síncrono, ainda ativa
         self.assertTrue(server.CATALOG_V3.process_one())
         status, data, _ = self.post('/api/device/provider/status', {'token': device['token'], 'id': job['id']})
         self.assertEqual(status, 200, data)
-        self.assertEqual(data['state'], 'failed')
-        self.assertEqual(self.calls, [])
+        # Anti-queda: depois de desativada, a digitada nunca mais recebe
+        # credencial; a outra DNS ativa da mesma revenda assume no worker
+        # e a lista publica.
+        self.assertEqual(data['state'], 'ready')
+        new_calls = self.calls[len(calls_before_run):]
+        self.assertTrue(new_calls)
+        self.assertTrue(all(c=='https://alternative.example.invalid' for c in new_calls))
         self.assertEqual(self.connect(device, 'https://example.invalid')[0], 403)
 
-    def test_wrong_xtream_credentials_do_not_fall_back_or_publish(self):
+    def test_wrong_xtream_credentials_try_same_reseller_dns_and_do_not_publish(self):
         admin = self.admin()
         self.add_dns(admin, 'https://example.invalid')
         self.add_dns(admin, 'https://alternative.example.invalid')
         device = self.new_device(admin)
         self.record_login_hosts()
         status, job, _ = self.connect(device, 'https://example.invalid', username='bad')
-        self.assertEqual(status, 202, job)
-        self.assertTrue(server.CATALOG_V3.process_one())
-        result = self.post('/api/device/provider/status', {'token': device['token'], 'id': job['id']})
-        self.assertEqual(result[1]['state'], 'failed')
-        self.assertEqual(self.calls, ['https://example.invalid'])
+        # Senha errada: recusa síncrona com causa real, sem job/sessão.
+        self.assertEqual(status, 401, job)
+        self.assertEqual(job['state'], 'unauthorized')
+        self.assertFalse(server.CATALOG_V3.process_one())
+        # Tentou as DNS ativas da mesma revenda (digitada primeiro) e
+        # não publica nada nem cria sessão pronta.
+        self.assertEqual(self.calls, ['https://example.invalid',
+                                      'https://alternative.example.invalid'])
         current = self.post('/api/device/status', {'token': device['token']})[1]
         self.assertTrue(current.get('provider_login'))
         self.assertNotIn('catalog_v3', current)
