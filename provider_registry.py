@@ -4,7 +4,8 @@ import secrets
 import json
 import time
 import ipaddress
-from urllib.parse import urlsplit, urlencode
+from urllib.parse import urlsplit
+from provider_http_profiles import provider_query, sanitize_tried
 
 # Typical Xtream/IPTV panel and stream ports, including Cloudflare-fronted
 # panels (2052/2053/2082/2083/2086/2087/2095/2096). This is an allowlist,
@@ -226,11 +227,18 @@ class ProviderLoginError(ValueError):
         'account_inactive':'Sua conta no provedor está vencida ou inativa. Fale com quem vendeu a lista.',
         'provider_unavailable':'Nenhum servidor do provedor respondeu agora. Tente novamente em instantes.',
     }
-    def __init__(self,code,status=None):
+    def __init__(self,code,status=None,profiles_tried=None):
         self.code=code
         self.stage='xtream_auth'
         if status is not None:self.status=status
-        super().__init__(self.MESSAGES[code])
+        self.profiles_tried=sanitize_tried(profiles_tried)
+        message=self.MESSAGES[code]
+        if status in (403,406):
+            message='O provedor recusou o formato da requisição (HTTP %d).' % status
+            if self.profiles_tried:
+                message+=' Perfis de requisição tentados: '+', '.join(self.profiles_tried)+'.'
+            message+=' Tente novamente; se persistir, fale com quem vendeu a lista.'
+        super().__init__(message)
 
 def _account_int(value):
     try:
@@ -253,13 +261,13 @@ def resolve_account(request,opener,*,stop_on=None):
     revenda, e o worker refiltra pelas DNS ainda ativas antes de chamar.
     """
     auth=request['auth']
-    rejected=inactive=unavailable=False;last_status=None
+    rejected=inactive=unavailable=False;last_status=None;profiles_tried=[]
     seen=set()
     for base in list(request['urls'])[:20]:
         if base in seen:continue
         seen.add(base)
         try:
-            with opener(base+'/player_api.php?'+urlencode(auth)) as stream:
+            with opener(base+'/player_api.php?'+provider_query(auth)) as stream:
                 chunks=[];size=0
                 while True:
                     part=stream.readline(65536)
@@ -286,19 +294,23 @@ def resolve_account(request,opener,*,stop_on=None):
                          'max_connections':_account_int(info.get('max_connections'))}
                 if account['exp_date'] is not None and account['exp_date']<=time.time():
                     inactive=True;continue
-            return (base+'/get.php?'+urlencode(dict(auth,type='m3u_plus',output=request['output'])),
+            return (base+'/get.php?'+provider_query(dict(auth,type='m3u_plus',output=request['output'])),
                     base,account)
         except Exception as error:
             # A rate-limited sync must not try alternate registered DNS to
             # avoid a Retry-After window. Other callers retain their policy.
             if stop_on is not None and stop_on(error):raise
-            if getattr(error,'status',None) in (401,403):
+            for name in sanitize_tried(getattr(error,'profiles_tried',None)):
+                if name not in profiles_tried:profiles_tried.append(name)
+            if getattr(error,'status',None) in (401,403) and not sanitize_tried(getattr(error,'profiles_tried',None))[1:]:
+                # 403 já cascado por todos os perfis (WAF) não é senha
+                # errada: cai em provider_unavailable com a causa HTTP.
                 rejected=True;last_status=error.status
             else:
                 unavailable=True
                 if getattr(error,'status',None):last_status=error.status
             # Never log remote messages or private query strings.
             continue
-    if inactive:raise ProviderLoginError('account_inactive',last_status)
-    if rejected and not unavailable:raise ProviderLoginError('unauthorized',last_status)
-    raise ProviderLoginError('provider_unavailable',last_status)
+    if inactive:raise ProviderLoginError('account_inactive',last_status,profiles_tried)
+    if rejected and not unavailable:raise ProviderLoginError('unauthorized',last_status,profiles_tried)
+    raise ProviderLoginError('provider_unavailable',last_status,profiles_tried)

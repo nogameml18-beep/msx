@@ -20,7 +20,8 @@ import time
 from urllib.parse import parse_qsl, quote, unquote, urljoin, urlsplit, urlunsplit
 
 from home_snapshot import public_art
-from tv_media_relay import public_addresses
+from tv_media_relay import public_addresses, public_addresses_list
+import provider_http_profiles as http_profiles
 from media_delivery import EGRESS, thumbnail_enabled, direct_artwork
 from provider_registry import PROVIDER_PORTS
 
@@ -75,10 +76,11 @@ def static_url(value,credentials=(),*,tmdb=False):
 
 
 class ArtworkFailure(ValueError):
-    def __init__(self, status, retry_after=None):
+    def __init__(self, status, retry_after=None, profiles_tried=None):
         super().__init__('Imagem de origem indisponível')
         self.status=status
         self.retry_after=retry_after
+        self.profiles_tried=http_profiles.sanitize_tried(profiles_tried)
 
 
 def provider_url(value,credentials=(),*,tmdb=False):
@@ -141,6 +143,13 @@ def routable(ip):
 
 
 _REDIRECTS={301,302,303,307,308}
+_ORIGINAL_PUBLIC_ADDRESSES=public_addresses
+
+
+def _resolve_ips(host,port):
+    if public_addresses is not _ORIGINAL_PUBLIC_ADDRESSES:
+        return [public_addresses(host,port)]
+    return public_addresses_list(host,port)
 
 
 def inflate_artwork(raw,encoding):
@@ -174,44 +183,84 @@ def download(u,credentials=()):
 
 
 def _download_once(u,credentials,deadline):
-    visited=set()
-    for _ in range(5):
-        remaining=deadline-time.monotonic()
-        if remaining<=0:raise ArtworkFailure(503)
-        if u.geturl() in visited:raise ArtworkFailure(502)
-        visited.add(u.geturl())
-        port=u.port or (443 if u.scheme=='https' else 80)
-        pinned=public_addresses(u.hostname,port)
-        if not routable(ipaddress.ip_address(pinned)):raise ArtworkFailure(502)
-        cls=http.client.HTTPSConnection if u.scheme=='https' else http.client.HTTPConnection
-        options={'context':ssl.create_default_context()} if u.scheme=='https' else {}
-        limit=min(3,remaining)
-        connection=cls(u.hostname,port,timeout=limit,**options)
-        def connect(_address,timeout=None,source_address=None):
-            return socket.create_connection((pinned,port),timeout=limit,source_address=source_address)
-        connection._create_connection=connect
-        try:
-            request_path=u.path+('?' + u.query if u.query else '')
-            connection.request('GET',request_path,headers={'Accept':'image/*',
-                'Accept-Encoding':'identity','Connection':'close','User-Agent':'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'})
-            with connection.getresponse() as response:
+    # Mesmo perfil/cache do catálogo neste host: capa no mesmo servidor
+    # do painel não volta a bater no 406 que a importação já resolveu.
+    # 406/403-WAF cascata; 429 nunca.
+    original=u
+    profile_order=http_profiles.cascade_order(u.geturl())
+    profiles_tried=[]
+    for profile_index,profile_name in enumerate(profile_order):
+        u=original
+        visited=set()
+        for _ in range(5):
+            remaining=deadline-time.monotonic()
+            if remaining<=0:raise ArtworkFailure(503)
+            if u.geturl() in visited:raise ArtworkFailure(502)
+            visited.add(u.geturl())
+            port=u.port or (443 if u.scheme=='https' else 80)
+            ips=_resolve_ips(u.hostname,port)
+            if not all(routable(ipaddress.ip_address(ip)) for ip in ips):
+                raise ArtworkFailure(502)
+            cls=http.client.HTTPSConnection if u.scheme=='https' else http.client.HTTPConnection
+            options={'context':ssl.create_default_context()} if u.scheme=='https' else {}
+            limit=min(3,remaining)
+            headers=http_profiles.headers_for(
+                profile_name,
+                current_user_agent='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+                current_accept='image/*',current_encoding='identity',
+                current_connection='close',accept_kind='image',
+                allow_encoding=('gzip','deflate'),
+                cookie=http_profiles.MEMORY.cookie_header(http_profiles.origin_key(u.geturl())))
+            # Fallback IPv4/IPv6 pinado: AAAA morto não apaga a capa se
+            # o A responde (e vice-versa), sem tocar IP não-público.
+            connection=None;response=None;last_error=None
+            for pinned in ips[:4]:
+                connection=cls(u.hostname,port,timeout=limit,**options)
+                def connect(_address,timeout=None,source_address=None,pinned=pinned):
+                    return socket.create_connection((pinned,port),timeout=limit,source_address=source_address)
+                connection._create_connection=connect
+                try:
+                    request_path=u.path+('?' + u.query if u.query else '')
+                    connection.request('GET',request_path,headers=headers)
+                    response=connection.getresponse()
+                    break
+                except (OSError,http.client.HTTPException) as error:
+                    last_error=error
+                    connection.close();connection=None
+                    if isinstance(error,ssl.SSLError):raise
+                    continue
+            if response is None:
+                if last_error is not None:raise last_error
+                raise ArtworkFailure(503)
+            try:
+                try:_set_cookies=response.msg.get_all('Set-Cookie')
+                except Exception:_set_cookies=None
+                if isinstance(_set_cookies,(list,tuple)):
+                    http_profiles.MEMORY.store_cookies(http_profiles.origin_key(u.geturl()),_set_cookies)
                 if response.status in _REDIRECTS:
                     location=response.getheader('Location')
                     if not isinstance(location,str) or not location or re.search(r'[\x00-\x20\x7f-\x9f\\]',location):return None
                     u=provider_url(urljoin(u.geturl(),location),credentials,tmdb=True)
                     if u is None:raise ArtworkFailure(502)
                     continue
+                if (http_profiles.should_cascade(response.status,response.getheader)
+                        and profile_index+1<len(profile_order)):
+                    profiles_tried.append(profile_name)
+                    http_profiles.MEMORY.invalidate(http_profiles.origin_key(u.geturl()),profile_name)
+                    http_profiles.MEMORY.invalidate(http_profiles.origin_key(original.geturl()),profile_name)
+                    break
                 if response.status in (404,410):raise ArtworkFailure(404)
                 if response.status==429:
                     hint=response.getheader('Retry-After')
                     wait=max(1,int(hint)) if hint and re.fullmatch(r'[0-9]{1,3}',hint) else 15
-                    raise ArtworkFailure(429,wait)
+                    raise ArtworkFailure(429,wait,profiles_tried+[profile_name])
                 if response.status in (408,425):raise ArtworkFailure(503)
                 if response.status in (502,503,504):
                     hint=response.getheader('Retry-After')
                     wait=.25 if hint is None else max(.25,int(hint)) if re.fullmatch(r'[0-9]{1,2}',hint) else None
                     raise ArtworkFailure(502,wait)
-                if response.status!=200:raise ArtworkFailure(502)
+                if response.status!=200:
+                    raise ArtworkFailure(502,profiles_tried=profiles_tried+[profile_name])
                 kind=response.headers.get_content_type()
                 if kind not in FORMATS and kind!='application/octet-stream' and not kind.startswith('image/'):
                     raise ArtworkFailure(502)
@@ -226,12 +275,17 @@ def _download_once(u,credentials,deadline):
                     if not chunk:
                         raw=bytes(data)
                         if encoding!='identity':raw=inflate_artwork(raw,encoding)
+                        http_profiles.MEMORY.remember(http_profiles.origin_key(u.geturl()),profile_name)
+                        http_profiles.MEMORY.remember(http_profiles.origin_key(original.geturl()),profile_name)
                         return raw,kind
                     data.extend(chunk)
                 raise ArtworkFailure(502)
-        finally:connection.close()
-    raise ArtworkFailure(502)
-
+            finally:connection.close()
+        else:
+            raise ArtworkFailure(502)
+        # perfil recusado (406/403-WAF): próximo, pausa curta
+        if deadline-time.monotonic()>.5:time.sleep(.15)
+    raise ArtworkFailure(502,profiles_tried=profiles_tried)
 
 def resize(data,mime,size):
     from PIL import Image,ImageOps

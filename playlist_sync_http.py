@@ -24,6 +24,7 @@ _ERRORS = {
     'http_401': 'O provedor recusou a autenticação (401). Confira a lista cadastrada.',
     'http_403': 'O provedor negou o acesso à lista (403). Confira o acesso com o administrador.',
     'http_404': 'A lista não foi encontrada no provedor (404). Confira a lista cadastrada.',
+    'http_406': 'O provedor recusou o formato da requisição (406) em todos os perfis tentados. Tente novamente ou fale com o administrador.',
     'http_429': 'O provedor limitou os pedidos (429). Aguarde e tente novamente.',
     'http_5xx': 'O provedor está temporariamente indisponível (HTTP 5xx).',
     'dns': 'Domínio do provedor inacessível.',

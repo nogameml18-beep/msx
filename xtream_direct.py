@@ -23,7 +23,8 @@ import unicodedata
 from collections import OrderedDict
 from datetime import datetime, time as day_time, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
+from provider_http_profiles import provider_query
 from provider_registry import base_url, credentials
 from xmltv_guide import XmltvGuide, labels, merge_blocks, network_hint
 
@@ -216,7 +217,7 @@ class XtreamDirect:
         query=dict(source['auth'])
         if action:query['action']=action
         query.update(params)
-        return source['base']+'/player_api.php?'+urlencode(query)
+        return source['base']+'/player_api.php?'+provider_query(query)
 
     def _request(self,source,action=None,*,max_bytes=None,opener=None,retain_raw=True,**params):
         if max_bytes is None:max_bytes=budget('XTREAM_MAX_BUFFERED_BYTES')
@@ -1133,7 +1134,7 @@ class XtreamDirect:
         # Hint fora dos nomes (ver catalog_jobs.m3u_epg): evidencia fraca.
         hint=network_hint(item.get('category_name'))
         # Derive XMLTV only from the registered Xtream account, never a client URL.
-        url=source['base']+'/xmltv.php?'+urlencode(source['auth'])
+        url=source['base']+'/xmltv.php?'+provider_query(source['auth'])
         now=int(time.time() if now is None else now)
         start=(now//86400-1)*86400
         feeds=self.xmltv_sources(owner,revision,source) if self.xmltv_sources else [url]

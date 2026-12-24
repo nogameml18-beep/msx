@@ -21,7 +21,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from urllib.parse import urljoin, urlsplit, urlunsplit, urlencode
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import android_device_cloud as android_cloud
 from catalog_store import (CatalogStore, CatalogIntegrityError, CatalogReuseUnavailable, catalog_storage_error,
@@ -36,6 +36,8 @@ from xtream_sync import (CatalogSyncError, ProviderCatalogHTTP, SyncRateLimit, S
                          sync_request_gap)
 from source_vault import SourceVault, PREFIX
 from catalog_stream_encoding import CatalogEncodingReader
+import provider_http_profiles as http_profiles
+from provider_http_profiles import provider_query
 from parental_categories import adult_category, adult_metadata
 from xmltv_guide import XmltvGuide, viewer_zone, day_bounds, day_schedule, labels, network_hint
 
@@ -62,6 +64,7 @@ PANEL_FAILURE_MESSAGES = {
     'upstream_401':'Credenciais recusadas pelo provedor (HTTP 401)',
     'upstream_403':'Provedor bloqueou o acesso (HTTP 403)',
     'upstream_404':'Lista não encontrada no provedor (HTTP 404)',
+    'upstream_406':'Provedor recusou o formato da requisição (HTTP 406)',
     'upstream_5xx':'Provedor temporariamente indisponível (HTTP 5xx)',
     'dns':'Domínio inacessível (DNS)',
     'ssl':'Falha no certificado TLS do provedor',
@@ -115,7 +118,7 @@ def _normalize_counts(counts):
         out[kind]=value if type(value) is int and value>=0 else 0
     return out
 
-def _failure_reason(code,stage=None,status=None,received=None,previous=None,attempts=None):
+def _failure_reason(code,stage=None,status=None,received=None,previous=None,attempts=None,profiles_tried=None):
     base=PANEL_FAILURE_MESSAGES.get(code,PANEL_FAILURE_MESSAGES['import_failed'])
     parts=[base]
     label=IMPORT_STAGE_LABELS.get(stage)
@@ -137,6 +140,9 @@ def _failure_reason(code,stage=None,status=None,received=None,previous=None,atte
             if attempt.get('http_status'):piece+=' HTTP %d'%attempt['http_status']
             tried.append(piece)
         reason+=' Tentativas anteriores: '+', '.join(tried)+'.'
+    tried=http_profiles.sanitize_tried(profiles_tried)
+    if len(tried)>1 or (tried and status in (403,406)):
+        reason+=' Perfis de requisição tentados: '+', '.join(tried)+'.'
     if code=='catalog_shrink' and received and sum(received.values())>0:
         reason+=' Use Importar mesmo assim para aceitar o catálogo menor.'
     return reason
@@ -144,8 +150,11 @@ def _failure_reason(code,stage=None,status=None,received=None,previous=None,atte
 def _attempt_of(error,stage=None):
     code=CatalogJobs._import_error_code(error)
     status=getattr(error,'status',None)
-    return {'code':code,'stage':getattr(error,'stage',None) or stage,
+    attempt={'code':code,'stage':getattr(error,'stage',None) or stage,
             'http_status':status if type(status) is int and 100<=status<=599 else None}
+    tried=http_profiles.sanitize_tried(getattr(error,'profiles_tried',None))
+    if tried:attempt['profiles_tried']=tried
+    return attempt
 
 
 
@@ -297,8 +306,15 @@ def open_catalog(url, *, timeout=None, seconds=None, on_status=None, follow_m3u_
     seen_hosts=set()
     if accept_compression is None:accept_compression=follow_m3u_redirects
     identity_retry=False;redirects_used=0
+    # Cascata de perfis (provider_http_profiles): 406/403-WAF tenta o
+    # próximo perfil com a MESMA URL/credencial; 429 nunca cascata.
+    # Cache por origem faz catálogo/EPG/login começarem pelo perfil que
+    # já funcionou neste host.
+    original_url=url
+    profile_order=http_profiles.cascade_order(url)
+    profile_index=0;profiles_tried=[]
     try:
-        for hop in range(7):
+        for hop in range(64):
             u,port=validate_url(url)
             if start_path is None:start_path=u.path
             seen_hosts.add(u.hostname)
@@ -343,7 +359,13 @@ def open_catalog(url, *, timeout=None, seconds=None, on_status=None, follow_m3u_
                     conn.connect()
                     if getattr(conn,'sock',None) is not None:
                         conn.sock.settimeout(dial)
-                    conn.request('GET',(u.path or '/')+('?' + u.query if u.query else ''),headers={'Accept':'*/*','User-Agent':user_agent or catalog_user_agent(),'Accept-Encoding':('gzip, deflate, br' if accept_compression and not identity_retry else 'identity')})
+                    profile_name=profile_order[profile_index]
+                    headers=http_profiles.headers_for(
+                        profile_name,current_user_agent=user_agent or catalog_user_agent(),
+                        current_encoding=('gzip, deflate, br' if accept_compression and not identity_retry else 'identity'),
+                        allow_encoding=('gzip','deflate','br') if accept_compression and not identity_retry else (),
+                        cookie=http_profiles.MEMORY.cookie_header(http_profiles.origin_key(url)))
+                    conn.request('GET',(u.path or '/')+('?' + u.query if u.query else ''),headers=headers)
                     response=conn.getresponse()
                     break
                 except (OSError,http.client.HTTPException) as error:
@@ -354,6 +376,10 @@ def open_catalog(url, *, timeout=None, seconds=None, on_status=None, follow_m3u_
             if response is None:
                 if last_error is not None:raise last_error
                 raise TemporaryCatalogError('Tempo limite de importação atingido',408)
+            try:_set_cookies=response.msg.get_all('Set-Cookie')
+            except Exception:_set_cookies=None
+            if isinstance(_set_cookies,(list,tuple)):
+                http_profiles.MEMORY.store_cookies(http_profiles.origin_key(url),_set_cookies)
             if (follow_m3u_redirects or allow_public_redirects) and response.status in (301,302,303,307,308):
                 location=response.getheader('Location')
                 if (redirects_used>=4 or not isinstance(location,str) or not location or len(location)>4000 or
@@ -391,17 +417,38 @@ def open_catalog(url, *, timeout=None, seconds=None, on_status=None, follow_m3u_
                     time.sleep(sync_redirect_pause)
                 continue
             if response.status!=200:
+                if (http_profiles.should_cascade(response.status,response.getheader)
+                        and profile_index+1<len(profile_order)):
+                    profiles_tried.append(profile_order[profile_index])
+                    http_profiles.MEMORY.invalidate(http_profiles.origin_key(url),
+                                                    profile_order[profile_index])
+                    http_profiles.MEMORY.invalidate(http_profiles.origin_key(original_url),
+                                                    profile_order[profile_index])
+                    conn.close();conn=None
+                    profile_index+=1
+                    url=original_url;redirects_used=0;identity_retry=False
+                    # Pausa curta entre perfis: não martelar o WAF/painel
+                    # com a mesma credencial em rajada.
+                    if deadline-time.monotonic()>1:time.sleep(.25)
+                    continue
+                tried=profiles_tried+[profile_order[profile_index]]
                 if on_status is not None:
                     try:on_status(response.status,response.getheader('Retry-After'))
                     except Exception as error:
                         error.catalog_host=SyncTransport._scope(url)
+                        error.profiles_tried=tried
                         raise
-                if 300<=response.status<400:raise CatalogFetchError('redirect_blocked',response.status)
+                if 300<=response.status<400:
+                    error=CatalogFetchError('redirect_blocked',response.status)
+                    error.profiles_tried=tried;raise error
                 if response.status in (408,429) or 500<=response.status<600:
                     error=TemporaryCatalogError('Origem do catálogo indisponível',response.status,response.getheader('Retry-After'))
                     error.catalog_host=SyncTransport._scope(url)
+                    error.profiles_tried=tried
                     raise error
-                raise CatalogHTTPStatus(response.status)
+                error=CatalogHTTPStatus(response.status)
+                error.profiles_tried=tried
+                raise error
             encoding=response.getheader('Content-Encoding','identity').strip().lower().split(';')[0].strip()
             if encoding=='x-gzip':encoding='gzip'
             remaining=deadline-time.monotonic()
@@ -409,8 +456,13 @@ def open_catalog(url, *, timeout=None, seconds=None, on_status=None, follow_m3u_
                 log_limit('response_seconds',seconds-remaining,seconds,'seconds',stage='download')
                 raise TemporaryCatalogError('Tempo limite de importação atingido',408)
             stage='parse'
+            http_profiles.MEMORY.remember(http_profiles.origin_key(url),profile_order[profile_index])
+            http_profiles.MEMORY.remember(http_profiles.origin_key(original_url),profile_order[profile_index])
             if encoding in ('','identity'):
-                yield TimedReader(response,seconds=remaining,source_url=url)
+                reader=TimedReader(response,seconds=remaining,source_url=url)
+                reader.profile=profile_order[profile_index]
+                reader.profiles_tried=profiles_tried+[profile_order[profile_index]]
+                yield reader
             elif accept_compression and not identity_retry and encoding in ('gzip','deflate','br'):
                 xtream=start_path=='/player_api.php' and not follow_m3u_redirects
                 try:
@@ -424,6 +476,8 @@ def open_catalog(url, *, timeout=None, seconds=None, on_status=None, follow_m3u_
                     identity_retry=True
                     continue
                 reader.source_url=url
+                reader.profile=profile_order[profile_index]
+                reader.profiles_tried=profiles_tried+[profile_order[profile_index]]
                 yield reader
             elif accept_compression and not identity_retry:
                 # Provedor forçou br/zstd/etc. sem termos anunciado (ou o
@@ -437,6 +491,7 @@ def open_catalog(url, *, timeout=None, seconds=None, on_status=None, follow_m3u_
                 error.code='unsupported_encoding'
                 raise error
             return
+        raise TemporaryCatalogError('Tempo limite de importação atingido',408)
     except TimeoutError as error:
         failure=TemporaryCatalogError('Tempo limite de importação atingido',408)
         failure.code='timeout'
@@ -778,13 +833,11 @@ class CatalogJobs:
             return
         if timeout is None:timeout=20
         if seconds is None:seconds=90 if background else 60
-        # 403/406 de UA (VLC barrado no feed) e Content-Encoding nao
-        # suportada (br) ganham UM retry antes de qualquer byte ser
-        # entregue ao parser: UA de app IPTV / identity.
-        attempts=[(catalog_user_agent(),True),
-                  ('okhttp/4.9.3',True),
-                  (catalog_user_agent(),False)]
-        for index,(user_agent,compression) in enumerate(attempts):
+        # 403/406 de apresentação: a cascata de perfis roda dentro de
+        # open_catalog (mesmo perfil/cache do catálogo e do login neste
+        # host). Aqui só resta o retry identity p/ Content-Encoding não
+        # suportada, antes de qualquer byte chegar ao parser.
+        for compression in (True,False):
             transport=SyncTransport(self.store.connect,self.opener,
                                     max_wait=30 if background else 10)
             delivered=False
@@ -793,20 +846,13 @@ class CatalogJobs:
                         timeout=timeout,seconds=seconds,
                         follow_m3u_redirects=True,
                         allow_public_redirects=allow_public_redirects,
-                        user_agent=user_agent,
                         accept_compression=compression) as stream:
                     delivered=True
                     yield stream
                 return
             except Exception as error:
                 if delivered:raise
-                status=getattr(error,'status',None)
-                if index==0 and status in (403,406):
-                    continue
-                if (index<2 and getattr(error,'code',None)
-                        =='unsupported_encoding'):
-                    # Pula direto p/ identity (ultima tentativa).
-                    attempts[1]=attempts[2]
+                if compression and getattr(error,'code',None)=='unsupported_encoding':
                     continue
                 raise
 
@@ -898,7 +944,7 @@ class CatalogJobs:
                 (owner,revision,self.vault.seal(source,'direct-guide:'+owner+':'+revision)))
 
     def _direct_guide_feeds(self,owner,revision,source):
-        default=source['base']+'/xmltv.php?'+urlencode(source['auth'])
+        default=source['base']+'/xmltv.php?'+provider_query(source['auth'])
         with self.store.connect() as db:
             row=db.execute('SELECT feeds FROM catalog_direct_epg WHERE owner=? AND revision=?',(owner,revision)).fetchone()
             feeds=json.loads(self.vault.open(row[0],'direct-guide-feeds:'+owner+':'+revision)) if row and row[0] else []
@@ -911,7 +957,7 @@ class CatalogJobs:
             # Existing Xtream-optimized M3U revisions predate the original
             # header field. Their registered get.php account can expose the
             # same guide; recover just the standard header, never the list.
-            legacy=source['base']+'/get.php?'+urlencode({**source['auth'],
+            legacy=source['base']+'/get.php?'+provider_query({**source['auth'],
                     'type':'m3u_plus','output':source.get('output') or 'mpegts'})
             with self.store.connect() as db:
                 db.execute('BEGIN IMMEDIATE')
@@ -2043,7 +2089,7 @@ class CatalogJobs:
                     if r['mode']=='xtream':
                         conf=json.loads(self.vault.open(r['source'],'direct:'+owner+':'+r['revision']))
                         if self.origin_key(conf['base'])!=old_key:continue
-                        source=destination+'/get.php?'+urlencode(dict(conf['auth'],type='m3u_plus',output=conf['output']))
+                        source=destination+'/get.php?'+provider_query(dict(conf['auth'],type='m3u_plus',output=conf['output']))
                     else:
                         original=self.vault.open(r['source'],'m3u:'+owner+':'+r['revision'])
                         if self.origin_key(original)!=old_key:continue
@@ -2149,7 +2195,7 @@ class CatalogJobs:
         if type(status) is not int:status=getattr(error,'status_code',None)
         if type(status) is int and 500<=status<600:return 'upstream_5xx'
         if status==408:return 'timeout'
-        if status in (401,403,404,429):return 'upstream_'+str(status)
+        if status in (401,403,404,406,429):return 'upstream_'+str(status)
         if diagnostic in PANEL_FAILURE_MESSAGES:return diagnostic
         code=getattr(error,'code',None)
         if code in PANEL_FAILURE_MESSAGES:return code
@@ -2204,6 +2250,8 @@ class CatalogJobs:
         if attempts:detail['attempts']=attempts[-4:]
         diagnostic=getattr(error,'diagnostic',None) if error is not None else None
         if diagnostic:detail['diagnostic']=diagnostic
+        tried=http_profiles.sanitize_tried(getattr(error,'profiles_tried',None)) if error is not None else []
+        if tried:detail['profiles_tried']=tried
         db.execute("""INSERT OR REPLACE INTO catalog_import_errors(job,code,stage,http_status,detail)
                       VALUES (?,?,?,?,?)""",
                    (job,code,stage if stage in IMPORT_STAGE_LABELS else None,
@@ -2228,8 +2276,10 @@ class CatalogJobs:
                 'failure_attempts':attempts,
                 'can_confirm_shrink':bool(code=='catalog_shrink' and received
                                            and sum(received.values())>0),
+                'failure_profiles_tried':http_profiles.sanitize_tried(detail.get('profiles_tried')),
                 'failure_reason':_failure_reason(code,row['stage'],row['http_status'],
-                                                  received,previous,attempts)}
+                                                  received,previous,attempts,
+                                                  detail.get('profiles_tried'))}
 
     @staticmethod
     def _write_import_progress(db,job,phase,bytes_received=0,bytes_total=None,published_revision=None,counts=None):
@@ -2363,7 +2413,7 @@ class CatalogJobs:
                     # painel; worker refiltra as DNS ativas do escopo.
                     urls=request.get('urls')
                     if not urls or not isinstance(urls[0],str):return None,None,None
-                    url=urls[0]+'/get.php?'+urlencode(dict(request['auth'],type='m3u_plus',
+                    url=urls[0]+'/get.php?'+provider_query(dict(request['auth'],type='m3u_plus',
                                                             output=request.get('output','mpegts')))
                 elif (active is None or active['mode']!='xtream' or set(request)!={'type','revision','url'}
                         or request['type']!='xtream-refresh' or request['revision']!=revision):
