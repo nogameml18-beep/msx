@@ -863,12 +863,67 @@ function clientDetailMarkup(d){
  '<section class="card detailSection" id="detailApp">'+clientAppMarkup(d)+'</section></div>'+
  '<section class="card detailSection playlistSection"><div class="sectionHead"><div><span class="sectionLabel">CONTEÚDO</span><h2>Listas de reprodução <span id="detailPlaylistCount" class="badge" hidden></span></h2><p class="subtle">Gerencie as listas vinculadas ao aparelho.</p></div>'+btn('+ Adicionar lista','id="detailAddPlaylist"',true)+'</div>'+
  '<div class="playlistPrivacy"><span aria-hidden="true">◈</span><small>Por segurança, as URLs atuais não são exibidas. Você pode substituir uma lista sem apagar a versão válida durante a importação.</small></div>'+
- '<div class="rows" id="detailPlaylists" aria-live="polite" aria-busy="true"><p>Carregando listas…</p></div></section></div></article>';
+ '<div class="rows" id="detailPlaylists" aria-live="polite" aria-busy="true"><p>Carregando listas…</p></div>'+
+ '<div class="stack" id="dnsMigration"><h3>Migrar de servidor (DNS)</h3>'+
+ '<p class="subtle">Troca só o DNS, mantendo o mesmo usuário e senha da lista. O destino precisa estar cadastrado e ativo; ele é validado antes e todo o conteúdo (canais, filmes, séries, capas e guia) é reimportado. A lista atual só é substituída quando a nova estiver completa — se falhar, nada muda. Favoritos e progresso são preservados.</p>'+
+ '<div id="dnsMigrationBody" aria-live="polite"><p>Carregando servidores…</p></div></div></section></div></article>';
 }
 function openClientDetail(d){
  readDraft();page='clients';selectedClientCode=d.code;detailFromList=true;pushHistory();draw();
  const h=$('page').querySelector('h1');if(h){h.tabIndex=-1;h.focus({preventScroll:true})}
  window.scrollTo(0,0)
+}
+
+function bindDnsMigration(d){
+ const body=$('dnsMigrationBody');if(!body)return;
+ let groupId=0,rows=[],jobs=[],timer=0;
+ const phaseLabel={queued:'Na fila',connecting:'Conectando ao novo servidor',validating:'Validando destino e catálogo',xtream_auth:'Autenticando no novo servidor',indexing_live:'Importando canais ao vivo',indexing_movies:'Importando filmes',indexing_series:'Importando séries',ingesting:'Recebendo lista',finalizing:'Publicando',waiting_rate_limit:'Aguardando limite do provedor',running:'Importando',ready:'Migração concluída',failed:'Falhou — lista anterior preservada'};
+ const countsText=c=>c?('ao vivo '+num(c.live||0)+' · filmes '+num(c.movies??c.movie??0)+' · séries '+num(c.series||0)):'';
+ async function poll(){
+  if(!jobs.length||!body.isConnected)return;
+  try{
+   const data=await api('dns-migration',{action:'status',group_id:groupId,jobs});
+   const el=$('dnsMigrationJobs');if(!el)return;
+   el.innerHTML=data.jobs.map(j=>'<p>'+esc(phaseLabel[j.phase]||phaseLabel[j.state]||j.state)+
+    (j.processed_counts?' · '+esc(countsText(j.processed_counts)):'')+
+    (j.state==='ready'&&j.counts?' · '+esc(countsText(j.counts)):'')+
+    (j.state==='failed'&&j.failure_reason?' · '+esc(j.failure_reason):'')+'</p>').join('');
+   if(data.jobs.some(j=>j.state==='queued'||j.state==='running'))timer=setTimeout(poll,3000);
+   else if(data.jobs.every(j=>j.state==='ready')){tell('Migração de DNS concluída.');refreshDetailLists(d)}
+  }catch(e){const el=$('dnsMigrationJobs');if(el)el.textContent=e.message}
+ }
+ api('dns-migration',{action:'client',group_id:Number(d.group_id||0),code:d.code}).then(info=>{
+  if(!body.isConnected)return;
+  groupId=info.group_id;
+  const enabled=(info.servers||[]).filter(x=>x.enabled);
+  const current=(info.lists||[]).map(r=>'<p>'+esc(r.name)+' · '+esc(r.mode)+' · DNS atual: '+esc(r.current)+(r.pending?' · importação em andamento':'')+'</p>').join('');
+  if(!info.lists.length){body.innerHTML='<p class="subtle">Nenhuma lista com origem salva para migrar.'+(info.unknown?' Há lista antiga sem origem verificável: substitua a origem da lista antes.':'')+'</p>';return}
+  if(!enabled.length){body.innerHTML=current+'<p class="subtle">Nenhum DNS de destino cadastrado e ativo para a revenda deste cliente. Cadastre em Configurações e volte aqui.</p>';return}
+  body.innerHTML=current+
+   '<form id="dnsMigrationForm" class="form" autocomplete="off"><label>DNS de destino<select id="dnsMigrationNew" required>'+
+   enabled.map(x=>'<option value="'+esc(x.id)+'">'+esc((x.label?x.label+' · ':'')+x.url)+'</option>').join('')+
+   '</select></label><button class="primary" id="dnsMigrationPreview">Consultar e validar</button></form>'+
+   '<div id="dnsMigrationRows" class="rows"></div><p id="dnsMigrationStatus" role="status"></p>'+
+   '<button id="dnsMigrationStart" class="primary" hidden>Migrar selecionadas</button><div id="dnsMigrationJobs" aria-live="polite"></div>';
+  $('dnsMigrationForm').onsubmit=e=>{e.preventDefault();busyButton($('dnsMigrationPreview'),async()=>{
+   clearTimeout(timer);jobs=[];
+   const data=await api('dns-migration',{action:'preview',group_id:groupId,code:d.code,new_id:Number($('dnsMigrationNew').value)});
+   rows=data.rows;
+   $('dnsMigrationRows').innerHTML=rows.map((r,i)=>'<label class="checkRow"><input type="checkbox" data-migration-row="'+i+'" '+(r.eligible?'checked':'disabled')+'> '+esc(r.name)+' · '+esc(r.current)+' → '+esc(data.destination)+(r.eligible?'':' · '+esc(r.reason))+'</label>').join('')||'<p>Nenhuma lista encontrada.</p>';
+   $('dnsMigrationStatus').textContent=data.eligible?data.eligible+' lista(s) pronta(s) para migrar com o mesmo usuário e senha.':'Nenhuma lista elegível para este destino.';
+   $('dnsMigrationStart').hidden=!data.eligible;
+  }).catch(err=>{$('dnsMigrationStatus').textContent=err.message})};
+  $('dnsMigrationStart').onclick=()=>busyButton($('dnsMigrationStart'),async()=>{
+   const selected=Array.from(body.querySelectorAll('[data-migration-row]:checked')).map(cb=>{const r=rows[Number(cb.dataset.migrationRow)];return{owner:r.owner,revision:r.revision}});
+   if(!selected.length)throw Error('Selecione ao menos uma lista.');
+   if(!confirm('Migrar '+selected.length+' lista(s) para o novo DNS, mantendo o mesmo usuário e senha? A lista atual só é trocada quando a nova estiver completa.'))return;
+   $('dnsMigrationStatus').textContent='Validando o destino com o mesmo usuário e senha…';
+   const data=await api('dns-migration',{action:'enqueue',group_id:groupId,code:d.code,new_id:Number($('dnsMigrationNew').value),selected});
+   jobs=data.jobs;$('dnsMigrationStart').hidden=true;
+   $('dnsMigrationStatus').textContent=data.message||'Migração enfileirada.';
+   poll();
+  }).catch(err=>{$('dnsMigrationStatus').textContent=err.message});
+ }).catch(e=>{if(body.isConnected)body.innerHTML='<p class="subtle">'+esc(e.message)+'</p>'});
 }
 function drawClientDetail(d){
  $('currentPage').textContent='Ficha do cliente';
@@ -904,6 +959,7 @@ function drawClientDetail(d){
  $('detailName').oninput=()=>$('detailName').setCustomValidity('');
  bindClientApp(d);
  $('detailAddPlaylist').onclick=()=>addClientPlaylist(d);
+ bindDnsMigration(d);
  const list=$('detailPlaylists');
  bindPlaylistRows(d,list,()=>list.isConnected&&selectedClientCode===d.code,true);
 }

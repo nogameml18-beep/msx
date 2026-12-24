@@ -362,10 +362,9 @@ def _local_resolve(db,scope,item,legacy):
                         (row['meta_id'],scope.storage)).fetchall()
         # Identical duplicated titles cannot safely be reassociated by title.
         if len(refs)!=1:_missing()
-        # Inline row IDs can be reused after SQLite garbage-collects metadata.
-        # Bind rehydration to immutable content fingerprint and origin scope.
-        ref={'mode':'m3u','fingerprint':bytes(row['fingerprint']).hex(),
-             'scope':scope.scope_proof,'kind':kind}
+        # Fingerprint de conteúdo (sem DNS/escopo): migrar de servidor
+        # com o mesmo usuário/senha preserva favoritos e progresso.
+        ref={'mode':'m3u','fingerprint':bytes(row['fingerprint']).hex(),'kind':kind}
         return ref
     if scope.mode=='legacy' and set(item)=={'kind','legacy_index'} and _number(item['legacy_index'],200_000):
         items=legacy
@@ -386,9 +385,11 @@ def _direct_ctx(catalog,scope):
     if not source or source[0]!=scope.version:
         raise Problem(409,'Lista alterada; atualize o catálogo')
     config=source[1]
-    # Stored only in the database; never emitted to JS. Same-looking
-    # numeric IDs from unrelated provider accounts are not interchangeable.
-    return config,_hash(_encoded(config))
+    # Identidade é a CONTA (usuário/senha), não o DNS: migrar o cliente
+    # para outro servidor cadastrado com o mesmo usuário/senha preserva
+    # favoritos e progresso. IDs numéricos iguais de contas diferentes
+    # continuam não intercambiáveis. Só o hash fica gravado.
+    return config,_hash(_encoded(config.get('auth',{})))
 
 
 def _direct_resolve(catalog,scope,item,direct,names):
@@ -429,14 +430,44 @@ def _category_names(catalog,scope,config,kind,names):
     return names[kind]
 
 
-def _render_item(db,scope,ref,direct,names,legacy):
+def _legacy_xtream_match(catalog,scope,ref,direct,names):
+    """Registro anterior à identidade por conta (hash incluía o DNS).
+
+    Só reassocia se o mesmo categoria+id existir no servidor atual com o
+    mesmo nome: identidade de conteúdo verificada, nunca chute por id.
+    """
+    if catalog is None:return False
+    config,_source=direct
+    kind=ref['kind'];category=ref.get('category');ident=ref.get('id')
+    if not category or not ident:return False
+    lookup='series' if kind=='episode' else kind
+    if category not in _category_names(catalog,scope,config,lookup,names):return False
+    try:
+        if kind=='episode':
+            series=ref.get('series_id')
+            if not series:return False
+            row=catalog.direct.resolve_item(scope.owner,scope.version,config,'series',category,series)
+            ep=next((e for e in catalog.direct.episodes(scope.owner,scope.version,config,row['token'])
+                     if e['id']==ident),None)
+            return ep is not None
+        item=catalog.direct.resolve_item(scope.owner,scope.version,config,kind,category,ident)
+    except (ValueError,OSError):
+        return False
+    expected=str(ref.get('name','')).strip().casefold()
+    found=_distinct_title(item.get('name','')).strip().casefold()
+    return bool(expected and expected!='sem título' and expected==found)
+
+def _render_item(db,scope,ref,direct,names,legacy,catalog=None):
     if ref['mode']!=scope.mode:return None
     kind=ref['kind']
     if scope.mode=='m3u':
-        if ref['scope']!=scope.scope_proof:return None
+        # O fingerprint é do conteúdo (tipo/categoria/nome/tvg), não do
+        # DNS: após migrar de servidor com o mesmo usuário/senha, o mesmo
+        # item reassocia pelo fingerprint mesmo com escopo de metadados
+        # novo. A correspondência precisa ser única na lista atual.
         rows=db.execute("""SELECT i.seq,i.category,m.name FROM media.shared_metadata m JOIN media.catalog_items i
-            ON i.meta_id=m.id WHERE m.scope=? AND m.fingerprint=? AND i.version=? LIMIT 2""",
-            (scope.meta_scope,bytes.fromhex(ref['fingerprint']),scope.storage)).fetchall()
+            ON i.meta_id=m.id WHERE m.fingerprint=? AND i.version=? LIMIT 2""",
+            (bytes.fromhex(ref['fingerprint']),scope.storage)).fetchall()
         if len(rows)!=1 or adult_category(rows[0]['category']):return None
         row=rows[0]
         card={'kind':kind,'version':scope.version,'seq':row['seq'],'id':row['seq'],
@@ -451,7 +482,8 @@ def _render_item(db,scope,ref,direct,names,legacy):
         return _episode(raw['name'],card) if kind=='episode' else card
     if direct is None:return None
     config,source=direct
-    if ref['source']!=source:return None
+    if ref['source']!=source and not _legacy_xtream_match(catalog,scope,ref,direct,names):
+        return None
     lookup='series' if kind=='episode' else kind
     groups=names.get(lookup,{})
     if ref['category'] not in groups:return None
@@ -514,9 +546,14 @@ def execute(connect,catalog,token,version,rate,body=None):
                     reference=_local_resolve(db,scope,item,legacy)
             if kind=='progress' and reference['kind'] not in ('movie','episode'):_reject()
             refkey=_match_key(reference)
-            if key and key!=refkey:_reject('Referência não corresponde ao item selecionado')
+            # Chave legada (antes da identidade por conta/conteúdo) é
+            # aceita só se o registro existente for o mesmo conteúdo;
+            # a conferência acontece na transação de escrita.
+            legacy_key=key if key and key!=refkey else ''
             key=refkey
-        prepared.append((kind,profile,key,value,base,reference))
+        else:
+            legacy_key=''
+        prepared.append((kind,profile,key,value,base,reference,legacy_key))
     # When a client creates a profile and an action atomically, do not
     # depend on the order of the heterogeneous JSON changes.
     prepared.sort(key=lambda change: change[0]!='profile')
@@ -526,9 +563,22 @@ def execute(connect,catalog,token,version,rate,body=None):
         if current!=scope or not binding or binding['account']!=account:
             raise Problem(409,'Conta ou lista alterada; sincronize novamente')
         conflicts=[]
-        for kind,profile,key,val,base,ref in prepared:
+        for kind,profile,key,val,base,ref,legacy_key in prepared:
             args=(account,kind,profile,key)
             old=db.execute("SELECT * FROM profile_cloud_record WHERE account=? AND kind=? AND profile=? AND key=?",args).fetchone()
+            if not old and legacy_key and ref:
+                prior=db.execute("SELECT * FROM profile_cloud_record WHERE account=? AND kind=? AND profile=? AND key=?",
+                                 (account,kind,profile,legacy_key)).fetchone()
+                if prior and prior['reference']:
+                    try:prior_ref=json.loads(prior['reference'])
+                    except (TypeError,ValueError):prior_ref={}
+                    identity=lambda r:{f:r.get(f) for f in
+                        ('mode','kind','category','id','series_id','fingerprint')}
+                    if identity(prior_ref)==identity(ref):
+                        db.execute("UPDATE profile_cloud_record SET key=?,reference=? "
+                            "WHERE account=? AND kind=? AND profile=? AND key=?",
+                            (key,_encoded(ref),account,kind,profile,legacy_key))
+                        old=db.execute("SELECT * FROM profile_cloud_record WHERE account=? AND kind=? AND profile=? AND key=?",args).fetchone()
             if not old and (val is None or base is not None) or old and old['updated_at']!=base:
                 if not old or json.loads(old['value'])!=val:
                     conflicts.append({'kind':kind,'profile':profile,'key':key})
@@ -555,7 +605,7 @@ def execute(connect,catalog,token,version,rate,body=None):
         for row in rows:
             if row['reference']:
                 ref=json.loads(row['reference'])
-                if ref['mode']=='xtream' and ref['source']==direct[1]:
+                if ref['mode']=='xtream':
                     _category_names(catalog,scope,direct[0],'series' if ref['kind']=='episode' else ref['kind'],names)
     removed={r['profile'] for r in rows if r['kind']=='profile' and r['value']=='null'}
     with _snapshot(connect,catalog) as db:
@@ -567,7 +617,7 @@ def execute(connect,catalog,token,version,rate,body=None):
             rec['value']=json.loads(row['value'])
             if rec['kind']!='profile' and rec['profile'] in removed:continue
             if row['reference']:
-                item=_render_item(db,scope,json.loads(row['reference']),direct,names,legacy)
+                item=_render_item(db,scope,json.loads(row['reference']),direct,names,legacy,catalog)
                 if item is None and rec['value'] is not None:continue
                 if item is not None:rec['item']=item
             records.append(rec)

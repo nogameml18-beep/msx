@@ -8,7 +8,7 @@ import logging
 import math
 import os
 import re
-from provider_registry import ProviderRegistry, resolve, base_url, PROVIDER_PORTS
+from provider_registry import ProviderRegistry, ProviderLoginError, resolve, resolve_account, base_url, PROVIDER_PORTS
 import http.client
 import ipaddress
 import shutil
@@ -2115,9 +2115,26 @@ class CatalogJobs:
                 if r['owner'].split(':',1)[0] in devices:pending+=1
         return {"counts":counts,"unknown":unknown,"pending":pending}
     def migration_inventory(self,devices,old,new):
-        """Read only saved sources, never return their credentials to the UI."""
-        old_key=self.origin_key(old);destination=base_url(new)
-        if old_key==self.origin_key(destination):raise ValueError('Escolha dois DNS diferentes')
+        """Listas salvas num DNS de origem, para migrar em lote.
+
+        Só a origem (sem credencial) sai daqui para a interface; usuário e
+        senha ficam no cofre e só são reescritos dentro do job selado.
+        """
+        return self._migration_rows(devices,new,old=old)
+    def client_migration_inventory(self,device,new):
+        """Listas de UM cliente, qualquer que seja o DNS atual de cada uma.
+
+        É o fluxo da ficha do cliente: escolhe-se só o DNS de destino
+        (cadastrado e ativo na revenda dona) e o mesmo usuário/senha de
+        cada lista é reaproveitado, trocando apenas o DNS.
+        """
+        return self._migration_rows({device:{}},new,only_device=device)
+    def _migration_rows(self,devices,new,old=None,only_device=None):
+        destination=base_url(new)
+        destination_key=self.origin_key(destination)
+        old_key=self.origin_key(old) if old else None
+        if old_key is not None and old_key==destination_key:
+            raise ValueError('Escolha dois DNS diferentes')
         matches=[];unknown=0
         with self.store.connect() as db:
             db.execute('BEGIN')
@@ -2125,29 +2142,84 @@ class CatalogJobs:
                 UNION ALL SELECT owner,revision,source,'m3u' AS mode FROM m3u_refresh_sources"""):
                 owner=r['owner'];device=owner.split(':',1)[0]
                 if device not in devices:continue
+                if only_device is not None and device!=only_device:continue
                 active=self._active(db,owner)
                 if not active or active['id']!=r['revision']:continue
                 try:
                     if r['mode']=='xtream':
                         conf=json.loads(self.vault.open(r['source'],'direct:'+owner+':'+r['revision']))
-                        if self.origin_key(conf['base'])!=old_key:continue
+                        current=base_url(conf['base'])
+                        if old_key is not None and self.origin_key(current)!=old_key:continue
+                        # Mesmo usuário/senha/formato; só o DNS muda.
                         source=destination+'/get.php?'+provider_query(dict(conf['auth'],type='m3u_plus',output=conf['output']))
                     else:
                         original=self.vault.open(r['source'],'m3u:'+owner+':'+r['revision'])
-                        if self.origin_key(original)!=old_key:continue
+                        if old_key is not None and self.origin_key(original)!=old_key:continue
                         u=urlsplit(original);v=urlsplit(destination)
+                        current=base_url(u.scheme+'://'+u.netloc)
+                        # Caminho e consulta (onde vivem usuário/senha da
+                        # lista M3U) são preservados; só esquema/host/porta
+                        # do DNS de destino entram.
                         source=urlunsplit((v.scheme,v.netloc,u.path,u.query,''))
                     validate_url(source)
                 except Exception:
                     unknown+=1;continue
                 pending=bool(db.execute("SELECT 1 FROM import_jobs WHERE owner=? AND state IN ('queued','running')",(owner,)).fetchone())
                 name=db.execute('SELECT name FROM device_playlists WHERE id=?',(owner,)).fetchone()
-                matches.append(dict(owner=owner,revision=r['revision'],device=device,mode=r['mode'],name=name[0] if name else 'Lista principal',pending=pending,source=source))
+                matches.append(dict(owner=owner,revision=r['revision'],device=device,mode=r['mode'],
+                    name=name[0] if name else 'Lista principal',pending=pending,source=source,
+                    current=current,same_dns=self.origin_key(current)==destination_key))
             # Legacy catalogs without a saved source must be reviewed manually.
             for r in db.execute("""SELECT a.owner FROM catalog_active a LEFT JOIN m3u_refresh_sources m ON m.owner=a.owner
                 WHERE m.owner IS NULL"""):
-                if r['owner'].split(':',1)[0] in devices:unknown+=1
+                if r['owner'].split(':',1)[0] in devices and (
+                        only_device is None or r['owner'].split(':',1)[0]==only_device):unknown+=1
         return matches,unknown
+    def validate_migration_destination(self,row):
+        """Valida o DNS de destino com o MESMO usuário/senha, antes de enfileirar.
+
+        Nada é alterado aqui: se o destino recusar as credenciais, estiver
+        vencido/inativo ou não responder, a migração nem entra na fila e a
+        lista atual continua exatamente como está. A credencial sai do
+        cofre só em memória e nunca volta para a interface nem para log.
+        """
+        source=row['source'];destination=row['destination']
+        try:
+            return self._validate_migration_destination(source,destination)
+        except (ProviderLoginError,CatalogFetchError,ValueError):
+            raise
+        except Exception:
+            # Nunca ecoar exceção de rede (pode conter a URL com credencial).
+            raise ValueError('O servidor de destino não respondeu à validação. Nada foi alterado.') from None
+    def _validate_migration_destination(self,source,destination):
+        direct=source_from_m3u(source)
+        if direct is not None:
+            if base_url(direct['base'])!=base_url(destination):
+                raise ValueError('Destino da migração inconsistente; consulte novamente')
+            opener=self.opener
+            probe=(lambda url:open_catalog(url,timeout=8,seconds=15)) if opener is open_catalog else opener
+            _url,_base,account=resolve_account(
+                {'auth':direct['auth'],'urls':[destination],'output':direct['output']},probe)
+            return {'validated':True,'mode':'xtream',
+                    'provider_expires':account.get('exp_date'),
+                    'screens':account.get('max_connections')}
+        # Lista M3U comum: o destino precisa devolver uma lista de verdade
+        # com as mesmas credenciais da consulta, não uma página de erro.
+        validate_url(source)
+        opener=self.opener
+        incoming=(open_catalog(source,timeout=8,seconds=20,follow_m3u_redirects=True)
+                  if opener is open_catalog else opener(source))
+        with incoming as stream:
+            head=b''
+            while len(head)<65536:
+                part=stream.read(8192)
+                if not part:break
+                head+=part
+                if b'#EXTINF' in head:break
+        text=head.decode('utf-8','replace').lstrip('﻿ \t\r\n')
+        if not text.startswith('#EXTM3U'):
+            raise ValueError('O servidor de destino não devolveu uma lista válida com o mesmo usuário e senha. Nada foi alterado.')
+        return {'validated':True,'mode':'m3u','provider_expires':None,'screens':None}
     def enqueue_migration_batch(self,rows):
         if not rows or _queue_full(0,len(rows)):raise ValueError('Selecione até 10 listas por lote')
         jobs=[]
@@ -2159,17 +2231,34 @@ class CatalogJobs:
                 owner=r['owner'];active=self._active(db,owner)
                 if not active or active['id']!=r['revision']:raise ValueError('Lista alterada; consulte novamente')
                 if db.execute("SELECT 1 FROM import_jobs WHERE owner=? AND state IN ('queued','running')",(owner,)).fetchone():raise ValueError('Lista com importação em andamento')
-                request=json.dumps({'type':'migration','url':r['source'],'group':r['group'],'revision':r['revision'],'destination':r['destination']})
+                request=json.dumps({'type':'migration','url':r['source'],'group':r['group'],'revision':r['revision'],'destination':r['destination'],'current':r.get('current'),'validated':bool(r.get('validated'))})
                 now=int(time.time());job=uuid.uuid4().hex
                 db.execute("INSERT INTO import_jobs(id,owner,source,state,created,updated) VALUES (?,?,?,'queued',?,?)",(job,owner,self.vault.seal(request,'job:'+owner+':'+job),now,now))
                 jobs.append({'id':job,'owner':owner,'state':'queued'})
         self.wake.set()
         return jobs
-    def verify_migration(self,owner,request):
+    def verify_migration(self,owner,request,db=None):
+        """Destino continua cadastrado/ativo e a lista é a mesma da consulta.
+
+        Com ``db`` (transação de publicação já aberta), a revisão ativa é
+        conferida dentro da mesma transação que troca a lista: se outra
+        importação publicou no meio da migração, a publicação aborta e a
+        lista mais nova não é sobrescrita (rollback, sem troca).
+        """
         if not self.migration_allowed or not self.migration_allowed(owner.split(':',1)[0],request['group'],request['destination']):
             raise ValueError('Autorização de migração alterada')
-        with self.store.connect() as db:
-            active=self._active(db,owner)
+        if db is not None:
+            # Dentro da transação de publicação o catálogo ativo já pode
+            # ser o novo (M3U); a origem salva ainda é a anterior até o
+            # hook trocar. É ela que prova que ninguém publicou no meio.
+            current=db.execute("""SELECT revision FROM direct_playlists WHERE owner=?
+                UNION ALL SELECT revision FROM m3u_refresh_sources WHERE owner=?""",
+                (owner,owner)).fetchall()
+            if [r[0] for r in current]!=[request['revision']]:
+                raise ValueError('Lista alterada')
+            return
+        with self.store.connect() as conn:
+            active=self._active(conn,owner)
             if not active or active['id']!=request['revision']:raise ValueError('Lista alterada')
     @contextlib.contextmanager
     def _open_xtream_catalog_page(self,url,route):
@@ -2928,6 +3017,15 @@ class CatalogJobs:
                         self.verify_migration(job['owner'],migration)
                         source=migration['url']
                         panel_source=source
+                        # Validação antes de importar qualquer item: o
+                        # destino precisa aceitar o mesmo usuário/senha.
+                        # Se recusar, o job falha aqui e a lista atual
+                        # (DNS antigo) segue publicada, sem troca parcial.
+                        diagnostic_stage='validating'
+                        report('validating')
+                        self.validate_migration_destination(
+                            {'source':source,'destination':migration['destination']})
+                        self.verify_migration(job['owner'],migration)
                     elif request.get('type')!='provider':raise ValueError('Origem inválida')
                     elif 'group' in request:
                         if not self.scoped_provider_urls:raise ValueError('Provedor indisponível')
@@ -3137,12 +3235,23 @@ class CatalogJobs:
                     nonlocal diagnostic_stage
                     if matched and 'group' in request and matched not in self.scoped_provider_urls(job['owner'].split(':',1)[0],request['group']):
                         raise ValueError('Autorização do provedor alterada')
-                    if migration:self.verify_migration(job['owner'],migration)
+                    if migration:
+                        # Migração nunca publica catálogo parcial nem
+                        # "sob demanda" sem contagem: ou o conteúdo inteiro
+                        # do novo DNS entrou em staging, ou o DNS antigo
+                        # continua valendo (rollback).
+                        if (staged is None and self.complete_xtream) or \
+                                (staged is not None and (staged.partial_errors or staged.total==0)):
+                            raise CatalogSyncError('incomplete',diagnostic='empty_catalog',
+                                stage='validating',
+                                counts=dict(staged.counts) if staged else None)
+                        self.verify_migration(job['owner'],migration)
                     diagnostic_stage='staging'
                     with self.store.connect() as db:
                         self._attach_activation(db,job)
                         db.execute('BEGIN IMMEDIATE')
                         self._require_running_import(db,job)
+                        if migration:self.verify_migration(job['owner'],migration,db=db)
                         if refresh_base is not None:
                             current=self._active(db,job['owner'])
                             if not current or current['id']!=refresh_base:raise ValueError('Lista alterada')
@@ -3167,6 +3276,7 @@ class CatalogJobs:
                         db.execute("UPDATE import_jobs SET state='ready',source='',count=?,message=?,updated=? WHERE id=?",
                                    (staged.total if staged else 0,
                                 'Catálogo Xtream parcial publicado (etapa indisponível no provedor)' if staged is not None and staged.partial_errors
+                                else 'Migração de DNS concluída: conteúdo reimportado do novo servidor' if migration
                                 else 'Catálogo Xtream pronto' if staged else 'Xtream conectado; catálogo sob demanda',
                                 int(time.time()),job['id']))
                         self._write_import_progress(db,job['id'],'ready',published_revision=revision,counts=counts)
@@ -3187,8 +3297,12 @@ class CatalogJobs:
                 guide_sources=[]
                 def publish_local(db):
                     self._require_running_import(db,job)
+                    if migration:self.verify_migration(job['owner'],migration,db=db)
                     self.check_space(db=db)
                     owner=job['owner'];published=self.store._active(db,owner);revision=published['id']
+                    if migration and not published['count']:
+                        raise CatalogSyncError('incomplete',diagnostic='empty_catalog',
+                            stage='validating',counts={'live':0,'movie':0,'series':0})
                     if previous_counts:
                         new_counts={kind:0 for kind in ('live','movie','series')}
                         for row in db.execute('SELECT kind,SUM(count) AS n FROM catalog_groups WHERE version=? GROUP BY kind',
@@ -3218,7 +3332,7 @@ class CatalogJobs:
                     if explicit_m3u:self._remember_source(db,job,revision,source)
                     self._write_import_progress(db,job['id'],'ready',observed.received,observed.total,revision,counts=counters)
                     db.execute("UPDATE import_jobs SET state='ready',source='',count=?,message=?,updated=? WHERE id=?",
-                               (published['count'],('DNS selecionado: '+matched) if matched else '',int(time.time()),job['id']))
+                               (published['count'],'Migração de DNS concluída: conteúdo reimportado do novo servidor' if migration else ('DNS selecionado: '+matched) if matched else '',int(time.time()),job['id']))
                 diagnostic_stage='m3u_download'
                 try:
                     if migration:self.verify_migration(job['owner'],migration)

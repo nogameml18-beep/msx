@@ -190,10 +190,11 @@ def _save(db,keys,ref,favorite,card,table):
         WHERE device=? AND profile=? AND owner=? AND revision=? AND ref=?""",(*keys,ref)).fetchone()
     if not exists:
         device,_,owner,revision=keys
-        # Never evict current likes/tombstones or favorites for a different
-        # playlist silently. Old references cannot identify this revision.
-        db.execute(f'DELETE FROM {table} WHERE device=? AND owner=? AND revision!=?',
-                   (device,owner,revision))
+        # Revisões anteriores NÃO são apagadas: após uma migração de DNS
+        # (mesmo usuário/senha, revisão nova) os favoritos antigos são
+        # reassociados por identidade de conteúdo na leitura. Apagar aqui
+        # destruiria essa preservação se o cliente favoritasse algo antes
+        # de listar. O limite por aparelho continua valendo.
         if (db.execute(f'SELECT COUNT(*) FROM {table} WHERE device=?',(device,)).fetchone()[0]>=_DEVICE_LIMIT
             or db.execute(f"""SELECT COUNT(*) FROM {table}
                 WHERE device=? AND profile=? AND owner=? AND revision=?""",keys).fetchone()[0]>=_SCOPE_LIMIT):
@@ -203,6 +204,107 @@ def _save(db,keys,ref,favorite,card,table):
         favorite=excluded.favorite,updated_at=excluded.updated_at,card=excluded.card""",
         (*keys,ref,int(favorite),time.time_ns()//1_000_000,json.dumps(card,ensure_ascii=False,separators=(',',':'))))
 
+
+def _identity_key(kind,card):
+    return (kind,str(card.get('name','')).strip().casefold(),
+            str(card.get('category') or card.get('group') or '').strip().casefold())
+
+def _rematch(db,catalog,scope,kind,card):
+    """Reassocia um favorito de revisão anterior ao conteúdo atual.
+
+    Identidade é o conteúdo, não a revisão nem o DNS: Xtream exige mesma
+    categoria+id e mesmo nome no catálogo novo; M3U exige nome+categoria
+    únicos na lista nova. Sem correspondência única e verificada, o
+    favorito antigo não é inventado na lista nova.
+    """
+    name=_text(card.get('name'),240)
+    if not name:return None
+    if scope.mode=='xtream':
+        category=str(card.get('category',''));ident=str(card.get('id',''))
+        if not _STREAM_ID.fullmatch(category) or not _STREAM_ID.fullmatch(ident):
+            return None
+        row=None
+        try:
+            row=db.execute("""SELECT payload FROM media.xtream_entries e
+                JOIN media.xtream_collections c ON c.id=e.collection
+                WHERE c.owner=? AND c.revision=? AND e.kind=? AND e.category=? AND e.ident=?
+                LIMIT 2""",(scope.owner,scope.revision,kind,category,ident)).fetchall()
+        except Exception:
+            row=None
+        if row:
+            if len(row)!=1:return None
+            try:payload=json.loads(row[0][0])
+            except (TypeError,ValueError):return None
+            found=_text(payload.get('name'),240) if isinstance(payload,dict) else ''
+            if not found or found.casefold()!=name.casefold():return None
+        else:
+            # Sem snapshot local: confirma no provedor atual (novo DNS).
+            try:
+                config,names=_direct_catalog(catalog,scope,kind)
+                if category not in names or adult_category(names[category]):return None
+                item=catalog.direct.resolve_item(scope.owner,scope.revision,config,kind,category,ident)
+            except (ValueError,OSError,FavoriteProblem):
+                return None
+            if _text(item.get('name'),240).casefold()!=name.casefold():return None
+            names_group=names.get(category,'')
+            new_card={'kind':kind,'name':name,'version':scope.revision,
+                      'category':category,'id':ident,'direct':True}
+            if kind=='live':new_card['group']=_text(names_group,240)
+            return 'x:'+category+':'+ident,new_card
+        new_card={'kind':kind,'name':name,'version':scope.revision,
+                  'category':category,'id':ident,'direct':True}
+        if kind=='live' and card.get('group'):new_card['group']=_text(card['group'],240)
+        return 'x:'+category+':'+ident,new_card
+    if scope.mode=='m3u':
+        category=_text(card.get('category') or card.get('group'),240)
+        rows=db.execute("""SELECT i.seq,i.category FROM media.catalog_items i
+            JOIN media.shared_metadata m ON m.id=i.meta_id
+            WHERE i.version=? AND i.kind=? AND m.name COLLATE NOCASE=?
+              AND (?='' OR i.category COLLATE NOCASE=?) LIMIT 2""",
+            (scope.storage_id,kind,name,category,category)).fetchall()
+        if len(rows)!=1:return None
+        seq,group=rows[0]
+        if adult_category(group):return None
+        new_card={'kind':kind,'version':scope.revision,'seq':seq,'id':seq,
+                  'category':_text(group,240),'name':name}
+        if kind=='live':new_card['group']=_text(group,240)
+        return 'm:'+str(seq),new_card
+    return None
+
+def _preserve_previous(connect,catalog,scope,profile,kind,table,entries,tokenhash):
+    """Traz favoritos de revisões anteriores (ex.: antes da migração de DNS)."""
+    with _snapshot(connect,catalog) as db:
+        if _scope(db,catalog,tokenhash,scope.revision)!=scope:return entries
+        older=db.execute(f"""SELECT card,favorite,updated_at FROM {table}
+            WHERE device=? AND profile=? AND owner=? AND revision!=?
+            ORDER BY updated_at DESC LIMIT ?""",
+            (scope.device,profile,scope.owner,scope.revision,_DEVICE_LIMIT)).fetchall()
+    if not older:return entries
+    present={_identity_key(kind,e['item']) for e in entries}
+    latest={}
+    for row in older:
+        try:card=json.loads(row['card'])
+        except (TypeError,ValueError):continue
+        if not isinstance(card,dict):continue
+        key=_identity_key(kind,card)
+        if key not in latest:latest[key]=(bool(row['favorite']),card)
+    additions=[]
+    for key,(favorite,card) in latest.items():
+        if not favorite or key in present:continue
+        with _snapshot(connect,catalog) as db:
+            matched=_rematch(db,catalog,scope,kind,card)
+        if matched:
+            ref,new_card=matched
+            additions.append((ref,new_card))
+            present.add(key)
+    if not additions:return entries
+    keys=(scope.device,profile,scope.owner,scope.revision)
+    with _snapshot(connect,catalog,write=True) as db:
+        if _scope(db,catalog,tokenhash,scope.revision)!=scope:return entries
+        for ref,new_card in additions:
+            try:_save(db,keys,ref,True,new_card,table)
+            except FavoriteProblem:break
+    return entries+[{'item':card,'favorite':True} for _ref,card in additions]
 
 def execute(connect,catalog,data,rate,*,kind='movie'):
     table=_TABLES[kind]
@@ -240,6 +342,7 @@ def execute(connect,catalog,data,rate,*,kind='movie'):
             else:
                 card=None
     if action=='list':
+        entries=_preserve_previous(connect,catalog,scope,profile,kind,table,entries,tokenhash)
         if entries and scope.mode=='xtream':
             # Upstream can change a category label without touching the
             # selected source revision. Check once, not once per favorite.
