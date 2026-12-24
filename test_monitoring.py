@@ -85,7 +85,7 @@ class MonitoringTests(unittest.TestCase):
                                      'heartbeat_interval_seconds',
                                      'online_window_seconds', 'started_at',
                                      'watching_seconds', 'last_heartbeat_at',
-                                     'surface'})
+                                     'surface', 'sub_device_id'})
         self.assertEqual(body['surface'], 'fullscreen')
         self.assertEqual((body['online'], body['online_window_seconds'],
                           body['watching_seconds']), (True, 45, 0))
