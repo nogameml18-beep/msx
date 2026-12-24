@@ -17,7 +17,7 @@ final class NativeApi {
         final int status; final String state,errorCode,serverMessage;final int upstream;
         // Activation diagnostics (counts only, never credentials): lets the
         // login screen tell the truth about a linked/indexing playlist.
-        String playlistStatus="";long itemsCount=0;boolean playlistLinked=false;
+        String playlistStatus="";long itemsCount=0;boolean playlistLinked=false;long retryAfterMs=0;
         ApiError withPlaylist(JSONObject status){
             playlistStatus=status.optString("playlist_status");
             itemsCount=status.optLong("items_count");
@@ -54,9 +54,9 @@ final class NativeApi {
             if(data!=null){c.setRequestMethod(httpMethod(path,data));c.setRequestProperty("Origin",ORIGIN);c.setRequestProperty("Content-Type","application/json; charset=utf-8");c.setDoOutput(true);byte[] buf=data.toString().getBytes(StandardCharsets.UTF_8);c.setFixedLengthStreamingMode(buf.length);try(OutputStream out=c.getOutputStream()){out.write(buf);}}
             int status=c.getResponseCode();boolean ok=status>=200&&status<300;
             InputStream input=ok?c.getInputStream():c.getErrorStream();
-            if(input==null)throw new ApiError(status,"");
+            if(input==null){ApiError failure=new ApiError(status,"");String wait=c.getHeaderField("Retry-After");if(wait!=null)failure.retryAfterMs=NativeRecoveryPolicy.vodRetryDelayMs(wait);throw failure;}
             String raw;try(InputStream in=input;ByteArrayOutputStream out=new ByteArrayOutputStream()) {byte[] b=new byte[8192];int n;while((n=in.read(b))>=0){if(out.size()+n>2*1024*1024)throw new IOException("Resposta grande demais");out.write(b,0,n);}raw=new String(out.toByteArray(),StandardCharsets.UTF_8);}
-            if(!ok){String state="",code="",message="";int upstream=0;try{JSONObject error=new JSONObject(raw);state=error.optString("state");code=error.optString("error_code");message=error.optString("error",error.optString("message"));upstream=error.optInt("failure_http_status",error.optInt("http_status",0));}catch(JSONException ignored){}throw new ApiError(status,state,code,message,upstream);}
+            if(!ok){String state="",code="",message="";int upstream=0;long delay=0;try{JSONObject error=new JSONObject(raw);state=error.optString("state");code=error.optString("error_code");message=error.optString("error",error.optString("message"));upstream=error.optInt("failure_http_status",error.optInt("http_status",0));delay=Math.max(0L,Math.min(Long.MAX_VALUE/2,error.optLong("retry_after_ms",0)));}catch(JSONException ignored){}ApiError failure=new ApiError(status,state,code,message,upstream);String wait=c.getHeaderField("Retry-After");failure.retryAfterMs=wait==null?delay:Math.max(delay,NativeRecoveryPolicy.vodRetryDelayMs(wait));throw failure;}
             if(raw.trim().startsWith("["))return json("items",new JSONArray(raw));
             return new JSONObject(raw);
         } finally {c.disconnect();}
@@ -99,6 +99,13 @@ final class NativeApi {
     Session status(String mac,String token,boolean warm)throws Exception {
         JSONObject s=transport.call("/api/device/status",json("token",token,"native_mac",mac,"catalog",false,"supports_v3",true,"supports_xtream",true,"entry_diagnostics",true,"home_warmup",warm),null);
         return new Session(token,s);
+    }
+    /** A previous catalogue/play 404 can mean a retired revision on older
+     * servers. Revalidate identity once; never replay a numeric seq in a
+     * different revision, even when its value happens to exist there. */
+    boolean playbackRevisionChanged(Session old,String mac)throws Exception {
+        Session next=status(mac,old.token,false);
+        return !old.code.equals(next.code)||!old.playlist.equals(next.playlist)||!old.mode.equals(next.mode)||!old.revision.equals(next.revision);
     }
     Session open(String mac)throws Exception {
         if(mac==null||!mac.matches("(?:[A-F0-9]{2}:){5}[A-F0-9]{2}"))throw new IOException("MAC fixo indisponível");
