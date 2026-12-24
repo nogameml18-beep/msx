@@ -14752,6 +14752,15 @@ def init():
             device TEXT PRIMARY KEY, proof_hash TEXT NOT NULL, tokenhash TEXT NOT NULL,
             expires_at INTEGER NOT NULL, force_logout_at INTEGER
         )""")
+        c.execute("""CREATE TABLE IF NOT EXISTS android_native_installation (
+            device TEXT PRIMARY KEY, proof_hash TEXT NOT NULL,
+            tokenhash TEXT NOT NULL, force_logout_at INTEGER
+        )""")
+        c.execute("""CREATE TRIGGER IF NOT EXISTS wv_android_installation_removed
+            AFTER DELETE ON devices BEGIN
+            DELETE FROM android_native_installation WHERE device=OLD.code;
+            END""")
+
         c.execute("""CREATE TRIGGER IF NOT EXISTS wv_android_session_removed
             AFTER DELETE ON devices BEGIN
             DELETE FROM android_session_continuity WHERE device=OLD.code;
@@ -18569,6 +18578,9 @@ class Handler(BaseHTTPRequestHandler):
                     c.execute('UPDATE devices SET force_logout_at=?,tokenhash=? WHERE code=?',
                               (now,digest(secrets.token_urlsafe(32)),code))
                     c.execute('DELETE FROM android_session_continuity WHERE device=?',(code,))
+                    # The authenticated panel reconnect explicitly permits a
+                    # fresh installation claim; unrelated credential rotation does not.
+                    c.execute('DELETE FROM android_native_installation WHERE device=?',(code,))
                     c.execute('DELETE FROM android_device_recovery WHERE device=?',(code,))
                     c.execute('UPDATE android_device_cloud SET session_claimed_at=NULL WHERE device=?',(code,))
                 elif action in ('block','unblock'):set_block(action=='block')
@@ -19258,16 +19270,45 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(403,{'error':'Origem não autorizada'})
         action=d.get('action')
         expected={'remember':{'action','native_mac','token'},'resume':{'action','native_mac'},
-                  'open':{'action','native_mac'},'claim':{'action','native_mac','job','proof'}}
-        if not isinstance(action,str) or action not in expected or set(d)!=expected[action]:
+                  'open':{'action','native_mac'},'claim':{'action','native_mac','job','proof'},
+                  'bind_installation':{'action','native_mac','token','installation_proof'}}
+        if not isinstance(action,str) or action not in expected or (
+                set(d)!=expected[action] and not (action=='open' and set(d)==expected[action]|{'installation_proof'})):
             return self.send(400,{'error':'Dados de sessão inválidos'})
         mac=android_cloud.normalize_native_mac(d.get('native_mac'))
+        installation=d.get('installation_proof')
+        if 'installation_proof' in d and (not isinstance(installation,str) or not re.fullmatch(r'[A-Za-z0-9_-]{43}',installation)):
+            return self.send(400,{'error':'Dados de sessão inválidos'})
+        installation_hash=digest('whovision-native-installation-v1:'+mac+':'+installation) if installation else None
         cookie_name='__Secure-wv_android'
         missing={'error':'Sessão Android indisponível'}
         ttl=30*86400
         def cookie(value,age):
             return (f'{cookie_name}={value}; Secure; HttpOnly; SameSite=Strict; '
                     f'Path=/api/android/device/session; Max-Age={age}')
+        def bind_installation(c,device,tokenhash,logout_at):
+            c.execute("""INSERT INTO android_native_installation(device,proof_hash,tokenhash,force_logout_at)
+                VALUES(?,?,?,?) ON CONFLICT(device) DO UPDATE SET
+                proof_hash=excluded.proof_hash,tokenhash=excluded.tokenhash,force_logout_at=excluded.force_logout_at""",
+                (device,installation_hash,tokenhash,logout_at))
+        if action=='bind_installation':
+            token=d['token']
+            if not isinstance(token,str) or not re.fullmatch(r'[A-Za-z0-9_-]{43}',token):
+                return self.send(400,{'error':'Dados de sessão inválidos'})
+            if not self.rate(('android-installation-bind-ip',self.client_address[0]),30,60):
+                return self.send(429,{'error':'Verifique novamente em instantes'},headers={'Retry-After':'60'})
+            with connect() as c:
+                c.execute('BEGIN IMMEDIATE')
+                now=int(time.time())
+                row=c.execute("""SELECT d.code,d.expires,d.blocked,d.tokenhash,d.force_logout_at,COALESCE(m.archived,0) AS archived
+                    FROM devices d JOIN android_device_cloud a ON a.device=d.code
+                    LEFT JOIN client_meta m ON m.code=d.code WHERE d.tokenhash=? AND a.native_mac=?""",
+                    (digest(token),mac)).fetchone()
+                if not row or row['blocked'] or row['archived'] or row['expires']<=now or credits.device_financial_blocked(c,row['code'],now):
+                    return self.send(401,missing)
+                bind_installation(c,row['code'],row['tokenhash'],row['force_logout_at'])
+                c.execute('UPDATE android_device_cloud SET session_claimed_at=COALESCE(session_claimed_at,?) WHERE device=?',(now,row['code']))
+            return self.send(200,{'ok':True},headers={'Cache-Control':'no-store'})
         if action=='open':
             ip=self.client_address[0]
             if (not self.rate(('android-mac-open-ip',ip),30,60) or
@@ -19278,12 +19319,14 @@ class Handler(BaseHTTPRequestHandler):
                 if catalog:c.execute('ATTACH DATABASE ? AS media',(catalog.store.path,))
                 c.execute('BEGIN IMMEDIATE')
                 now=int(time.time())
-                row=c.execute("""SELECT d.code,d.expires,d.blocked,d.playlist,
+                row=c.execute("""SELECT d.code,d.expires,d.blocked,d.playlist,d.tokenhash,d.force_logout_at,
+                        i.proof_hash AS installation_hash,i.tokenhash AS installation_tokenhash,i.force_logout_at AS installation_logout,
                         COALESCE(m.archived,0) AS archived,a.session_claimed_at,
                         EXISTS(SELECT 1 FROM android_session_continuity s WHERE s.device=d.code) AS has_continuity,
                         EXISTS(SELECT 1 FROM android_device_recovery r WHERE r.device=d.code) AS has_recovery
                     FROM android_device_cloud a JOIN devices d ON d.code=a.device
-                    LEFT JOIN client_meta m ON m.code=d.code WHERE a.native_mac=?""",(mac,)).fetchone()
+                    LEFT JOIN client_meta m ON m.code=d.code
+                    LEFT JOIN android_native_installation i ON i.device=d.code WHERE a.native_mac=?""",(mac,)).fetchone()
                 if not row:return self.send(404,missing)
                 if row['blocked'] or row['archived'] or credits.device_financial_blocked(c,row['code'],now):
                     return self.send(403,{'state':'blocked','message':'Dispositivo bloqueado no painel.'})
@@ -19291,7 +19334,10 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(403,{'state':'pending','message':'Aguardando ativação no painel.'})
                 if row['expires']<=now:
                     return self.send(403,{'state':'expired','message':'A licença deste dispositivo venceu.'})
-                if row['session_claimed_at'] or row['has_continuity'] or row['has_recovery']:
+                verified_installation=bool(installation_hash and row['installation_hash'] and
+                    row['installation_tokenhash']==row['tokenhash'] and row['installation_logout']==row['force_logout_at'] and
+                    hmac.compare_digest(row['installation_hash'],installation_hash))
+                if (row['session_claimed_at'] or row['has_continuity'] or row['has_recovery'] or row['installation_hash']) and not verified_installation:
                     # The MAC is an identifier, not proof of possession. Once a
                     # session exists, opening by MAC alone must not rotate the
                     # token and drop the legitimate device. The way back is
@@ -19307,8 +19353,10 @@ class Handler(BaseHTTPRequestHandler):
                 if not ready:
                     return self.send(403,{'state':'waiting','message':'Entre com o código do provedor, usuário e senha da sua lista para sincronizar.'})
                 bearer=secrets.token_urlsafe(32)
-                c.execute('UPDATE devices SET tokenhash=?,seen=? WHERE code=?',(digest(bearer),now,row['code']))
+                tokenhash=digest(bearer)
+                c.execute('UPDATE devices SET tokenhash=?,seen=? WHERE code=?',(tokenhash,now,row['code']))
                 c.execute('UPDATE android_device_cloud SET session_claimed_at=? WHERE device=?',(now,row['code']))
+                if installation_hash:bind_installation(c,row['code'],tokenhash,row['force_logout_at'])
                 result={'token':bearer,'code':row['code'],'mac':mac,'native_mac':mac}
             TV_MEDIA.release_device(row['code'])
             return self.send(200,result,headers={'Cache-Control':'no-store'})
