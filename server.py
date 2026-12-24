@@ -7,6 +7,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlsplit, parse_qs, unquote, quote
 from http.cookies import CookieError, SimpleCookie
 import provider_http_profiles as http_profiles
+import catalog_file_import
 from catalog_jobs import (CatalogJobs, TemporaryCatalogError, validate_url, open_catalog,
                           PANEL_FAILURE_MESSAGES, log_import_failure)
 from catalog_store import MAX_SEQUENCE
@@ -19,6 +20,7 @@ import admin_multiplatform as multi
 import android_device_cloud as android_cloud
 import android_ota
 import host_routing
+import admin_pwa
 from android_ota_ui import apply as with_android_ota
 import movie_favorites
 import profile_cloud
@@ -113,13 +115,18 @@ RATE_LAST_SWEEP=0.0
 _API_KEY=secrets.token_bytes(32)
 _API_WINDOWS=dict(login=(8,8,600),register=(30,30,600),entry=(900,120,60),
     provider_login=(60,5,600),panel_activation=(120,30,60),search=(600,120,60),
-    sync=(1200,100,60),sync_refresh=(60,3,60),playlist_refresh=(100,2,300))
+    sync=(1200,100,60),sync_refresh=(60,3,60),playlist_refresh=(100,2,300),m3u_file=(300,200,60))
 _API_SCOPE={'/api/admin/login':'login','/api/device/register':'register',
     '/api/device/status':'entry','/api/device/provider/status':'entry',
     '/api/device/provider/connect':'provider_login','/api/device/playlists/refresh':'playlist_refresh',
     '/api/sync/start':'sync','/api/sync/status':'sync',
     '/api/device/sync/start':'sync','/api/device/sync/status':'sync',
-    '/api/device/catalog/search':'search','/api/device/xtream/search':'search'}
+    '/api/device/catalog/search':'search','/api/device/xtream/search':'search',
+    '/api/admin/catalog/file-prepare':'m3u_file','/api/admin/catalog/file-chunk':'m3u_file',
+    '/api/admin/catalog/file-finish':'m3u_file','/api/admin/catalog/file-status':'m3u_file','/api/admin/catalog/file-abort':'m3u_file',
+    '/api/admin/catalog/file-url':'m3u_file','/api/device/m3u-link/open':'m3u_file',
+    '/api/device/m3u-link/chunk':'m3u_file','/api/device/m3u-link/finish':'m3u_file',
+    '/api/device/m3u-link/status':'m3u_file','/api/device/m3u-link/abort':'m3u_file'}
 _APP_LOG=logging.getLogger('whovision')
 
 
@@ -14691,12 +14698,13 @@ def download_catalog(url):
         for a in addresses:
             if a[4][0] not in ips:ips.append(a[4][0])
         profile_order=http_profiles.cascade_order(url)
+        request_cookies=http_profiles.new_request_cookie_jar()
         profiles_tried=[]
         for profile_index,profile_name in enumerate(profile_order):
             headers=http_profiles.headers_for(
                 profile_name,current_user_agent='WhoVision-Catalog/2.0',
                 current_encoding='identity',allow_encoding=(),
-                cookie=http_profiles.MEMORY.cookie_header(http_profiles.origin_key(url)))
+                cookie=request_cookies.cookie_header(http_profiles.origin_key(url)))
             response=None;conn=None;last_error=None
             # Fallback IPv4/IPv6 pinado, mesmo perfil/host/porta.
             for ip in ips[:4]:
@@ -14717,7 +14725,7 @@ def download_catalog(url):
                 try:_set_cookies=response.msg.get_all('Set-Cookie')
                 except Exception:_set_cookies=None
                 if isinstance(_set_cookies,(list,tuple)):
-                    http_profiles.MEMORY.store_cookies(http_profiles.origin_key(url),_set_cookies)
+                    request_cookies.store_cookies(http_profiles.origin_key(url),_set_cookies)
                 if (http_profiles.should_cascade(response.status,response.getheader)
                         and profile_index+1<len(profile_order)):
                     profiles_tried.append(profile_name)
@@ -15597,6 +15605,185 @@ class Handler(BaseHTTPRequestHandler):
                     # resposta do painel.
                     with suppress(Exception):
                         catalog.warm_playlist_guide(code,staged['version'])
+
+    def _file_upload_session(self):
+        sid,session=self.raw_session()
+        identity=self.identity()
+        if not sid or not session or not identity:
+            raise PermissionError('Entre no painel.')
+        return sid,identity
+
+    def _file_upload_authorize(self,db,code,identity,url,marker=None):
+        if not self.client_access(identity,code,db):
+            raise PermissionError('Cliente não autorizado')
+        row=db.execute("""SELECT d.expires,d.blocked,COALESCE(m.archived,0) AS archived
+             FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE d.code=?""",(code,)).fetchone()
+        now=int(time.time())
+        # Like URL staging, an unlicensed device can receive a catalog in
+        # the panel. Publication never grants a license or permits playback.
+        if not row or row['archived'] or row['blocked'] or credits.device_financial_blocked(db,code,now):
+            raise PermissionError('Dispositivo indisponível para importação.')
+        self.check_reseller_catalog_url(identity,url,db)
+        current=db.execute('SELECT principal,salt,verifier FROM device_mac_passwords WHERE device=?',(code,)).fetchone()
+        fingerprint=tuple(current) if current else ()
+        if marker is not None and marker!=fingerprint:
+            raise PermissionError('Proteção do aparelho foi alterada.')
+        return fingerprint
+
+    def _file_upload_origins(self,db,identity):
+        if identity['role']=='admin':return None
+        return frozenset(CATALOG_V3.origin_key(s['url']) for s in credits.provider_config(db,identity['group_id'])['servers'] if s['enabled'])
+
+    def _file_panel_identity(self,sid,identity):
+        with LOCK:
+            session=SESSIONS.get(sid)
+            if not session or session['expires']<=time.time():
+                raise PermissionError('Sessão expirada.')
+            current=dict(session)
+        if any(current.get(k)!=identity.get(k) for k in ('role','id','group_id','generation')):
+            raise PermissionError('Sessão alterada.')
+        return current
+
+    def file_upload_prepare(self,data):
+        sid,identity=self._file_upload_session()
+        if set(data)-{'code','name','url','size','apply_on_device','mac_password','mac_passwords'}:
+            raise ValueError('Dados da importação inválidos.')
+        catalog=CATALOG_V3
+        if not catalog:return self.send(503,{'error':'Catálogo indisponível'})
+        name=data.get('name')
+        if not isinstance(name,str) or not 1<=len(name.strip())<=80:
+            raise ValueError('Informe o nome da lista.')
+        name=name.strip()
+        url=data.get('url')
+        validate_url(url)
+        apply=data.get('apply_on_device',False)
+        if type(apply) is not bool:raise ValueError('Seleção inválida.')
+        with connect() as db:
+            code=operator_device_code(db,data.get('code',''))
+            marker=self._file_upload_authorize(db,code,identity,url)
+            self.require_mac_password(db,identity,code,data)
+            allowed=self._file_upload_origins(db,identity)
+        self.require_api_rate('panel_activation',code)
+        with catalog.store.connect() as db:
+            choice=db.execute('SELECT playlist FROM device_playlist_choice WHERE device=?',(code,)).fetchone()
+            if db.execute('SELECT count(*) FROM device_playlists WHERE device=?',(code,)).fetchone()[0]>=10:
+                raise ValueError('Limite de 10 listas adicionais por dispositivo')
+        initial_choice=choice[0] if choice else None
+        def complete(stream):
+            return self._publish_uploaded_catalog(catalog,stream,sid,code,identity,url,name,marker,allowed,apply,initial_choice)
+        result=catalog_file_import.UPLOADS.create(sid,data.get('size'),Path(catalog.store.path).parent,complete,catalog.check_space)
+        return self.send(201,result,headers={'Cache-Control':'private, no-store'})
+
+    def _publish_uploaded_catalog(self,catalog,stream,sid,code,identity,url,name,marker,allowed,apply,initial_choice):
+        owner=code+':'+secrets.token_hex(16)
+        staged=None
+        used=set()
+        epg=[]
+        locked=False
+        gate=BACKUP_GATE.enter()
+        if not gate:raise catalog_file_import.UploadError('Backup em preparação. Envie o arquivo novamente.')
+        try:
+            if not IMPORT_LOCK.acquire(timeout=120):
+                raise catalog_file_import.UploadError('Outra importação está em andamento. Tente novamente.')
+            locked=True
+            if not catalog.guard.acquire(timeout=120):
+                raise catalog_file_import.UploadError('Outra importação está em andamento. Tente novamente.')
+            try:
+                def check_identity():
+                    # Background work uses the immutable ticket-bound session,
+                    # not mutable HTTP handler headers or another request.
+                    return self._file_panel_identity(sid,identity)
+                current=check_identity()
+                with connect() as db:
+                    self._file_upload_authorize(db,code,current,url,marker)
+                catalog.check_space()
+                def validate_item(item):
+                    if allowed is not None:
+                        origin=catalog.origin_key(item[7])
+                        if origin not in allowed:
+                            raise catalog_file_import.UploadError('O arquivo contém um servidor não autorizado nesta revenda.')
+                        used.add(origin)
+                staged=catalog.store.import_stream(owner,stream,lambda _:catalog.check_space(),
+                    scope='private:'+owner,source_url=url,stage_only=True,
+                    preview=validate_item,epg_sources=epg.extend)
+                if not staged['count']:
+                    raise catalog_file_import.UploadError('O arquivo não contém itens válidos.')
+                current=check_identity()
+                revision=staged['version']
+                with connect() as db:
+                    db.execute('ATTACH DATABASE ? AS media',(catalog.store.path,))
+                    db.execute('BEGIN IMMEDIATE')
+                    self._file_upload_authorize(db,code,current,url,marker)
+                    latest_allowed=self._file_upload_origins(db,current)
+                    if latest_allowed is not None and not used.issubset(latest_allowed):
+                        raise PermissionError('Autorização do servidor alterada.')
+                    if db.execute('SELECT count(*) FROM media.device_playlists WHERE device=?',(code,)).fetchone()[0]>=10:
+                        raise catalog_file_import.UploadError('Limite de 10 listas por dispositivo.')
+                    row=db.execute("""SELECT storage_id FROM media.catalog_versions
+                         WHERE owner=? AND id=? AND state='loading' AND count>0""",(owner,revision)).fetchone()
+                    if not row:raise catalog_file_import.UploadError('Catálogo alterado.')
+                    storage=row[0]
+                    db.execute('INSERT INTO media.device_playlists VALUES (?,?,?,?)',(owner,code,name,int(time.time())))
+                    db.execute("UPDATE media.catalog_versions SET state='ready' WHERE storage_id=?",(storage,))
+                    db.execute('INSERT INTO media.catalog_active VALUES (?,?)',(owner,storage))
+                    db.execute('INSERT INTO media.m3u_refresh_sources VALUES (?,?,?)',
+                        (owner,revision,catalog.vault.seal(url,'m3u:'+owner+':'+revision)))
+                    valid=[]
+                    for guide in epg:
+                        try:validate_url(guide)
+                        except ValueError:continue
+                        valid.append(guide)
+                    db.execute('INSERT INTO media.catalog_epg_sources VALUES (?,?)',
+                        (storage,catalog.vault.seal(json.dumps(valid),'epg:'+owner+':'+revision)))
+                    choice=db.execute('SELECT playlist FROM media.device_playlist_choice WHERE device=?',(code,)).fetchone()
+                    if apply and (choice[0] if choice else None)==initial_choice:
+                        db.execute("""INSERT INTO media.device_playlist_choice VALUES (?,?)
+                               ON CONFLICT(device) DO UPDATE SET playlist=excluded.playlist""",(code,owner))
+                    db.execute('DELETE FROM claimable_devices WHERE code=?',(code,))
+                    db.execute('DELETE FROM provider_login_allowed WHERE code=?',(code,))
+                    db.execute("UPDATE provider_account_devices SET account_hash='' WHERE device=?",(code,))
+                result={'playlist':owner,'count':staged['count']}
+                staged=None
+                # These best-effort tasks must not change a successful publish into a failure.
+                with suppress(Exception):
+                    catalog._invalidate_artwork(owner,revision)
+                    if catalog.worker:catalog.warm_playlist_guide(owner,revision)
+                return result
+            finally:
+                if staged:
+                    with suppress(Exception),catalog.store.connect() as db:
+                        db.execute("UPDATE catalog_versions SET state='failed' WHERE owner=? AND id=? AND state='loading'",(owner,staged['version']))
+                catalog.guard.release()
+                catalog.wake.set()
+        finally:
+            if locked:IMPORT_LOCK.release()
+            BACKUP_GATE.leave()
+
+    def file_upload_chunk(self):
+        self.close_connection=True
+        sid,_=self._file_upload_session()
+        tickets=self.headers.get_all('X-WV-Upload-Token',[])
+        offsets=self.headers.get_all('X-WV-Upload-Offset',[])
+        if len(tickets)!=1 or len(offsets)!=1 or not re.fullmatch(r'[0-9]{1,12}',offsets[0]):
+            raise ValueError('Bloco inválido.')
+        if self.headers.get('Content-Type','').lower()!='application/octet-stream':
+            return self.send(415,{'error':'Formato do bloco inválido'},headers={'Connection':'close'})
+        catalog_file_import.UPLOADS.verify_chunk(tickets[0],sid)
+        data=self.read_body(catalog_file_import.CHUNK_BYTES)
+        result=catalog_file_import.UPLOADS.append(tickets[0],sid,int(offsets[0]),data)
+        return self.send(200,result,headers={'Connection':'close','Cache-Control':'private, no-store'})
+
+    def file_upload_control(self,path,data):
+        if set(data)!={'ticket'}:raise ValueError('Transferência inválida.')
+        sid,_=self._file_upload_session()
+        manager=catalog_file_import.UPLOADS
+        if path.endswith('/file-finish'):
+            result=manager.finish(data['ticket'],sid);status=202
+        elif path.endswith('/file-status'):
+            result=manager.status(data['ticket'],sid);status=200
+        else:
+            manager.abort(data['ticket'],sid);result={'ok':True};status=200
+        return self.send(status,result,headers={'Cache-Control':'private, no-store'})
 
     def read_body(self,limit):
         lengths=self.headers.get_all('Content-Length',[])
@@ -16712,6 +16899,8 @@ class Handler(BaseHTTPRequestHandler):
         if gate:return self.send(gate[0],gate[1],headers={'Retry-After':'2'})
         if self.host_gate(path):return
         if path.startswith(vod_remux_http.PREFIX):return self.serve_remux(path)
+        if path in admin_pwa.ASSET_PATHS or path == '/admin':
+            return self.do_GET()
         if path in ('/media/hls.min.js','/media/mpegts.min.js','/media/hls.LICENSE','/media/mpegts.LICENSE'):
             return self.do_GET()
         if not path.startswith(TV_NATIVE_PREFIX):return self.send(404,{'error':'Não encontrado'})
@@ -17251,6 +17440,8 @@ class Handler(BaseHTTPRequestHandler):
             if gate:return self.send(gate[0],gate[1],headers={'Retry-After':'2'})
             if self.host_gate(path):return
             _surface=host_routing.surface(self.headers.get('Host',''))
+            if path in admin_pwa.ASSET_PATHS:
+                return self.send(200, *admin_pwa.asset(path, _surface == 'panel'))
             if path=='/robots.txt':return self.send(200,host_routing.ROBOTS,'text/plain; charset=utf-8')
             if path=='/sitemap.xml':return self.send(200,host_routing.sitemap(_surface),'application/xml; charset=utf-8')
             if path=='/' and _surface:return self.send(200,host_routing.landing_html(_surface),'text/html; charset=utf-8')
@@ -17612,20 +17803,33 @@ class Handler(BaseHTTPRequestHandler):
                     monthly_groups={r['group_id'] for r in rows if r['category']=='monthly'
                                     and (identity['role']!='reseller' or r['group_id']==group)}
                     financial={bucket:credits.financial_blocked(c,bucket,now) for bucket in monthly_groups}
-                counts={};direct={};removed=set()
+                counts={};direct={};removed=set();slot_counts={};primary_slots=set()
                 if CATALOG_V3 is not None:
                     with CATALOG_V3.store.connect() as c:
                         counts={r['owner']:r['count'] for r in c.execute("SELECT substr(a.owner,1,10) AS owner,sum(v.count) AS count FROM catalog_active a JOIN catalog_versions v ON v.storage_id=a.version GROUP BY substr(a.owner,1,10)")}
                         direct={r['owner']:r['n'] for r in c.execute("SELECT substr(owner,1,10) AS owner,count(*) AS n FROM direct_playlists GROUP BY substr(owner,1,10)")}
                         removed={r['device'] for r in c.execute("SELECT device FROM removed_primary")}
+                        # One aggregate per catalog store, not N+1 queries per card.
+                        # Count slots (including pending/failed), never titles or episodes.
+                        slot_counts={r['device']:r['n'] for r in c.execute("SELECT device,count(*) AS n FROM device_playlists GROUP BY device")}
+                        primary_slots={r['owner'] for r in c.execute("""SELECT a.owner FROM catalog_active a
+                            JOIN catalog_versions v ON v.storage_id=a.version
+                            WHERE instr(a.owner,':')=0 AND v.state='ready'
+                            UNION SELECT owner FROM direct_playlists WHERE instr(owner,':')=0
+                            UNION SELECT j.owner FROM import_jobs j WHERE instr(j.owner,':')=0
+                            AND j.state IN ('queued','running','failed') AND
+                            (NOT EXISTS(SELECT 1 FROM removed_primary p WHERE p.device=j.owner)
+                             OR EXISTS(SELECT 1 FROM catalog_activation_jobs a WHERE a.job=j.id)
+                             OR EXISTS(SELECT 1 FROM catalog_readd_jobs a WHERE a.job=j.id))""")}
                 result=[]
                 for r in rows:
                     if identity['role']=='reseller' and r['group_id']!=identity['group_id']:continue
                     code=r['code'];n=counts.get(code,0 if code in removed or code in direct else r['playlist_count'])
                     x=direct.get(code,0)
+                    lists_count=slot_counts.get(code,0)+int(code in primary_slots or (code not in removed and r['playlist_count']>0))
                     group=r['group_id']
                     suspended=r['category']=='monthly' and financial.get(group,False)
-                    result.append(dict(code=code,mac=r['native_mac'] or device_mac(code),name=r['name'],expires=r['expires'],blocked=bool(r['blocked']),count=n,direct_lists=x,has_catalog=bool(n or x),seen=r['seen'],group_id=r['group_id'],reseller=r['reseller'],category=r['category'],contact=r['contact'],customer_whatsapp=r['customer_whatsapp'],native_mac=r['native_mac'],whatsapp_draft=customer_wa.draft(r['name'],r['expires'],r['blocked'],r['customer_whatsapp'],now),notes=r['notes'],archived=bool(r['archived']),provider_login=bool(r['provider_login']),mac_password_protected=bool(r['mac_password_protected']),financial_blocked=bool(suspended),**multi.device_fields(r,now)))
+                    result.append(dict(code=code,mac=r['native_mac'] or device_mac(code),name=r['name'],expires=r['expires'],blocked=bool(r['blocked']),count=n,direct_lists=x,lists_count=lists_count,has_catalog=bool(n or x),seen=r['seen'],group_id=r['group_id'],reseller=r['reseller'],category=r['category'],contact=r['contact'],customer_whatsapp=r['customer_whatsapp'],native_mac=r['native_mac'],whatsapp_draft=customer_wa.draft(r['name'],r['expires'],r['blocked'],r['customer_whatsapp'],now),notes=r['notes'],archived=bool(r['archived']),provider_login=bool(r['provider_login']),mac_password_protected=bool(r['mac_password_protected']),financial_blocked=bool(suspended),**multi.device_fields(r,now)))
                 return self.send(200,result)
             if path in ('/media/hls.min.js','/media/mpegts.min.js','/media/hls.LICENSE','/media/mpegts.LICENSE'):
                 asset=BASE/'vendor'/path.rsplit('/',1)[1]
@@ -17957,6 +18161,20 @@ class Handler(BaseHTTPRequestHandler):
             if scope:
                 try:self.require_api_rate(scope)
                 except ApiRateLimited as exc:return self.reply_api_rate(exc,close=True)
+            if path.startswith('/api/device/m3u-link/'):
+                self.close_connection=True
+                return self.send(410,{'error':'Importação de URL disponível somente no painel. No aplicativo, entre com provedor, usuário e senha.'},
+                                 headers={'Connection':'close','Cache-Control':'no-store'})
+            if path.startswith('/api/admin/catalog/file-'):
+                if not self.identity():
+                    self.close_connection=True
+                    return self.send(401,{'error':'Entre no painel'},headers={'Connection':'close'})
+                if path=='/api/admin/catalog/file-url':
+                    self.close_connection=True
+                    return self.send(410,{'error':'Adicione a URL diretamente no painel, em Listas do cliente.'},
+                                     headers={'Connection':'close','Cache-Control':'no-store'})
+                if path=='/api/admin/catalog/file-chunk':
+                    return self.file_upload_chunk()
             if not self.headers.get('Content-Type','').startswith('application/json'):return self.send(415,{'error':'Use JSON'})
             if path in ('/api/sync/start','/api/sync/status','/api/device/sync/start','/api/device/sync/status'):
                 return sync_post(self,path,self.read_json(2048),connect,CATALOG_V3,credits.device_financial_blocked,digest)
@@ -17994,6 +18212,10 @@ class Handler(BaseHTTPRequestHandler):
                 if not service:return self.send(404,{'error':'Não encontrado'})
                 return service.post(self,path,body,TV_MEDIA)
             d=self.read_json(limit); now=int(time.time())
+            if path=='/api/admin/catalog/file-prepare':
+                return self.file_upload_prepare(d)
+            if path in ('/api/admin/catalog/file-finish','/api/admin/catalog/file-status','/api/admin/catalog/file-abort'):
+                return self.file_upload_control(path,d)
             if path=='/api/device/msx/diagnostic':return self.msx_diagnostic(d)
             if path in ('/api/device/msx/native-handoff','/api/device/msx/native-handoff/consume'):
                 return self.msx_handoff(d,path.endswith('/consume'))
