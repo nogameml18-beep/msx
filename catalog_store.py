@@ -58,6 +58,22 @@ _PROVIDER_FIELDS = {
     'season_number': ('season-number', 'season_number', 'season'),
     'episode_number': ('episode-number', 'episode_number', 'episode'),
     'episode_title': ('episode-title', 'episode_title'),
+    # Sem perda dos metadados reais que listas M3U/Xtream emitem: catchup
+    # do ao vivo, trailer, ids externos, idioma e qualidade. Só valores
+    # textuais limitados entram; URL de catchup-source (pode carregar
+    # credencial) deliberadamente não é copiada.
+    'catchup': ('catchup', 'catchup-type', 'catchup_type'),
+    'catchup_days': ('catchup-days', 'catchup_days', 'timeshift', 'tvg-timeshift'),
+    'tvg_shift': ('tvg-shift', 'tvg_shift', 'epg-shift'),
+    'youtube_trailer': ('youtube-trailer', 'youtube_trailer', 'trailer'),
+    'tmdb_id': ('tmdb-id', 'tmdb_id', 'tmdb'),
+    'imdb_id': ('imdb-id', 'imdb_id', 'imdb'),
+    'language': ('language', 'lang', 'tvg-language', 'audio-language'),
+    'status': ('status', 'show-status'),
+    'vote_count': ('vote-count', 'vote_count', 'votes'),
+    'popularity': ('popularity',),
+    'quality': ('quality', 'resolution', 'tvg-quality'),
+    'radio': ('radio', 'tvg-radio'),
 }
 # One lookup per actual attribute, preserving each metadata field's alias order.
 _FIELD_BY_ALIAS = {alias:(name,rank) for name,aliases in _PROVIDER_FIELDS.items()
@@ -121,7 +137,7 @@ def parse_extinf(line, source_url=None, *, default_group='Sem categoria'):
         if attrs.get(key):
             url=provider_url(attrs[key],source_url,limit=2048)
             if url and url not in posters:posters.append(url)
-            if len(posters)==4:break
+            if len(posters)==8:break
     logo=posters[0] if posters else ''
     fields={}
     if attrs.get('tvg-name'):fields['tvg_name']=attrs['tvg-name'][:512]

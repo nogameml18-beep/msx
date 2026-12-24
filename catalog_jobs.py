@@ -2219,6 +2219,47 @@ class CatalogJobs:
             raise ValueError('Lista alterada; tente novamente')
         source=self.vault.open(row['source'],'m3u:'+owner+':'+row['revision'])
         return dict(self._enqueue(owner,source,expected_revision=row['revision']),mode='m3u')
+
+    def maybe_background_refresh(self,device,owner,revision):
+        """Primeira sync completa; próximas em segundo plano.
+
+        Revisão publicada continua servindo na abertura. Se ela passou da
+        janela de frescor e não há job ativo/falho recente, enfileira a
+        atualização em fundo (a troca continua atômica: só a revisão
+        completa nova substitui). Retorna True se enfileirou.
+        WV_CATALOG_BACKGROUND_REFRESH_SECONDS=0 desliga; padrão 6h.
+        """
+        if not owner or not revision:return False
+        try:stale=int(os.getenv('WV_CATALOG_BACKGROUND_REFRESH_SECONDS','21600'))
+        except ValueError:stale=21600
+        if stale<=0:return False
+        stale=max(900,min(stale,7*86400))
+        now=int(time.time())
+        with self.store.connect() as db:
+            db.execute('BEGIN')
+            active=self._active(db,owner)
+            if not active or active['id']!=revision:return False
+            latest=self._latest_job(db,owner)
+            if latest and latest['state'] in ('queued','running'):return False
+            # Falha recente não vira martelada a cada abertura: a janela
+            # de frescor também espaça novas tentativas automáticas.
+            if latest and latest['state']=='failed' and now-latest['updated']<stale:return False
+            published=None
+            row=db.execute("""SELECT MAX(updated) FROM import_jobs j
+                JOIN catalog_import_progress p ON p.job=j.id
+                WHERE j.owner=? AND j.state='ready' AND p.published_revision=?""",
+                (owner,revision)).fetchone()
+            if row and row[0]:published=row[0]
+            if published is None and active['mode']=='m3u':
+                row=db.execute('SELECT created FROM catalog_versions WHERE id=? AND owner=?',
+                               (revision,owner)).fetchone()
+                published=row[0] if row else None
+            if published is None or now-published<stale:return False
+        try:
+            self.refresh_selected(device,expected_owner=owner,expected_revision=revision)
+        except (ValueError,OSError):
+            return False
+        return True
     @staticmethod
     def _import_error_code(error):
         if is_catalog_storage_pressure(error):return 'storage'
@@ -2386,6 +2427,7 @@ class CatalogJobs:
                 active_revision=revision,published_revision=published,ready=ready,counts=counts,
                 processed_counts=job_counts,error_code=volatile[6] if volatile else error['code'] if error else None,
                 playlist_revision_hash=playlist_revision_hash(owner,revision),
+                playlist_rev=revision,complete=bool(ready),
                 retry_available=bool(retry and retry['mode']=='m3u' and not delay),
                 retry_managed_available=bool(retry and not delay),retry_after_seconds=delay or None,
                 refresh_revision=refresh['revision'] if refresh else None)
@@ -2987,6 +3029,21 @@ class CatalogJobs:
                             counters=new_counts
                             fold.counts.update({key:new_counts[key] for key in fold.counts if key in new_counts})
                             if any(fold.items.values()):self._write_bootstrap(job,revision,fold)
+                        def xtream_stage(phase):
+                            # Etapa real no painel: autenticação, categorias
+                            # de cada tipo e indexação de cada tipo, na ordem
+                            # em que o provedor responde — nunca inventada.
+                            nonlocal diagnostic_stage
+                            diagnostic_stage=phase
+                            panel_phase={'xtream_live':'indexing_live','xtream_movie':'indexing_movies',
+                                         'xtream_series':'indexing_series'}.get(phase,phase)
+                            if panel_phase in stages:
+                                phase_index[0]=stages.index(panel_phase)
+                            with self.store.connect() as db:
+                                db.execute('BEGIN IMMEDIATE')
+                                self._require_running_import(db,job)
+                                self._write_import_progress(db,job['id'],panel_phase,counts=counters)
+                            diagnostic_progress(panel_phase,counters.get('total',0) if counters else 0)
                         xtream_transport=transport if self.opener is self.direct.opener else sync_transport(self.direct.opener,public_redirects=explicit_m3u)
                         def guard_index(db):
                             self._require_running_import(db,job)
@@ -2997,7 +3054,14 @@ class CatalogJobs:
                                 staged=self.xtream_preparer.prepare(self.direct,direct,progress=xtream_progress,
                                     detail_progress=xtream_counts,batch_progress=xtream_batch,transport=xtream_transport,
                                     fallback_on_rate_limit=explicit_m3u,auth_verified=bool(matched),preview_progress=preview,
-                                    db=db,owner=job['owner'],revision=revision,guard=guard_index,prioritize_home=prioritize_home,allow_m3u_fast_path=explicit_m3u,partial_ok=True)
+                                    db=db,owner=job['owner'],revision=revision,guard=guard_index,prioritize_home=prioritize_home,allow_m3u_fast_path=explicit_m3u,
+                                    # Snapshot atômico: parcial nunca troca
+                                    # uma revisão completa anterior. Sem
+                                    # anterior, parcial publica (melhor que
+                                    # nada na primeira sincronização) e a
+                                    # próxima completa substitui.
+                                    partial_ok=not previous_revision,
+                                    stage_progress=xtream_stage)
                             attempts.extend(_attempt_of(e) for e in staged.partial_errors)
                             if staged.total==0 and not staged.partial_errors:
                                 raise CatalogSyncError('incomplete',diagnostic='empty_catalog',
@@ -3007,7 +3071,8 @@ class CatalogJobs:
                                     stage='validating',counts=dict(staged.counts))
                             if staged.partial_errors and m3u_fallback:
                                 # Auth+itens ficam guardados: M3U completa
-                                # tenta primeiro; se falhar, publica parcial.
+                                # tenta primeiro; se falhar, parcial só
+                                # publica sem revisão anterior completa.
                                 partial_staged=staged
                                 with self.store.connect() as db:
                                     db.execute('BEGIN IMMEDIATE')
@@ -3197,7 +3262,7 @@ class CatalogJobs:
                     if not getattr(m3u_error,'stage',None):m3u_error.stage=diagnostic_stage
                     if not hasattr(m3u_error,'counts') and counters:
                         m3u_error.counts=_normalize_counts(counters)
-                    if partial_staged is not None and not cancelled.is_set() \
+                    if partial_staged is not None and not previous_revision and not cancelled.is_set() \
                             and not is_catalog_storage_pressure(m3u_error):
                         attempts.append(_attempt_of(m3u_error,diagnostic_stage))
                         if accept_shrink or not self._shrink_rejected(previous_counts,partial_staged.counts):

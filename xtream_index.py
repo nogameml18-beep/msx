@@ -217,19 +217,54 @@ def migrate_index(db):
         visibility INTEGER NOT NULL, payload BLOB NOT NULL,
         PRIMARY KEY(collection,kind,category,pos),
         UNIQUE(collection,kind,ident,category)) WITHOUT ROWID""")
+    # Lookup de duplicados na ingestão em lote: sem índice explícito o
+    # planejador varre a PK inteira a cada bloco de idents (O(n²)).
+    db.execute("""CREATE INDEX IF NOT EXISTS xtream_ident_lookup
+        ON xtream_entries(collection,kind,ident,category)""")
     db.execute("""CREATE INDEX IF NOT EXISTS xtream_title_order
         ON xtream_entries(collection,kind,search,category,ident,visibility)""")
     db.execute("""CREATE INDEX IF NOT EXISTS xtream_restricted_count ON xtream_entries(collection,kind,category) WHERE visibility=2""")
     db.execute("""CREATE INDEX IF NOT EXISTS xtream_nonfamily_count ON xtream_entries(collection,kind,category) WHERE visibility<>1""")
     db.execute("""CREATE INDEX IF NOT EXISTS xtream_recent_order
         ON xtream_entries(collection,kind,added DESC,visibility) WHERE added>0""")
+    # Cache persistente de organização (séries agrupadas): construído uma
+    # vez por revisão publicada e reusado nas aberturas seguintes, em vez
+    # de varrer/decodificar todos os payloads a cada navegação. Morre com
+    # a coleção (trigger abaixo), nunca sobrevive à troca de revisão.
+    db.execute("""CREATE TABLE IF NOT EXISTS xtream_organization_cache(
+        collection INTEGER NOT NULL, kind TEXT NOT NULL, cat TEXT NOT NULL,
+        gkey TEXT NOT NULL, category TEXT NOT NULL, pos INTEGER NOT NULL,
+        ident TEXT NOT NULL, search TEXT NOT NULL, added INTEGER NOT NULL,
+        year INTEGER NOT NULL, rating REAL NOT NULL,
+        visibility INTEGER NOT NULL,
+        PRIMARY KEY(collection,kind,cat,gkey)) WITHOUT ROWID""")
+    db.execute("""CREATE TABLE IF NOT EXISTS xtream_organization_years(
+        collection INTEGER NOT NULL, kind TEXT NOT NULL, cat TEXT NOT NULL,
+        gkey TEXT NOT NULL, year INTEGER NOT NULL,
+        PRIMARY KEY(collection,kind,cat,gkey,year)) WITHOUT ROWID""")
+    db.execute("""CREATE TABLE IF NOT EXISTS xtream_organization_meta(
+        collection INTEGER NOT NULL, kind TEXT NOT NULL,
+        built_at INTEGER NOT NULL, groups_count INTEGER NOT NULL,
+        names_hash TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY(collection,kind)) WITHOUT ROWID""")
     db.execute("""CREATE TRIGGER IF NOT EXISTS xtream_clear_entries
         AFTER DELETE ON xtream_collections BEGIN
         DELETE FROM xtream_entries WHERE collection=OLD.id;
+        DELETE FROM xtream_organization_cache WHERE collection=OLD.id;
+        DELETE FROM xtream_organization_years WHERE collection=OLD.id;
+        DELETE FROM xtream_organization_meta WHERE collection=OLD.id;
         END""")
     db.execute("""CREATE TRIGGER IF NOT EXISTS xtream_clear_collection
         AFTER DELETE ON xtream_sync_meta BEGIN
         DELETE FROM xtream_collections WHERE owner=OLD.owner AND revision=OLD.revision;
+        END""")
+    # Bancos já em produção têm o trigger antigo sem o cache: triggers
+    # próprios garantem a limpeza também neles.
+    db.execute("""CREATE TRIGGER IF NOT EXISTS xtream_clear_organization
+        AFTER DELETE ON xtream_collections BEGIN
+        DELETE FROM xtream_organization_cache WHERE collection=OLD.id;
+        DELETE FROM xtream_organization_years WHERE collection=OLD.id;
+        DELETE FROM xtream_organization_meta WHERE collection=OLD.id;
         END""")
 
 
@@ -311,33 +346,50 @@ class Stage:
     def write(self, kind, counts, batch):
         # Retorna quantos duplicados divergentes foram descartados (mantém o
         # primeiro); quem ingere soma ao limiar de descartes do tipo.
+        # Lote inteiro com consultas indexadas em bloco + executemany: o
+        # caminho antigo fazia 2 SELECTs por item (catálogo de 200 mil
+        # itens = 400 mil consultas na importação). Semântica idêntica:
+        # conta uma vez por tipo, mantém toda associação a categoria,
+        # duplicado divergente na mesma categoria é descartado/contado,
+        # digest/charge só dos itens realmente gravados, na mesma ordem.
         skipped = 0
         db = self.db
         with db:
             db.execute('BEGIN IMMEDIATE')
             if self.guard:
                 self.guard(db)
+            # Estado já gravado dos idents deste lote (em blocos p/ o
+            # limite de variáveis do SQLite), sem varrer a coleção.
+            known_idents = set()
+            existing = {}
+            idents = list(dict.fromkeys(ident for _c, ident, *_r in batch))
+            for offset in range(0, len(idents), 500):
+                part = idents[offset:offset+500]
+                marks = ','.join('?' for _ in part)
+                for ident, category, payload in db.execute(
+                        'SELECT ident,category,payload FROM xtream_entries INDEXED BY xtream_ident_lookup '
+                        'WHERE collection=? AND kind=? AND ident IN ('+marks+')',
+                        (self.id, kind, *part)):
+                    known_idents.add(ident)
+                    existing[(ident, category)] = payload
+            inserts = []
             for category, ident, sort_fields, visibility, payload in batch:
-                # The unique index also answers whether this id belongs to a
-                # different group. Count it once per kind, keep every membership.
-                known = db.execute("""SELECT 1 FROM xtream_entries
-                    WHERE collection=? AND kind=? AND ident=? LIMIT 1""",
-                    (self.id, kind, ident)).fetchone()
-                if known:
-                    old = db.execute("""SELECT payload FROM xtream_entries
-                        WHERE collection=? AND kind=? AND ident=? AND category=?""",
-                        (self.id, kind, ident, category)).fetchone()
-                    if old:
-                        if old[0] != payload:
-                            skipped += 1
-                        continue
-                else:
+                old = existing.get((ident, category))
+                if old is not None:
+                    if old != payload:
+                        skipped += 1
+                    continue
+                if ident not in known_idents:
+                    known_idents.add(ident)
                     self.total += 1
                     check_limit('xtream_items', self.total, self.max_items, 'items', stage='staging')
                 self.charge(payload)
-                db.execute('INSERT INTO xtream_entries VALUES (?,?,?,?,?,?,?,?,?,?,?)',
-                    (self.id, kind, category, counts[category], ident, *sort_fields, visibility, payload))
+                inserts.append((self.id, kind, category, counts[category], ident,
+                                *sort_fields, visibility, payload))
+                existing[(ident, category)] = payload
                 counts[category] += 1
+            if inserts:
+                db.executemany('INSERT INTO xtream_entries VALUES (?,?,?,?,?,?,?,?,?,?,?)', inserts)
             if self.guard:
                 self.guard(db)
         return skipped
@@ -482,85 +534,136 @@ class IndexedRows:
                     recent_total=recent,partial_all=False,total=total,items=items,
                     next=offset+limit if offset+limit<total else None)
 
+    def _ensure_organization_cache(self, names):
+        """Agrupamento de séries persistente por revisão publicada.
+
+        Primeira abertura constrói (varredura única, em disco, sem lista
+        de payloads em RAM); as seguintes leem o cache indexado. O
+        fingerprint das categorias invalida se o escopo mudar, e o
+        trigger da coleção apaga o cache junto com a revisão.
+        """
+        from movie_details import series_group_identity
+        names_hash=hashlib.sha256(json.dumps(sorted(names),separators=(',',':')).encode()).hexdigest()
+        with self.connect() as db:
+            migrate_index(db)
+            row=db.execute('SELECT names_hash FROM xtream_organization_meta WHERE collection=? AND kind=?',
+                           (self.collection,self.kind)).fetchone()
+            if row and row[0]==names_hash:
+                return
+            db.execute('BEGIN IMMEDIATE')
+            if not db.execute("""SELECT 1 FROM xtream_collections c JOIN direct_playlists d
+                    USING(owner,revision) JOIN xtream_sync_meta m USING(owner,revision)
+                    WHERE c.owner=? AND c.revision=? AND c.id=?""",
+                    (self.owner,self.revision,self.collection)).fetchone():
+                raise ValueError('Lista atualizada; tente novamente')
+            row=db.execute('SELECT names_hash FROM xtream_organization_meta WHERE collection=? AND kind=?',
+                           (self.collection,self.kind)).fetchone()
+            if row and row[0]==names_hash:
+                return
+            deadline=time.monotonic()+30.0
+            db.set_progress_handler(lambda: 1 if time.monotonic()>=deadline else 0,1000)
+            db.execute('DELETE FROM xtream_organization_cache WHERE collection=? AND kind=?',
+                       (self.collection,self.kind))
+            db.execute('DELETE FROM xtream_organization_years WHERE collection=? AND kind=?',
+                       (self.collection,self.kind))
+            db.execute('DELETE FROM xtream_organization_meta WHERE collection=? AND kind=?',
+                       (self.collection,self.kind))
+            insert="""INSERT INTO xtream_organization_cache VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(collection,kind,cat,gkey) DO UPDATE SET
+                added=max(added,excluded.added), year=max(year,excluded.year),
+                rating=max(rating,excluded.rating),
+                search=CASE WHEN instr(search,excluded.search)>0 THEN search
+                            ELSE search||' '||excluded.search END"""
+            batch=[];year_batch=[]
+            rows=db.execute(
+                'SELECT category,pos,ident,search,added,year,rating,visibility,payload '
+                'FROM xtream_entries WHERE collection=? AND kind=? ORDER BY category,pos',
+                (self.collection,self.kind))
+            for cat,pos,ident,search,added,year,rating,visibility,payload in rows:
+                if visibility==0 or cat not in names:
+                    continue
+                raw=json.loads(payload)
+                grouped=series_group_identity(str(raw.get('name') or ''),raw)
+                key=grouped[0] if grouped else 'id:'+str(ident)
+                base=(self.collection,self.kind)
+                tail=(cat,pos,str(ident),search,added or 0,year or 0,rating or 0,visibility)
+                batch.append((*base,cat,key,*tail))
+                batch.append((*base,'',key,*tail))
+                if year:
+                    year_batch.append((*base,cat,key,year))
+                    year_batch.append((*base,'',key,year))
+                if len(batch)>=2000:
+                    db.executemany(insert,batch);batch=[]
+                    db.executemany('INSERT OR IGNORE INTO xtream_organization_years VALUES (?,?,?,?,?)',year_batch);year_batch=[]
+            if batch:
+                db.executemany(insert,batch)
+            if year_batch:
+                db.executemany('INSERT OR IGNORE INTO xtream_organization_years VALUES (?,?,?,?,?)',year_batch)
+            groups=db.execute("SELECT COUNT(*) FROM xtream_organization_cache "
+                              "WHERE collection=? AND kind=? AND cat=''",
+                              (self.collection,self.kind)).fetchone()[0]
+            db.execute('INSERT INTO xtream_organization_meta VALUES (?,?,?,?,?)',
+                       (self.collection,self.kind,int(time.time()),groups,names_hash))
+
     def _browse_series_grouped(self, names, make_row, category, order, terms, offset, limit,
                                recent_only, parental_filter, adult_category_open,
                                release_year, relay_art, now, adult_ids):
         """Séries agrupadas igual ao Android: 1 card por série, em disco.
 
-        O agrupamento vive numa tabela temporária SQLite (representante +
-        agregados), nunca numa lista de membros/payloads em RAM: catálogo
-        gigante de episódios não pode estourar a memória na abertura.
-        Deadline total protege a varredura.
+        Lê o cache persistente de organização da revisão (construído na
+        primeira abertura); filtro/ordenação são SQL indexado sobre os
+        agregados, sem decodificar payload de episódio a cada navegação.
         """
-        from movie_details import series_group_identity
         if category is not None and category not in names:
             raise ValueError('Categoria não autorizada')
         threshold=now-30*86400
         category_order={key:index for index,key in enumerate(names)}
-        filtering=bool(terms or recent_only or release_year)
         try:
+            self._ensure_organization_cache(names)
             with self.reader() as db:
                 deadline=time.monotonic()+6.0
                 db.set_progress_handler(lambda: 1 if time.monotonic()>=deadline else 0,1000)
-                db.execute("""CREATE TEMP TABLE wv_series_groups(
-                    scope TEXT NOT NULL, cat TEXT NOT NULL, gkey TEXT NOT NULL,
-                    category TEXT NOT NULL, pos INTEGER NOT NULL, ident TEXT NOT NULL,
-                    search TEXT NOT NULL, added INTEGER NOT NULL, year INTEGER NOT NULL,
-                    rating REAL NOT NULL, visibility INTEGER NOT NULL,
-                    ok INTEGER NOT NULL, recent INTEGER NOT NULL,
-                    PRIMARY KEY(scope,cat,gkey)) WITHOUT ROWID""")
-                insert="""INSERT INTO wv_series_groups VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
-                    ON CONFLICT(scope,cat,gkey) DO UPDATE SET
-                    added=max(added,excluded.added), year=max(year,excluded.year),
-                    rating=max(rating,excluded.rating), ok=max(ok,excluded.ok),
-                    recent=max(recent,excluded.recent)"""
-                batch=[]
-                rows=db.execute(
-                    'SELECT category,pos,ident,search,added,year,rating,visibility,payload '
-                    'FROM xtream_entries WHERE collection=? AND kind=? ORDER BY category,pos',
-                    (self.collection,self.kind))
-                for cat,pos,ident,search,added,year,rating,visibility,payload in rows:
-                    if visibility==0 or cat not in names:
-                        continue
-                    raw=json.loads(payload)
-                    grouped=series_group_identity(str(raw.get('name') or ''),raw)
-                    key=grouped[0] if grouped else 'id:'+str(ident)
-                    added=added or 0;year=year or 0;rating=rating or 0
-                    ok=int((not recent_only or added>=threshold)
-                           and (not release_year or str(year)==str(release_year))
-                           and all(term in search for term in terms))
-                    recent=int(bool(added and added>=threshold and visibility==1))
-                    batch.append(('cat',cat,key,cat,pos,str(ident),search,added,year,rating,visibility,ok,recent))
-                    batch.append(('all','',key,cat,pos,str(ident),search,added,year,rating,visibility,ok,recent))
-                    if len(batch)>=2000:
-                        db.executemany(insert,batch);batch=[]
-                if batch:
-                    db.executemany(insert,batch)
+                base=' FROM xtream_organization_cache WHERE collection=? AND kind=?'
+                scope=(self.collection,self.kind)
                 counts=dict(db.execute(
-                    "SELECT cat,COUNT(*) FROM wv_series_groups WHERE scope='cat' GROUP BY cat"))
+                    "SELECT cat,COUNT(*)"+base+" AND cat<>'' GROUP BY cat",scope))
                 catalog_total=db.execute(
-                    "SELECT COUNT(*) FROM wv_series_groups WHERE scope='all'"
-                    +(" AND visibility=1" if parental_filter else "")).fetchone()[0]
+                    "SELECT COUNT(*)"+base+" AND cat=''"
+                    +(" AND visibility=1" if parental_filter else ""),scope).fetchone()[0]
                 recent_total=db.execute(
-                    "SELECT COUNT(*) FROM wv_series_groups WHERE scope='all' AND recent=1").fetchone()[0]
-                where=["scope=?"];args=['cat' if category is not None else 'all']
+                    "SELECT COUNT(*)"+base+" AND cat='' AND visibility=1 AND added>=?",
+                    (*scope,threshold)).fetchone()[0]
+                where=[];args=list(scope)
                 if category is not None:
                     where.append('cat=?');args.append(category)
                     if parental_filter and not adult_category_open:
                         where.append('visibility=1')
-                elif parental_filter:
-                    where.append('visibility=1')
-                if filtering:
-                    where.append('ok=1')
+                else:
+                    where.append("cat=''")
+                    if parental_filter:
+                        where.append('visibility=1')
+                if recent_only:
+                    where.append('added>=?');args.append(threshold)
+                if release_year:
+                    # Qualquer variante do grupo com o ano casa (semântica
+                    # anterior ao cache), não só o representante.
+                    where.append('EXISTS (SELECT 1 FROM xtream_organization_years y '
+                                 'WHERE y.collection=xtream_organization_cache.collection '
+                                 'AND y.kind=xtream_organization_cache.kind '
+                                 'AND y.cat=xtream_organization_cache.cat '
+                                 'AND y.gkey=xtream_organization_cache.gkey AND y.year=?)')
+                    args.append(int(release_year) if str(release_year).isdigit() else -1)
+                for term in terms:
+                    where.append('instr(search,?)>0');args.append(term)
                 clause=' AND '.join(where)
-                total=db.execute('SELECT COUNT(*) FROM wv_series_groups WHERE '+clause,args).fetchone()[0]
+                total=db.execute('SELECT COUNT(*)'+base+' AND '+clause,args).fetchone()[0]
                 db.create_function('wv_cat_order',1,lambda key:category_order.get(key,len(category_order)),deterministic=True)
                 alpha='search,wv_cat_order(category),ident'
                 order_by={'az':alpha,'za':'search DESC,wv_cat_order(category) DESC,ident DESC',
                           'recent':'added DESC,'+alpha,'year':'year DESC,'+alpha,
                           'rating':'rating DESC,'+alpha}[order]
                 selected=db.execute(
-                    'SELECT category,pos FROM wv_series_groups WHERE '+clause
+                    'SELECT category,pos'+base+' AND '+clause
                     +' ORDER BY '+order_by+' LIMIT ? OFFSET ?',(*args,limit,offset)).fetchall()
                 items=[]
                 for cat,pos in selected:

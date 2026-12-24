@@ -400,10 +400,13 @@ def _expected(row):
     return next(iter(observed),None)
 
 
+_SURROGATE=re.compile('[\ud800-\udfff]')
+
 def _clean_text(value):
     """Texto real do provedor sem surrogates solitários (quebram pack/preview)."""
     if not isinstance(value,str):return None
-    return ''.join(c for c in value if not 0xD800<=ord(c)<=0xDFFF)
+    if value.isascii() or not _SURROGATE.search(value):return value
+    return _SURROGATE.sub('',value)
 
 
 def _category_name(value):
@@ -503,11 +506,23 @@ def _normalized(kind,row,names,adults,category):
         extension=next((v for v in extension if isinstance(v,str) and v.strip()),None)
     if kind=='movie' and not SAFE_EXT.fullmatch(str(extension or 'mp4')):
         raise InvalidArray()
-    fields=('name','title','original_title','stream_icon','cover','cover_big','movie_image','poster','logo','num','channel_number',
-            'added','last_modified','year','releaseDate','releasedate','rating','rating_5based','genre',
-            'duration','plot','backdrop_path','backdrop','backdrops','seasons_count','season_count','seasons',
-            'container_extension','tmdb_id','cast','actors','director','resolution','width','height',
-            'video_codec','audio_codec')
+    # Metadados reais do provedor sem perda: além dos campos de vitrine,
+    # preserva catchup/tv_archive (ao vivo), trailer, país/idioma,
+    # classificação etária, ids externos e contagens de temporadas/
+    # episódios que painéis Xtream emitem. Só escalar finito entra (ver
+    # _scalar); nenhum campo é inventado nem credencial é copiada.
+    fields=('name','title','original_title','original_name','stream_icon','cover','cover_big','movie_image','poster','logo','num','channel_number',
+            'added','last_modified','year','releaseDate','releasedate','release_date','first_air_date','last_air_date',
+            'rating','rating_5based','vote_average','vote_count','popularity','genre','genres',
+            'duration','duration_secs','episode_run_time','plot','description','overview','tagline',
+            'backdrop_path','backdrop','backdrops','seasons_count','season_count','seasons',
+            'number_of_seasons','number_of_episodes','episodes_count','status','in_production',
+            'container_extension','tmdb_id','imdb_id','kinopoisk_id','cast','actors','director','writer','producer',
+            'country','countries','language','languages','production_company','production_companies','network','networks',
+            'age_rating','content_rating','certification','parental_rating','is_adult','adult',
+            'youtube_trailer','trailer','homepage','resolution','width','height','quality',
+            'video_codec','audio_codec','audio_language','subtitle_language',
+            'tv_archive','tv_archive_duration','catchup','catchup_days','timeshift','tvg_shift','radio')
     core={'name':name}
     for key in fields:
         if key=='name' or key not in row:continue
@@ -547,8 +562,24 @@ def _normalized(kind,row,names,adults,category):
             if row.get(track):core[track]=track_hints(row[track])
         info=row.get('info')
         if isinstance(info,dict):
-            core['info']={k:v for k in ('width','height','resolution')
-                          if (v:=_scalar(info.get(k))) is not None}
+            # Painéis embutem a ficha completa em info (plot/gênero/cast/
+            # classificação/trailer): preserva os escalares conhecidos,
+            # sem copiar URLs arbitrárias nem autorização de reprodução.
+            core['info']={k:v for k in ('width','height','resolution','name','title',
+                    'original_title','plot','description','overview','tagline','genre','genres',
+                    'cast','actors','director','writer','country','language','release_date',
+                    'releaseDate','releasedate','year','duration','duration_secs','episode_run_time',
+                    'rating','rating_5based','vote_average','vote_count','age_rating','content_rating',
+                    'certification','youtube_trailer','tmdb_id','imdb_id','status',
+                    'number_of_seasons','number_of_episodes','seasons_count','quality',
+                    'video_codec','audio_codec')
+                          if (v:=_scalar(info.get(k))) is not None and v!=''}
+            for key in _BACKDROP_FIELDS:
+                value=info.get(key)
+                if isinstance(value,str):value=[value]
+                if isinstance(value,list):
+                    urls=[_clean_text(v) for v in value if isinstance(v,str) and v.strip()][:6]
+                    if urls:core['info'][key]=urls
             for track in ('video','audio'):
                 if info.get(track):core['info'][track]=track_hints(info[track])
     core[id_key]=ident
@@ -599,7 +630,7 @@ class XtreamPreparer:
 
     def prepare(self,adapter,source,*,progress=None,max_items=None,seconds=None,
                 transport=None,fallback_on_rate_limit=False,detail_progress=None,auth_verified=False,
-                preview_progress=None,db=None,owner='',revision='',guard=None,prioritize_home=False,batch_progress=None,allow_m3u_fast_path=False,partial_ok=False):
+                preview_progress=None,db=None,owner='',revision='',guard=None,prioritize_home=False,batch_progress=None,allow_m3u_fast_path=False,partial_ok=False,stage_progress=None):
         account=(source.get('base'),source.get('auth'))
         scope=hashlib.sha256(json.dumps(account,sort_keys=True).encode()).digest()
         if not self.slot.acquire(blocking=False):raise CatalogSyncError('temporary',2)
@@ -607,7 +638,7 @@ class XtreamPreparer:
             stage=Stage(db,owner,revision,guard,budget('MAX_ITEMS') if max_items is None else max_items)
             try:
                 return self._prepare(adapter,source,scope,progress,stage,seconds,transport,
-                                     fallback_on_rate_limit,detail_progress,auth_verified,preview_progress,prioritize_home,batch_progress,allow_m3u_fast_path,partial_ok)
+                                     fallback_on_rate_limit,detail_progress,auth_verified,preview_progress,prioritize_home,batch_progress,allow_m3u_fast_path,partial_ok,stage_progress)
             except BaseException:
                 stage.close()
                 raise
@@ -618,7 +649,7 @@ class XtreamPreparer:
             raise CatalogSyncError('incomplete',stage=getattr(error,'stage','parse')) from None
         finally:self.slot.release()
 
-    def _prepare(self,adapter,source,scope,progress,stage,seconds,transport,fallback_on_rate_limit,detail_progress,auth_verified,preview_progress,prioritize_home,batch_progress,allow_m3u_fast_path,partial_ok=False):
+    def _prepare(self,adapter,source,scope,progress,stage,seconds,transport,fallback_on_rate_limit,detail_progress,auth_verified,preview_progress,prioritize_home,batch_progress,allow_m3u_fast_path,partial_ok=False,stage_progress=None):
         seconds=budget('SYNC_SECONDS') if seconds is None else max(1,min(seconds,budget('SYNC_SECONDS')))
         deadline=self.clock()+seconds
         opener=self._endpoint(adapter,deadline)
@@ -767,6 +798,7 @@ class XtreamPreparer:
                 if reset:reset()
                 self.sleep(delay)
 
+        if stage_progress:stage_progress('xtream_auth')
         if not auth_verified:
             auth=query()
             user=auth.get('user_info') if isinstance(auth,dict) else None
@@ -787,7 +819,9 @@ class XtreamPreparer:
             try:
                 previous=sum(map(len,category_counts.values()))
                 checkpoint=stage.checkpoint()
+                if stage_progress:stage_progress('xtream_'+kind+'_categories')
                 categories=query(category_action,consume=lambda rows:_categories(kind,rows,previous,category_limit))
+                if stage_progress:stage_progress('xtream_'+kind)
                 expected={key:_expected(row) for key,row in categories.items()}
                 # When any count is missing, the bulk response cannot be
                 # verified. Avoid an expensive category waterfall even if only

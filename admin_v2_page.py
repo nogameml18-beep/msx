@@ -379,7 +379,7 @@ async function api(path,data){
 }
 
 const syncJobs=new Map();let syncExpanded=false,syncCollapsed=false,syncMinTimer=0,syncLeaveTimer=0;
-const syncPhase={queued:'Na fila de sincronização',connecting:'Conectando ao provedor',xtream_auth:'Autenticando',indexing_live:'Indexando canais ao vivo',indexing_movies:'Indexando filmes',indexing_series:'Indexando séries',ingesting:'Recebendo lista',validating:'Validando catálogo',finalizing:'Publicando catálogo',waiting_rate_limit:'Aguardando limite do provedor',running:'Preparando catálogo',ready:'Lista sincronizada',failed:'Falha na sincronização',none:'Importação não localizada',superseded:'Importação substituída',untracked:'Publicação não confirmada'};
+const syncPhase={queued:'Na fila de sincronização',connecting:'Conectando ao provedor',xtream_auth:'Autenticando',xtream_live_categories:'Categorias ao vivo',xtream_movie_categories:'Categorias de filmes',xtream_series_categories:'Categorias de séries',indexing_live:'Indexando canais ao vivo',indexing_movies:'Indexando filmes',indexing_series:'Indexando séries',ingesting:'Recebendo lista',validating:'Validando catálogo',finalizing:'Publicando catálogo',waiting_rate_limit:'Aguardando limite do provedor',running:'Preparando catálogo',ready:'Lista sincronizada',failed:'Falha na sincronização',none:'Importação não localizada',superseded:'Importação substituída',untracked:'Publicação não confirmada'};
 function syncHome(){
  const node=$('syncCenter'),dialog=$('operation');if(!node)return;
  const host=dialog?.open&&dialog.classList.contains('playlistManager')?dialog:document.body;
@@ -1177,7 +1177,7 @@ function bindPlaylistRows(d,list,alive,inline=false){
   pending=rows.some(r=>['queued','running'].includes(r.state)||['validating','ready_partial'].includes(r.phase_status));
   const signature=JSON.stringify(rows);if(signature===lastRows)return;lastRows=signature;
   const states={queued:'Validando lista',running:'Indexando em segundo plano',failed:'Falha na importação',ready:'Concluído'};
-  const phases={connecting:'Conectando ao provedor',xtream_auth:'Autenticando no provedor',indexing_live:'Indexando canais ao vivo',indexing_movies:'Indexando filmes/VOD',indexing_series:'Indexando séries',ingesting:'Baixando a lista',validating:'Validando o catálogo',finalizing:'Finalizando o catálogo',waiting_rate_limit:'Aguardando limite do provedor'};
+  const phases={connecting:'Conectando ao provedor',xtream_auth:'Autenticando no provedor',xtream_live_categories:'Categorias ao vivo (Xtream)',xtream_movie_categories:'Categorias de filmes/VOD (Xtream)',xtream_series_categories:'Categorias de séries (Xtream)',indexing_live:'Indexando canais ao vivo',indexing_movies:'Indexando filmes/VOD',indexing_series:'Indexando séries',ingesting:'Baixando a lista',validating:'Validando o catálogo',finalizing:'Finalizando o catálogo',waiting_rate_limit:'Aguardando limite do provedor'};
   const countsText=c=>c?' · ao vivo '+num(c.live||0)+' · filmes '+num(c.movie??c.movies??0)+' · séries '+num(c.series||0):'';
   list.innerHTML=rows.length?rows.map((r,i)=>'<div class="entry'+(inline?' playlistEntry':'')+'"><div class="playlistTitle"><strong>'+esc(r.name||'Lista')+'</strong>'+
    (inline?'<span class="badge" data-status="'+(r.state==='failed'?'expired':r.selected?'active':'pending')+'">'+(r.state==='failed'?'Falha':r.selected?'Em uso':r.ready?'Disponível':['queued','running'].includes(r.state)?'Em preparação':'Cadastrada')+'</span>':'')+'</div>'+
