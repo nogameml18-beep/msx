@@ -114,6 +114,8 @@ public final class NativePlayerActivity extends Activity {
         previewFixture=enabled;
     }
     private String fixtureMedia;
+    private boolean vodRetryUsed,vodReloading,vodRejected;
+    private long vodRetryNotBefore;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private FrameLayout stage;private GestureDetector playerGestures;
@@ -1205,7 +1207,7 @@ public final class NativePlayerActivity extends Activity {
      * errado; sem identidade no receptor, não gravar é o correto.
      */
     private void switchToItem(JSONObject item){
-        if(liveHolder==null||player==null||item==null)return;
+        if(liveHolder==null||player==null||item==null||vodReloading)return;
         final NativeLiveSession.Holder holder=liveHolder;
         final int generation=++episodeGeneration;
         Toast.makeText(this,"Abrindo "+NativeLiveSession.episodeLabel(item)+"…",
@@ -1234,6 +1236,7 @@ public final class NativePlayerActivity extends Activity {
             return;
         }
         progressDetached=true;
+        vodRetryUsed=false;vodReloading=false;vodRejected=false;vodRetryNotBefore=0;
         saved=0;failed=false;openingStarted=SystemClock.elapsedRealtime();openingShown=false;marathonHandled=false;telemetry.reset(openingStarted,"ExoPlayer","VOD");
         if(errorCard!=null)errorCard.setVisibility(View.GONE);
         cacheAuthorized(holder.index,url);
@@ -1612,8 +1615,14 @@ public final class NativePlayerActivity extends Activity {
     }
     // ---- Recarregar: fresh authorized URL (expired links recover),
     // VOD position preserved; without a session holder, plain re-prepare. ----
-    private void reload(){
+    private void reload(){reload(false);}
+    private void reload(boolean automatic){
         if(player==null)return;
+        if(!live){
+            if(vodReloading)return;
+            if(vodRejected||SystemClock.elapsedRealtime()<vodRetryNotBefore){Toast.makeText(this,vodRejected?"A fonte recusou o acesso. Volte ao catálogo para confirmar a lista.":"Aguarde o limite temporário da fonte antes de tentar novamente.",Toast.LENGTH_LONG).show();return;}
+            if(!automatic)vodRetryUsed=false;
+        }
         engineEpoch++;final int reloadMark=++zapGeneration;recovering=false;failed=false;
         if(errorCard!=null)errorCard.setVisibility(View.GONE);
         final long position=live?0:Math.max(0,player.getCurrentPosition());
@@ -1623,15 +1632,16 @@ public final class NativePlayerActivity extends Activity {
         final NativeLiveSession.Holder holder=liveHolder;
         final JSONObject item=holder.current();
         final int index=holder.index;
-        final JSONObject source=live?liveSource(index,item):item;
+        final JSONObject source=live?liveSource(index,item):item;final int episodeMark=episodeGeneration;
+        if(!live)vodReloading=true;
         authorizedUrl.remove(index);authorizedAt.remove(index);
         Toast.makeText(this,"Recarregando transmissão…",Toast.LENGTH_SHORT).show();
         io.submit(()->{
             try{
                 NativeApi.LiveGrant grant=holder.api.authorizeInitial(holder.session,source,live?liveOutput:"auto");String url=grant.url;
                 handler.post(()->{
-                    if(isFinishing()||player==null||liveHolder!=holder||holder.index!=index||holder.revoked||reloadMark!=zapGeneration)return;
-                    liveOutput=grant.output;if(grant.originalFallback)Toast.makeText(this,"Usando o formato original deste canal.",Toast.LENGTH_SHORT).show();
+                    if(isFinishing()||player==null||liveHolder!=holder||holder.index!=index||holder.revoked||reloadMark!=zapGeneration||episodeMark!=episodeGeneration||(!live&&holder.current()!=item))return;
+                    vodReloading=false;liveOutput=grant.output;if(grant.originalFallback)Toast.makeText(this,"Usando o formato original deste canal.",Toast.LENGTH_SHORT).show();
                     cacheAuthorized(index,url);
                     if(live)beginLiveSource(url,liveOutput,false);
                     else{telemetry.reset(SystemClock.elapsedRealtime(),"ExoPlayer","VOD");player.setMediaItem(MediaItem.fromUri(Uri.parse(url)));if(position>0)player.seekTo(position);player.prepare();player.setPlayWhenReady(true);}
@@ -1639,11 +1649,12 @@ public final class NativePlayerActivity extends Activity {
                 });
             }catch(Exception e){
                 handler.post(()->{
-                    if(isFinishing()||player==null||reloadMark!=zapGeneration)return;
-                    int status=httpStatus(e);
+                    if(isFinishing()||player==null||reloadMark!=zapGeneration||episodeMark!=episodeGeneration||(!live&&holder.current()!=item))return;
+                    vodReloading=false;int status=httpStatus(e);
                     if(live){terminalLive(NativeRecoveryPolicy.denied(status)?"Acesso recusado pelo provedor.":"Não foi possível confirmar a nova autorização.");}
-                    else if(!NativeRecoveryPolicy.denied(status)){player.prepare();player.play();}
-                    else Toast.makeText(this,"A autorização foi recusada. Atualize a lista.",Toast.LENGTH_LONG).show();
+                    else{boolean revision=e instanceof NativeApi.ApiError&&((NativeApi.ApiError)e).revisionConflict();
+                        // Never prepare the old media item after rejected authorization.
+                        terminalVod(revision?"A lista mudou. Volte ao catálogo para atualizar antes de assistir.":status>0?"Autorização da lista · "+NativeRecoveryPolicy.vodHttpMessage(status):"Não foi possível confirmar a autorização da lista.",status,30000L);}
                 });
             }
         });
@@ -1939,6 +1950,25 @@ public final class NativePlayerActivity extends Activity {
             return ((androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)cause).responseCode;
         if(cause instanceof NativeApi.ApiError){NativeApi.ApiError e=(NativeApi.ApiError)cause;return NativeRecoveryPolicy.denied(e.upstream)?e.upstream:e.status;}
     }return 0;}
+    private long retryAfterMs(Throwable error){
+        for(Throwable cause=error;cause!=null;cause=cause.getCause()){
+            if(cause instanceof androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException){
+                java.util.Map<String,java.util.List<String>> fields=((androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)cause).headerFields;
+                if(fields!=null)for(java.util.Map.Entry<String,java.util.List<String>> h:fields.entrySet())
+                    if("retry-after".equalsIgnoreCase(h.getKey())&&h.getValue()!=null&&!h.getValue().isEmpty())
+                        return NativeRecoveryPolicy.vodRetryDelayMs(h.getValue().get(0));
+            }
+        }return 30000L;
+    }
+    private void terminalVod(String detail,int status,long delay){
+        vodReloading=false;failed=true;vodRejected=status==401||status==403||status==406||status==409;
+        if(status==429)vodRetryNotBefore=SystemClock.elapsedRealtime()+delay;
+        if(loadingChip!=null)loadingChip.setVisibility(View.GONE);
+        if(playerPresence!=null)playerPresence.stop();
+        if(errorDetail!=null)errorDetail.setText(detail);
+        if(errorCard!=null)errorCard.setVisibility(View.VISIBLE);
+        showOsd();if(tv&&retryButton!=null)retryButton.requestFocus();
+    }
     private void terminalLive(String detail){
         recovering=false;failed=true;if(loadingChip!=null)loadingChip.setVisibility(View.GONE);
         if(playerPresence!=null)playerPresence.stop();
@@ -2009,18 +2039,17 @@ public final class NativePlayerActivity extends Activity {
         });
         player.addListener(new Player.Listener() {
             @Override public void onPlayerError(PlaybackException error) {
-                if(alternate!=null||recovering)return;
+                if(alternate!=null||recovering||vodReloading)return;
                 if(live&&fixtureMedia==null&&liveHolder!=null&&!failed){int http=httpStatus(error);NativeRecoveryPolicy.Fault f=error.errorCode>=2000&&error.errorCode<3000?NativeRecoveryPolicy.Fault.NETWORK:NativeRecoveryPolicy.Fault.DECODE;recoverLive(f,http,false);return;}
                 if (!failed) {
-                    failed = true;
-                    if(loadingChip!=null)loadingChip.setVisibility(View.GONE);
-                    if(errorDetail!=null)errorDetail.setText(
-                        "Etapa: reprodução. Causa: "+error.getErrorCodeName()
-                        +". Recarregar pede uma nova autorização à lista.");
-                    errorCard.setVisibility(View.VISIBLE);
-                    if(playerPresence!=null)playerPresence.stop();
-                    showOsd();
-                    if(tv&&retryButton!=null)retryButton.requestFocus();
+                    int status=httpStatus(error);
+                    android.util.Log.w("WhoVisionPlayback","stage=media http="+status+" code="+error.getErrorCodeName());
+                    if(!live&&fixtureMedia==null&&liveHolder!=null&&!liveHolder.revoked
+                            &&NativeRecoveryPolicy.retryVodHttp(status,vodRetryUsed)){
+                        vodRetryUsed=true;reload(true);return;
+                    }
+                    terminalVod(status>0?"Etapa: reprodução · "+NativeRecoveryPolicy.vodHttpMessage(status):
+                        "Etapa: reprodução · "+error.getErrorCodeName()+". Não foi possível abrir esta fonte.",status,retryAfterMs(error));
                 }
             }
             @Override public void onPlaybackStateChanged(int state) {
