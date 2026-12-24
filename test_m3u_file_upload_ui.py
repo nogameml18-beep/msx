@@ -29,6 +29,7 @@ class FileUploadPanelUI(unittest.TestCase):
             dialog=page.locator('#operation')
             dialog.locator('#addedListName').fill('Arquivo M3U fixture')
             dialog.locator('#addedListUrl').fill(URL)
+            dialog.locator('#addedListOptions summary').click()
             dialog.locator('#addedListFile').set_input_files({'name':'synthetic.m3u','mimeType':'application/x-mpegurl','buffer':FILE})
             self.assertTrue(page.evaluate('document.documentElement.scrollWidth <= innerWidth'))
             dialog.get_by_role('button',name='Adicionar lista').click()
@@ -37,7 +38,10 @@ class FileUploadPanelUI(unittest.TestCase):
             self.assertEqual(server.CATALOG_V3.playlist_rows(d['code'])[0]['count'],2)
             self.assertNotIn('secret-fixture',page.locator('body').inner_html())
             browser.close()
-    def test_panel_url_mode_handoff_contains_capability_only(self):
+    def test_panel_url_form_sends_server_import_only(self):
+        import contextlib
+        from unittest.mock import patch
+        from catalog_jobs import TemporaryCatalogError
         origin=f'http://127.0.0.1:{self.http.server_port}'
         with sync_playwright() as pw:
             browser=pw.chromium.launch(executable_path=os.getenv('WV_CHROMIUM_PATH') or None,args=['--no-sandbox'])
@@ -52,16 +56,28 @@ class FileUploadPanelUI(unittest.TestCase):
             page.locator('[data-client-action=detail]').click()
             page.locator('#detailAddPlaylist').click()
             dialog=page.locator('#operation')
-            dialog.locator('#addedListName').fill('URL nativa')
-            dialog.locator('#addedListUrl').fill(URL.replace('https://','http://'))
-            dialog.locator('#addedListMode').select_option('native')
-            dialog.get_by_role('button',name='Adicionar lista').click()
-            link=dialog.locator('#nativeUrlIntent')
-            expect(link).to_be_visible(timeout=10000)
-            href=link.get_attribute('href')
-            self.assertRegex(href,r'^intent://m3u-import\?grant=[A-Za-z0-9_-]{43}#Intent;scheme=whovision;package=online.whovision.tv;end$')
-            self.assertNotIn('secret-fixture',href)
-            self.assertNotIn('secret-fixture',dialog.inner_html())
+            dialog.locator('#addedListName').fill('URL do painel')
+            dialog.locator('#addedListUrl').fill('https://example.invalid/list?username=fixture&password=secret-fixture')
+            expect(dialog.locator('#addedListMode')).to_have_count(0)
+            expect(dialog).to_contain_text('Importação pelo painel')
+            with page.expect_response(lambda r:'/api/admin/playlists' in r.url and r.request.method=='POST' and (r.request.post_data_json or {}).get('action')=='add') as response:
+                dialog.get_by_role('button',name='Adicionar lista').click()
+            self.assertEqual(response.value.status,202)
+            @contextlib.contextmanager
+            def unavailable(_):
+                raise TemporaryCatalogError('fixture provider 406',406)
+                yield
+            jobs=server.CATALOG_V3
+            with patch.object(jobs,'opener',unavailable):
+                self.assertTrue(jobs.process_one())
+            row=page.locator('#detailPlaylists')
+            expect(row).to_contain_text('HTTP 406',timeout=15000)
+            expect(row).to_contain_text('Origem recusou a solicitação')
+            expect(row.get_by_role('button',name='Substituir URL')).to_be_visible()
+            expect(row.locator('[data-import-diagnostic] summary')).to_be_visible()
+            self.assertNotIn('secret-fixture',page.locator('body').inner_html())
+            self.assertNotIn('intent://m3u-import',page.locator('body').inner_html())
+            self.assertTrue(page.evaluate('document.documentElement.scrollWidth <= innerWidth'))
             browser.close()
 
 if __name__=='__main__':unittest.main()

@@ -15609,7 +15609,7 @@ class Handler(BaseHTTPRequestHandler):
             raise PermissionError('Sessão alterada.')
         return current
 
-    def file_upload_prepare(self,data,native=False):
+    def file_upload_prepare(self,data):
         sid,identity=self._file_upload_session()
         if set(data)-{'code','name','url','size','apply_on_device','mac_password','mac_passwords'}:
             raise ValueError('Dados da importação inválidos.')
@@ -15636,20 +15636,7 @@ class Handler(BaseHTTPRequestHandler):
         initial_choice=choice[0] if choice else None
         def complete(stream):
             return self._publish_uploaded_catalog(catalog,stream,sid,code,identity,url,name,marker,allowed,apply,initial_choice)
-        if native:
-            # The grant authorizes only this URL, operator and target client.
-            # It never issues a device token or grants a license.
-            if 'size' in data:raise ValueError('Tamanho não esperado.')
-            def claim():
-                current=self._file_panel_identity(sid,identity)
-                with connect() as db:self._file_upload_authorize(db,code,current,url,marker)
-                access=secrets.token_urlsafe(32)
-                result=catalog_file_import.UPLOADS.create(catalog_file_import.native_sid(access),None,
-                    Path(catalog.store.path).parent,complete,catalog.check_space,unknown=True,streaming=True)
-                return dict(result,url=url,access=access)
-            result=catalog_file_import.NATIVE_GRANTS.issue(claim)
-        else:
-            result=catalog_file_import.UPLOADS.create(sid,data.get('size'),Path(catalog.store.path).parent,complete,catalog.check_space)
+        result=catalog_file_import.UPLOADS.create(sid,data.get('size'),Path(catalog.store.path).parent,complete,catalog.check_space)
         return self.send(201,result,headers={'Cache-Control':'private, no-store'})
 
     def _publish_uploaded_catalog(self,catalog,stream,sid,code,identity,url,name,marker,allowed,apply,initial_choice):
@@ -15736,43 +15723,6 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             if locked:IMPORT_LOCK.release()
             BACKUP_GATE.leave()
-
-    def native_url_open(self,data):
-        if set(data)!={'grant'}:raise ValueError('Autorização inválida.')
-        result=catalog_file_import.NATIVE_GRANTS.redeem(data['grant'])
-        return self.send(201,result,headers={'Cache-Control':'private, no-store'})
-
-    def native_url_chunk(self):
-        self.close_connection=True
-        tickets=self.headers.get_all('X-WV-Upload-Token',[])
-        accesses=self.headers.get_all('X-WV-Native-Key',[])
-        offsets=self.headers.get_all('X-WV-Upload-Offset',[])
-        if len(tickets)!=1 or len(accesses)!=1 or len(offsets)!=1 or not re.fullmatch(r'[0-9]{1,12}',offsets[0]):
-            raise ValueError('Bloco inválido.')
-        if self.headers.get('Content-Type','').lower()!='application/octet-stream':
-            return self.send(415,{'error':'Formato inválido'},headers={'Connection':'close'})
-        sid=catalog_file_import.native_sid(accesses[0])
-        manager=catalog_file_import.UPLOADS
-        manager.verify_chunk(tickets[0],sid)
-        body=self.read_body(catalog_file_import.CHUNK_BYTES)
-        try:
-            result=manager.append(tickets[0],sid,int(offsets[0]),body)
-        except catalog_file_import.UploadBusy:
-            return self.send(503,{'error':'Catálogo processando blocos'},headers={'Retry-After':'1','Connection':'close','Cache-Control':'private, no-store'})
-        return self.send(200,result,headers={'Connection':'close','Cache-Control':'private, no-store'})
-
-    def native_url_control(self,path,data):
-        expected={'ticket','access','received'} if path.endswith('/finish') else {'ticket','access'}
-        if set(data)!=expected:raise ValueError('Transferência inválida.')
-        sid=catalog_file_import.native_sid(data['access'])
-        manager=catalog_file_import.UPLOADS
-        if path.endswith('/finish'):
-            result=manager.finish(data['ticket'],sid,received=data['received']);status=202
-        elif path.endswith('/status'):
-            result=manager.status(data['ticket'],sid);status=200
-        else:
-            manager.abort(data['ticket'],sid);status=200;result={'ok':True}
-        return self.send(status,result,headers={'Cache-Control':'private, no-store'})
 
     def file_upload_chunk(self):
         self.close_connection=True
@@ -17790,20 +17740,33 @@ class Handler(BaseHTTPRequestHandler):
                     monthly_groups={r['group_id'] for r in rows if r['category']=='monthly'
                                     and (identity['role']!='reseller' or r['group_id']==group)}
                     financial={bucket:credits.financial_blocked(c,bucket,now) for bucket in monthly_groups}
-                counts={};direct={};removed=set()
+                counts={};direct={};removed=set();slot_counts={};primary_slots=set()
                 if CATALOG_V3 is not None:
                     with CATALOG_V3.store.connect() as c:
                         counts={r['owner']:r['count'] for r in c.execute("SELECT substr(a.owner,1,10) AS owner,sum(v.count) AS count FROM catalog_active a JOIN catalog_versions v ON v.storage_id=a.version GROUP BY substr(a.owner,1,10)")}
                         direct={r['owner']:r['n'] for r in c.execute("SELECT substr(owner,1,10) AS owner,count(*) AS n FROM direct_playlists GROUP BY substr(owner,1,10)")}
                         removed={r['device'] for r in c.execute("SELECT device FROM removed_primary")}
+                        # One aggregate per catalog store, not N+1 queries per card.
+                        # Count slots (including pending/failed), never titles or episodes.
+                        slot_counts={r['device']:r['n'] for r in c.execute("SELECT device,count(*) AS n FROM device_playlists GROUP BY device")}
+                        primary_slots={r['owner'] for r in c.execute("""SELECT a.owner FROM catalog_active a
+                            JOIN catalog_versions v ON v.storage_id=a.version
+                            WHERE instr(a.owner,':')=0 AND v.state='ready'
+                            UNION SELECT owner FROM direct_playlists WHERE instr(owner,':')=0
+                            UNION SELECT j.owner FROM import_jobs j WHERE instr(j.owner,':')=0
+                            AND j.state IN ('queued','running','failed') AND
+                            (NOT EXISTS(SELECT 1 FROM removed_primary p WHERE p.device=j.owner)
+                             OR EXISTS(SELECT 1 FROM catalog_activation_jobs a WHERE a.job=j.id)
+                             OR EXISTS(SELECT 1 FROM catalog_readd_jobs a WHERE a.job=j.id))""")}
                 result=[]
                 for r in rows:
                     if identity['role']=='reseller' and r['group_id']!=identity['group_id']:continue
                     code=r['code'];n=counts.get(code,0 if code in removed or code in direct else r['playlist_count'])
                     x=direct.get(code,0)
+                    lists_count=slot_counts.get(code,0)+int(code in primary_slots or (code not in removed and r['playlist_count']>0))
                     group=r['group_id']
                     suspended=r['category']=='monthly' and financial.get(group,False)
-                    result.append(dict(code=code,mac=r['native_mac'] or device_mac(code),name=r['name'],expires=r['expires'],blocked=bool(r['blocked']),count=n,direct_lists=x,has_catalog=bool(n or x),seen=r['seen'],group_id=r['group_id'],reseller=r['reseller'],category=r['category'],contact=r['contact'],customer_whatsapp=r['customer_whatsapp'],native_mac=r['native_mac'],whatsapp_draft=customer_wa.draft(r['name'],r['expires'],r['blocked'],r['customer_whatsapp'],now),notes=r['notes'],archived=bool(r['archived']),provider_login=bool(r['provider_login']),mac_password_protected=bool(r['mac_password_protected']),financial_blocked=bool(suspended),**multi.device_fields(r,now)))
+                    result.append(dict(code=code,mac=r['native_mac'] or device_mac(code),name=r['name'],expires=r['expires'],blocked=bool(r['blocked']),count=n,direct_lists=x,lists_count=lists_count,has_catalog=bool(n or x),seen=r['seen'],group_id=r['group_id'],reseller=r['reseller'],category=r['category'],contact=r['contact'],customer_whatsapp=r['customer_whatsapp'],native_mac=r['native_mac'],whatsapp_draft=customer_wa.draft(r['name'],r['expires'],r['blocked'],r['customer_whatsapp'],now),notes=r['notes'],archived=bool(r['archived']),provider_login=bool(r['provider_login']),mac_password_protected=bool(r['mac_password_protected']),financial_blocked=bool(suspended),**multi.device_fields(r,now)))
                 return self.send(200,result)
             if path in ('/media/hls.min.js','/media/mpegts.min.js','/media/hls.LICENSE','/media/mpegts.LICENSE'):
                 asset=BASE/'vendor'/path.rsplit('/',1)[1]
@@ -18128,12 +18091,18 @@ class Handler(BaseHTTPRequestHandler):
             if scope:
                 try:self.require_api_rate(scope)
                 except ApiRateLimited as exc:return self.reply_api_rate(exc,close=True)
-            if path=='/api/device/m3u-link/chunk':
-                return self.native_url_chunk()
+            if path.startswith('/api/device/m3u-link/'):
+                self.close_connection=True
+                return self.send(410,{'error':'Importação de URL disponível somente no painel. No aplicativo, entre com provedor, usuário e senha.'},
+                                 headers={'Connection':'close','Cache-Control':'no-store'})
             if path.startswith('/api/admin/catalog/file-'):
                 if not self.identity():
                     self.close_connection=True
                     return self.send(401,{'error':'Entre no painel'},headers={'Connection':'close'})
+                if path=='/api/admin/catalog/file-url':
+                    self.close_connection=True
+                    return self.send(410,{'error':'Adicione a URL diretamente no painel, em Listas do cliente.'},
+                                     headers={'Connection':'close','Cache-Control':'no-store'})
                 if path=='/api/admin/catalog/file-chunk':
                     return self.file_upload_chunk()
             if not self.headers.get('Content-Type','').startswith('application/json'):return self.send(415,{'error':'Use JSON'})
@@ -18175,12 +18144,6 @@ class Handler(BaseHTTPRequestHandler):
             d=self.read_json(limit); now=int(time.time())
             if path=='/api/admin/catalog/file-prepare':
                 return self.file_upload_prepare(d)
-            if path=='/api/admin/catalog/file-url':
-                return self.file_upload_prepare(d,native=True)
-            if path=='/api/device/m3u-link/open':
-                return self.native_url_open(d)
-            if path in ('/api/device/m3u-link/finish','/api/device/m3u-link/status','/api/device/m3u-link/abort'):
-                return self.native_url_control(path,d)
             if path in ('/api/admin/catalog/file-finish','/api/admin/catalog/file-status','/api/admin/catalog/file-abort'):
                 return self.file_upload_control(path,d)
             if path=='/api/device/msx/diagnostic':return self.msx_diagnostic(d)

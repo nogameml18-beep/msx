@@ -139,6 +139,8 @@ main{width:min(1340px,100%);padding:26px clamp(18px,3vw,40px) 48px}
 .detailSecurityActions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.detailSecurityActions .dangerAction{grid-column:1/-1;color:var(--red);border-color:#75465c;background:#362332}
 .playlistSection>.sectionHead{align-items:flex-start}.playlistSection>.sectionHead h2{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .playlistPrivacy{display:flex;gap:8px;align-items:flex-start;background:#221c36;border:1px solid #4c3b6a;border-radius:11px;padding:10px 12px;color:#ceb4ff}.playlistPrivacy small{font-size:.78rem;line-height:1.45;color:#e2d9f1}
+.clientPremium{background:linear-gradient(150deg,#201a2e,#14121c 65%);border-color:#4a3c60;border-radius:18px;padding:16px;box-shadow:0 8px 26px #08060d36}.clientPremium .clientHead{align-items:center;gap:10px}.clientPremium .clientName{display:flex;align-items:center;gap:11px;min-width:0}.clientPremium .clientOpenText b{font-size:1.07rem}.clientStatus{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;flex-shrink:0}.clientStatus i{width:7px;height:7px;background:currentColor;border-radius:50%}.clientFacts{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.7fr);gap:8px;margin:12px 0}.clientFacts>div{min-width:0;display:flex;flex-direction:column;justify-content:center;gap:5px;padding:11px;background:#100e18;border:1px solid #372e47;border-radius:11px}.clientFacts small{font-size:.68rem;letter-spacing:.045em;color:#b9a9d2;font-weight:650}.clientFacts b{overflow-wrap:anywhere;font-size:.92rem;color:#f4efff}.clientFacts .clientListNumber{font-size:1.37rem;color:#d0afff;font-variant-numeric:tabular-nums}.clientMacFact{grid-column:1/-1}.clientMacFact>div{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0}.clientMacFact .mono{font-size:.92rem;overflow-wrap:anywhere}.clientMacFact .copyMac{flex-shrink:0;min-height:34px}.clientValidity{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:12px}.clientPrimaryActions{display:grid;grid-template-columns:minmax(0,1fr) 48px;gap:8px}.clientPrimaryActions button{min-height:48px;border-radius:11px}.premiumEdit{display:flex;align-items:center;justify-content:center;gap:8px;font-weight:750;background:linear-gradient(125deg,#6540ba,#8256d0)!important;border-color:#a67ae9!important}.clientPrimaryActions svg{width:20px;height:20px;flex-shrink:0}.clientTrashAction{display:grid;place-items:center;background:#361d28;color:#ff9bab;border-color:#784157}.clientTrashAction:hover{background:#502332!important;border-color:#e48098!important}.clientQuickActions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) 42px;gap:6px;margin-top:8px}.clientQuickActions button{padding:6px 3px;font-size:.78rem;min-height:40px;white-space:nowrap}.trashTop{background:#251a2d;border-color:#6c527d}.trashEntry{padding:13px!important;gap:8px!important}.trashEntry strong{overflow-wrap:anywhere}@media(max-width:355px){.clientPremium{padding:12px}.clientQuickActions{grid-template-columns:repeat(2,minmax(0,1fr))}.clientMacFact .mono{font-size:.83rem}}
+.importNotice,.importFailure,.importProgress,.importOptions{display:grid;gap:7px;padding:12px;border:1px solid #49385f;border-radius:12px;background:#181424;min-width:0;overflow-wrap:anywhere}.importNotice{border-color:#67528b}.importFailure{background:#251a22;border-color:#693d4b}.importFailure strong{color:#ffd2d9}.importFailure details,.importOptions{font-size:.85rem}.importFailure details summary,.importOptions summary{cursor:pointer;color:#e7d6ff;font-weight:650}.importFailure details small{display:block;margin-top:8px}.importProgress progress{width:100%;height:8px;accent-color:#a879ef}.importProgress small,.importNotice small,.importFailure small{line-height:1.45}.importOptions[open] summary{margin-bottom:8px}
 .playlistEntry{gap:8px!important;padding:14px!important;border-left:3px solid #8060be!important}.playlistTitle{display:flex;justify-content:space-between;gap:8px;align-items:flex-start}.playlistTitle strong{min-width:0;overflow-wrap:anywhere}.playlistActions{margin-top:7px;gap:6px}.playlistActions button{font-size:.8rem;padding:7px 10px;min-height:44px}
 @media(max-width:1100px){.detailColumns{grid-template-columns:minmax(0,1fr)}.detailHeroTop{flex-wrap:wrap}.detailHeroAction{margin-left:auto}}
 .navShort{display:none}
@@ -219,7 +221,7 @@ window.addEventListener('load',async()=>{
  catch{console.warn('WhoVision Web: registro do service worker indisponível.')}
 });
 const labels={active:'Ativo',soon:'A vencer',expired:'Vencido',blocked:'Bloqueado',pending:'Pendente'};
-const platforms={android_mobile:'Android Mobile',android_tv:'Android TV',msx_lg:'LG',msx_samsung:'Samsung',msx:'MSX',msx_generic:'MSX',msx_fire_tv:'Fire TV'};
+const platforms={android_mobile:'Android Mobile',android_tv:'Android TV',msx_lg:'LG',msx_samsung:'Samsung',msx_roku:'Roku (MSX)',msx:'MSX',msx_generic:'MSX',msx_fire_tv:'Fire TV'};
 const pageTitles={home:'Visão geral',clients:'Clientes',activate:'Ativação mensal',resellers:'Revendas',settings:'Configurações'};
 const choice=[['all','Todos'],['active','Ativos'],['soon','A vencer'],['expired','Vencidos'],['blocked','Bloqueados'],['pending','Pendentes']];
 const operationTypes=[['all','Todas as operações'],['credit_add','Créditos adicionados'],['credit_remove','Créditos recolhidos'],['activation_monthly','Ativações'],['renewal','Renovações']];
@@ -233,7 +235,7 @@ const mac=d=>d.native_mac||d.mac||d.code;
 const platform=d=>platforms[d.platform]||(/^android/.test(d.platform||'')?(d.platform==='android_tv'?'Android TV':'Android'):'MSX');
 const dateNow=()=>Math.floor(Date.now()/1000);
 const seen=d=>Math.max(Number(d.last_seen_at||0),Number(d.seen||0));
-let page='home',account=null,devices=[],groups=[],wallet=null,network=[],summary=null,selectedClientCode=null;
+let page='home',account=null,devices=[],archivedDevices=[],trashPage=1,groups=[],wallet=null,network=[],summary=null,selectedClientCode=null;
 let filter='all',query='',groupFilter='',clientPage=1,historyPage=1,resellerView='network',historyFilter='',operationFilter='all',period='30d';
 let version=0,toastTimer=0,searchFrame=0,activationDraft=null,renewals=new Map();
 let settingsData=null,settingsOwner='',detailFromList=false,pendingFocusClient=null;
@@ -347,7 +349,7 @@ function readDraft(){
 }
 async function refresh(){
  const [ds,gs,stats]=await Promise.all([api('devices'),api('client-groups'),api('dashboard/summary').catch(()=>null)]);
- devices=ds.filter(d=>!d.archived);groups=gs;summary=stats;
+ devices=ds.filter(d=>!d.archived);archivedDevices=ds.filter(d=>d.archived);groups=gs;summary=stats;
 }
 async function load(){
  account=await api('account');await refresh();$('accountEmail').textContent=account.email||'';$('accountRole').textContent=account.role==='admin'?'Administrador':'Revendedor';
@@ -420,22 +422,58 @@ function visibleClients(){
    compact&&[d.mac,d.native_mac].filter(Boolean).some(m=>mark(m).replace(/[:-]/g,'').includes(compact))))
 }
 function drawClients(){
- $('page').innerHTML='<div class="stack">'+heading('Clientes','Encontre um aparelho pelo nome, MAC ou revenda.')+
+ $('page').innerHTML='<div class="stack">'+heading('Clientes','Encontre um aparelho pelo nome, MAC ou revenda.',btn('Lixeira ('+num(archivedDevices.length)+')','id="clientTrash" class="trashTop"'))+
   '<section class="card searchCard"><div class="searchFields"><label>Buscar cliente<input id="search" type="search" placeholder="Nome, MAC ou revenda" autocomplete="off" value="'+esc(query)+'"></label>'+
   (account.role==='admin'?'<label>Revenda<select id="groupFilter">'+opt('','Todas as revendas',groupFilter)+opt('owner','WhoVision',groupFilter)+groups.map(g=>opt(g.id,g.name,groupFilter)).join('')+'</select></label>':'')+'</div>'+
   '<div class="filterbar" aria-label="Situação">'+choice.map(([v,t])=>btn(t,'data-filter="'+v+'" aria-pressed="'+(v===filter)+'"')).join('')+'</div></section>'+
   '<div id="rows"></div></div>';
  $('search').oninput=()=>{query=$('search').value;clientPage=1;if(!searchFrame)searchFrame=requestAnimationFrame(()=>{searchFrame=0;drawRows()})};
+ $('clientTrash').onclick=()=>{trashPage=1;showClientTrash()};
  if($('groupFilter'))$('groupFilter').onchange=()=>{groupFilter=$('groupFilter').value;clientPage=1;drawRows()};
  drawRows()
 }
+const trashIcon='<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M9 6V4h6v2m-9 0 1 14h10l1-14M10 10v6m4-6v6"/></svg>';
+const editIcon='<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m15 5 4 4M4 20l4-.8L20 7l-4-4L4 15z"/></svg>';
 function clientCard(d){
- const state=status(d),v=soon(d)?'soon':state;
- return '<article class="card client" data-client="'+esc(d.code)+'"><div class="clientHead"><button type="button" class="clientName clientOpen" data-client-action="detail"><span class="clientAvatar" aria-hidden="true">'+esc(String(d.name||'?').trim().slice(0,1).toUpperCase()||'?')+'</span><span class="clientOpenText"><b>'+esc(d.name||'Sem nome')+'</b><small>Abrir ficha ›</small></span></button><span class="badge" data-status="'+v+'">'+labels[v]+'</span></div>'+
-  '<div class="inline clientIdentity"><span class="badge">'+esc(platform(d))+'</span><small>'+esc(group(d))+'</small></div>'+
-  '<div class="inline"><span class="mono">'+esc(mac(d))+'</span><button type="button" class="copyMac" data-client-action="copy-mac" aria-label="Copiar MAC">Copiar</button></div>'+
-  '<small>Validade: '+esc(date(d.expires))+'</small><div class="clientActions">'+btn('Renovar (+30d)','data-client-action="renew"',true)+
-  btn('M3U','data-client-action="m3u"')+btn('WhatsApp','data-client-action="whatsapp"')+btn('⋮','data-client-action="options" aria-label="Opções do cliente"')+'</div></article>';
+ const state=status(d),count=Number.isSafeInteger(d.lists_count)&&d.lists_count>=0?num(d.lists_count):'—';
+ return '<article class="card client clientPremium" data-client="'+esc(d.code)+'"><div class="clientHead">'+
+  '<div class="clientName"><span class="clientAvatar" aria-hidden="true">'+esc(String(d.name||'?').trim().slice(0,1).toUpperCase()||'?')+'</span><div class="clientOpenText"><b>'+esc(d.name||'Sem nome')+'</b><small>'+esc(group(d))+'</small></div></div>'+
+  '<span class="badge clientStatus" data-status="'+state+'"><i aria-hidden="true"></i>'+esc(labels[state])+'</span></div>'+
+  '<div class="clientFacts"><div class="clientMacFact"><small>MAC DO APARELHO</small><div><b class="mono">'+esc(mac(d))+'</b>'+btn('Copiar','data-client-action="copy-mac" class="copyMac" aria-label="Copiar MAC"')+'</div></div>'+
+  '<div><small>LISTAS</small><b class="clientListNumber" data-client-lists>'+esc(count)+'</b></div>'+
+  '<div><small>APLICATIVO / SISTEMA</small><b>'+esc(detailPlatform(d))+'</b></div></div>'+
+  '<div class="clientValidity"><small>Validade: '+esc(date(d.expires))+'</small>'+(soon(d)?'<span class="badge" data-status="soon">A vencer</span>':'')+'</div>'+
+  '<div class="clientPrimaryActions"><button type="button" class="primary premiumEdit" data-client-action="detail" aria-label="Editar cliente">'+editIcon+' Editar cliente</button>'+
+  '<button type="button" class="clientTrashAction" data-client-action="archive" aria-label="Excluir cliente" title="Mover para lixeira">'+trashIcon+'</button></div>'+
+  '<div class="clientQuickActions">'+btn('Renovar','data-client-action="renew"')+btn('Listas','data-client-action="m3u"')+btn('WhatsApp','data-client-action="whatsapp"')+btn('⋮','data-client-action="options" aria-label="Mais opções"')+'</div></article>';
+}
+function archiveClient(d){
+ modal('Excluir cliente','<p>Você deseja mover <strong>'+esc(d.name||'Sem nome')+'</strong> para a lixeira?</p>'+
+  '<p class="mono">'+esc(mac(d))+'</p><div class="importNotice"><strong>O acesso será bloqueado e o cliente sairá da lista ativa.</strong><small>O cadastro, listas e histórico permanecem guardados. A cobrança e a restauração seguem as regras do plano.</small></div>',
+  'Mover para lixeira',async()=>{
+   const result=await api('clients',{action:'archive',codes:[d.code]});
+   if(!Number.isSafeInteger(result.changed)||result.changed<0)throw Error('Resposta de exclusão inválida.');
+   await refresh();drawClients();tell('Cliente movido para a lixeira.');
+  });
+}
+function showClientTrash(){
+ const pages=Math.max(1,Math.ceil(archivedDevices.length/48));trashPage=Math.min(trashPage,pages);
+ modal('Lixeira de clientes','<p class="subtle">Clientes excluídos ficam bloqueados. O histórico não é apagado.</p><div class="rows">'+
+  (archivedDevices.slice((trashPage-1)*48,trashPage*48).map(d=>{
+    const allowed=account.role==='admin'||d.category!=='monthly';
+    return '<div class="entry trashEntry"><strong>'+esc(d.name||'Sem nome')+'</strong><small class="mono">'+esc(mac(d))+'</small>'+
+     '<small>'+esc(detailPlatform(d))+' · '+esc(date(d.expires))+'</small>'+
+     (allowed?btn('Restaurar cliente','data-restore-client="'+esc(d.code)+'"'):'<small>Restauração de mensalista pelo administrador.</small>')+'</div>';
+  }).join('')||empty('A lixeira está vazia.'))+'</div>'+
+  (pages>1?'<div class="pager">'+btn('Anterior','id="trashPrev" '+(trashPage===1?'disabled':''))+'<small>'+trashPage+' / '+pages+'</small>'+btn('Próxima','id="trashNext" '+(trashPage===pages?'disabled':''))+'</div>':''),'');
+ if($('trashPrev'))$('trashPrev').onclick=()=>{trashPage--;showClientTrash()};
+ if($('trashNext'))$('trashNext').onclick=()=>{trashPage++;showClientTrash()};
+ for(const button of $('operation').querySelectorAll('[data-restore-client]'))button.onclick=()=>{
+  const d=archivedDevices.find(x=>x.code===button.dataset.restoreClient);if(!d)return;
+  modal('Restaurar cliente','<p>Restaurar <strong>'+esc(d.name||'Sem nome')+'</strong> e suas listas?</p><p class="subtle">A situação anterior e as regras de validade e cobrança serão respeitadas.</p>','Restaurar acesso',async()=>{
+   await api('clients',{action:'restore',codes:[d.code]});await refresh();drawClients();tell('Cliente restaurado.');
+  });
+ };
 }
 function drawRows(){
  if(selectedClientCode&&page==='clients'){
@@ -532,7 +570,7 @@ function editPlaylistSource(d,r){
   field('detailSourceUrl','Nova URL M3U','url','required maxlength="4000" autocomplete="off" spellcheck="false"'),'Salvar nova origem',async()=>{
    const url=normalizeUrl($('detailSourceUrl'));if(!url)throw Error('Informe uma URL M3U válida.');
    await api('playlists',{action:'refresh',code:d.code,playlist:r.id,url,apply_on_device:!!r.selected});
-   tell('Nova origem enviada para validação.');refreshDetailLists(d)
+   tell('Nova origem enviada para validação.');if(!refreshDetailLists(d))setTimeout(()=>managePlaylists(d),0)
  });
  $('detailSourceUrl').oninput=()=>$('detailSourceUrl').setCustomValidity('')
 }
@@ -745,6 +783,34 @@ function attemptedProfilesText(r){
  }
  return out.length?' Perfis tentados: '+out.join(', ')+'.':'';
 }
+function importBytes(value){
+ const n=Number(value);if(!Number.isSafeInteger(n)||n<0)return '';
+ return n>=1048576?(n/1048576).toLocaleString('pt-BR',{maximumFractionDigits:1})+' MB':(n/1024).toLocaleString('pt-BR',{maximumFractionDigits:1})+' KB';
+}
+function importProgress(r){
+ if(!['queued','running'].includes(r.state))return '';
+ const received=Number(r.import_bytes),expected=Number(r.import_bytes_total);
+ if(!Number.isSafeInteger(received)||received<=0)return '';
+ const known=Number.isSafeInteger(expected)&&expected>0;
+ const pct=known?Math.min(100,Math.round(received/expected*100)):0;
+ return '<div class="importProgress" data-import-progress><small>Transferência: '+esc(importBytes(received))+
+   (known?' de '+esc(importBytes(expected))+' ('+pct+'%)':' recebidos')+'</small>'+
+   '<progress aria-label="Transferência da lista" '+(known?'max="'+expected+'" value="'+Math.min(received,expected)+'"':'')+'></progress>'+
+   '<small>Indexação e validação podem continuar após a transferência.</small></div>';
+}
+function importFailure(r){
+ if(r.state!=='failed')return '';
+ const status=Number(r.failure_http_status);
+ const preserved=r.ready?' A versão anterior continua disponível.':'';
+ let title='Não foi possível concluir a importação',hint='Confirme a URL original e tente novamente.';
+ if(status===406){title='Origem recusou a solicitação (HTTP 406)';hint='O servidor remoto recusou a requisição do painel. Confirme se a URL é válida e se a origem aceita o acesso pelo servidor WhoVision. Repetir sem uma mudança na origem pode retornar o mesmo erro.'}
+ else if(status===403){title='Acesso negado pela origem (HTTP 403)';hint='Verifique a autorização da lista antes de tentar novamente.'}
+ else if(status===429){title='Limite temporário do provedor (HTTP 429)';hint='Aguarde o prazo indicado antes de reimportar.'}
+ return '<div class="importFailure"><strong>'+esc(title)+'</strong><small>'+esc(hint+preserved)+'<span data-wait></span></small>'+
+   '<details data-import-diagnostic><summary>Detalhes técnicos</summary>'+
+   (r.playlist_rev?'<small>Revisão: '+esc(r.playlist_rev)+'</small>':'')+
+   '<small>'+esc((r.failure_reason||'Não foi possível validar a lista')+attemptedProfilesText(r))+'</small></details></div>';
+}
 function bindPlaylistRows(d,list,alive,inline=false){
  let readTimer=0,inFlight=false,lastRows='',queuedReload=false;
  function countdown(){
@@ -772,14 +838,14 @@ function bindPlaylistRows(d,list,alive,inline=false){
   const countsText=c=>c?' · ao vivo '+num(c.live||0)+' · filmes '+num(c.movie??c.movies??0)+' · séries '+num(c.series||0):'';
   list.innerHTML=rows.length?rows.map((r,i)=>'<div class="entry'+(inline?' playlistEntry':'')+'"><div class="playlistTitle"><strong>'+esc(r.name||'Lista')+'</strong>'+
    (inline?'<span class="badge" data-status="'+(r.state==='failed'?'expired':r.selected?'active':'pending')+'">'+(r.state==='failed'?'Falha':r.selected?'Em uso':r.ready?'Disponível':['queued','running'].includes(r.state)?'Em preparação':'Cadastrada')+'</span>':'')+'</div>'+
-   '<small>'+esc(r.state==='failed'?states.failed:r.phase_status==='ready_partial'?'Prévia disponível · indexando em segundo plano':['queued','running'].includes(r.state)?(phases[r.import_phase]||'Validando lista'):r.selected?'Concluído · em uso':r.ready?'Concluído':states[r.state]||'Cadastrada')+
+   '<small>'+esc(r.state==='failed'?(r.ready?'Falha na atualização · versão anterior disponível':states.failed):r.phase_status==='ready_partial'?'Prévia disponível · indexando em segundo plano':['queued','running'].includes(r.state)?(phases[r.import_phase]||'Validando lista'):r.selected?'Concluído · em uso':r.ready?'Concluído':states[r.state]||'Cadastrada')+
    (['queued','running'].includes(r.state)?countsText(r.import_counts):'')+
    (Number.isSafeInteger(r.processed)&&r.processed>0?' · '+num(r.processed)+' itens':Number.isSafeInteger(r.count)&&r.count>0?' · '+num(r.count)+' itens':'')+'</small>'+
    (inline&&r.mode?'<p><small>Formato: '+esc(r.mode==='xtream'?'Xtream':r.mode==='m3u'?'M3U':r.mode)+'</small></p>':'')+
-   (r.playlist_rev?'<p><small>Revisão: '+esc(r.playlist_rev)+'</small></p>':'')+
-   (r.state==='failed'?'<p><small>'+esc((r.failure_reason||'Não foi possível validar a lista')+attemptedProfilesText(r))+'<span data-wait></span></small></p>':'')+
+   (r.playlist_rev&&r.state!=='failed'?'<p><small>Revisão: '+esc(r.playlist_rev)+'</small></p>':'')+
+   importProgress(r)+importFailure(r)+
    '<div class="inline playlistActions">'+
-   (inline?btn('Substituir URL','data-replace-playlist="'+i+'"')+(r.id!==d.code?btn('Renomear','data-rename-playlist="'+i+'"'):''):'')+
+   btn('Substituir URL','data-replace-playlist="'+i+'"')+(inline&&r.id!==d.code?btn('Renomear','data-rename-playlist="'+i+'"'):'')+
    (r.state==='failed'&&r.retry_job_id?btn('Reimportar','data-retry-playlist="'+i+'" data-retry-until="'+
     (Date.now()+1000*Math.max(0,Math.min(86400,Number(r.retry_after_seconds)||0)))+'" disabled'):'')+
    (r.state==='failed'&&r.can_confirm_shrink&&r.retry_job_id?btn('Importar mesmo assim','data-confirm-shrink="'+i+'"'):'')+
@@ -857,39 +923,21 @@ async function importLocalM3u(d,name,url,file,apply){
   throw err
  }
 }
-async function prepareNativeM3u(d,name,url,apply){
- const result=await api('catalog/file-url',{code:d.code,name,url,apply_on_device:apply});
- const grant=result.grant;
- if(typeof grant!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(grant))throw Error('Autorização de leitura inválida.');
- // Only a one-time opaque capability goes into the Android intent, never
- // the URL itself or the panel/device token. Chrome targets the official APK.
- const intent='intent://m3u-import?grant='+grant+'#Intent;scheme=whovision;package=online.whovision.tv;end';
- setTimeout(function(){
-  modal('Ler URL no aplicativo',
-   '<p>O WhoVision vai buscar a URL pela conexão do Android e enviar o catálogo em blocos para o aparelho escolhido. Nenhum arquivo precisa ser selecionado.</p>'+
-   '<p class="subtle">Autorização de uso único por cinco minutos. Use a versão do aplicativo compatível com o leitor por URL.</p>'+
-   '<a class="primary" id="nativeUrlIntent" style="display:block;padding:14px;text-align:center;border-radius:10px;background:#7040c5;color:white;font-weight:700" href="'+esc(intent)+'" rel="noreferrer">Abrir leitor WhoVision</a>'+
-   '<p><button type="button" id="nativeUrlLists">Voltar às listas</button></p>','');
-  $('nativeUrlLists').onclick=function(){if(!refreshDetailLists(d))managePlaylists(d);else $('operation').close()};
- },0);
-}
 function addClientPlaylist(d){
  modal('Adicionar lista','<p class="subtle">A lista atual continua disponível durante a validação da nova.</p>'+
   field('addedListName','Nome da lista','text','required maxlength="80" autocomplete="off"')+
   field('addedListUrl','URL original M3U (HTTP/HTTPS, TS ou HLS)','url','required maxlength="4000" autocomplete="off" spellcheck="false"')+
-  '<label>Conexão para leitura da URL<select id="addedListMode"><option value="server">Servidor WhoVision (automático)</option><option value="native">Aplicativo Android (conexão do aparelho)</option></select></label>'+
-  '<p class="subtle">Se o servidor do provedor não aceitar a conexão do WhoVision, use a leitura autorizada pelo aplicativo Android. O catálogo fica centralizado para todas as plataformas.</p>'+
-  field('addedListFile','Arquivo M3U (alternativa opcional)','file','accept=".m3u,.m3u8,audio/x-mpegurl,application/vnd.apple.mpegurl"')+
+  '<div class="importNotice"><strong>Importação pelo painel</strong><small>O servidor valida a URL e prepara o catálogo em segundo plano. No aplicativo, o acesso permanece por provedor, usuário e senha.</small></div>'+
+  '<details class="importOptions" id="addedListOptions"><summary>Opção avançada: arquivo M3U já autorizado</summary>'+
+  field('addedListFile','Arquivo M3U (opcional)','file','accept=".m3u,.m3u8,audio/x-mpegurl,application/vnd.apple.mpegurl"')+
+  '<p class="subtle">Use apenas se você já tiver obtido o arquivo de forma autorizada. A URL continua obrigatória para identificar a origem.</p></details>'+
   '<label style="display:flex;align-items:center;gap:8px"><input style="width:auto;min-height:0" type="checkbox" id="addedListApply"> Usar a nova lista no aparelho após a validação</label>',
   'Adicionar lista',async()=>{
    const name=$('addedListName').value.trim();
    if(!name)throw Error('Informe um nome para a lista.');
    const url=normalizeUrl($('addedListUrl'));if(!url)throw Error('Informe uma URL M3U válida.');
    const file=$('addedListFile').files[0],apply=$('addedListApply').checked;
-   if($('addedListMode').value==='native'){
-    if(file)throw Error('Para leitura por URL no Android, não selecione um arquivo.');
-    await prepareNativeM3u(d,name,url,apply);
-   }else if(file){
+   if(file){
     const result=await importLocalM3u(d,name,url,file,apply);
     tell('Arquivo importado: '+num(result.count)+' itens.');if(!refreshDetailLists(d))setTimeout(()=>managePlaylists(d),0);
    }else{
@@ -1217,7 +1265,7 @@ document.addEventListener('click',e=>{
   if(status(d)==='pending')openActivation(d);else openClients('all',mac(d));return}
  if(b.dataset.clientAction){
   const d=devices.find(x=>x.code===b.closest('[data-client]')?.dataset.client);if(!d)return;
-  const handlers={detail:()=>openClientDetail(d),'copy-mac':()=>clipboard(mac(d)),renew:()=>renew(d),m3u:()=>updateM3u(d),options:()=>options(d),whatsapp:()=>whatsapp(d),'mac-password':()=>setPassword(d),cloud:()=>cloudAccount(d),block:()=>blockClient(d),'release-android':()=>releaseAndroid(d)};
+  const handlers={detail:()=>openClientDetail(d),archive:()=>archiveClient(d),'copy-mac':()=>clipboard(mac(d)),renew:()=>renew(d),m3u:()=>updateM3u(d),options:()=>options(d),whatsapp:()=>whatsapp(d),'mac-password':()=>setPassword(d),cloud:()=>cloudAccount(d),block:()=>blockClient(d),'release-android':()=>releaseAndroid(d)};
   handlers[b.dataset.clientAction]?.();return
  }
  if(b.dataset.settingsAction){settingsButton(b);return}
