@@ -40,6 +40,8 @@ public final class NativeUiSmokeTest {
     private NativeMainActivity activity;
     private final AtomicReference<Throwable> failure=new AtomicReference<>();
     private volatile String chosenCategory="";
+    private volatile String activeRevision=REV;
+    private volatile boolean staleRejected=false;
     private volatile String lastFixtureRoute="";
 
     @Before public void setup() {
@@ -58,7 +60,7 @@ public final class NativeUiSmokeTest {
             canvas.drawText("WHOVISION",w*.08f,h*.82f,brush);brush.setTextSize(13);canvas.drawText("FIXTURE",w*.08f,h*.90f,brush);return bitmap;
         });
         NativeMainActivity.installTestTransport((path,body,bearer)->{
-            try{return fixture(path,body,bearer);}catch(Throwable error){failure.compareAndSet(null,error);throw new java.io.IOException("Fixture contract error",error);}
+            try{return fixture(path,body,bearer);}catch(NativeApi.ApiError expected){throw expected;}catch(Throwable error){failure.compareAndSet(null,error);throw new java.io.IOException("Fixture contract error",error);}
         });
         Intent launch=new Intent(target,NativeMainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TASK);
         activity=(NativeMainActivity)instrumentation.startActivitySync(launch);
@@ -89,14 +91,14 @@ public final class NativeUiSmokeTest {
         }
         if(path.equals("/api/device/status")){
             assertEquals(TOKEN,b.optString("token"));
-            return NativeApi.json("status","active","catalog_v3",true,"revision",REV,"catalog_mode","m3u","code","ABCDEF1234","expires",System.currentTimeMillis()/1000+2*86400L,"playlist_status","ready_complete","items_count",14,"playlist_exp_date",String.valueOf(System.currentTimeMillis()/1000+3*86400L));
+            return NativeApi.json("status","active","catalog_v3",true,"revision",activeRevision,"catalog_mode","m3u","code","ABCDEF1234","expires",System.currentTimeMillis()/1000+2*86400L,"playlist_status","ready_complete","items_count",14,"playlist_exp_date",String.valueOf(System.currentTimeMillis()/1000+3*86400L));
         }
         if(path.startsWith("/api/device/profile-cloud")){
             assertEquals(TOKEN,bearer);
             if(path.endsWith("/presence"))return NativeApi.json("active",true,"in_use",false);
             return NativeApi.json("account",ACCOUNT,"records",new JSONArray().put(NativeApi.json("kind","profile","profile","principal","key","","value",NativeApi.json("name","Principal","avatar",1),"updated_at",100)),"conflicts",new JSONArray());
         }
-        assertNotNull(b);assertEquals(TOKEN,b.optString("token"));assertEquals(REV,b.optString("version"));
+        assertNotNull(b);assertEquals(TOKEN,b.optString("token"));if(!activeRevision.equals(b.optString("version"))){staleRejected=true;throw new NativeApi.ApiError(400,"","","Lista alterada; atualize o catálogo",0);}
         if(path.equals("/api/device/catalog/home")){
             JSONArray data=rows(b.optString("kind"));
             return NativeApi.json("items",data,"shelves",NativeApi.json("top",new JSONArray().put("1").put("2").put("3"),"hero_candidates",new JSONArray().put("1")));
@@ -312,8 +314,11 @@ public final class NativeUiSmokeTest {
         assertEquals("All live pages, one row for both quality sources",13,liveCount[0]);
         assertFalse("No live next-page button",ui.hasObject(By.text("Próxima →")));assertFalse("No large live guide button",ui.hasObject(By.text("Programação")));
         screenshot("live");
+        activeRevision="fedcba9876543210fedcba9876543210";
         activateTab("Futebol");
         assertTrue("Sports catalog not rendered",ui.wait(Until.hasObject(By.text("Canal esportivo de teste")),12000));
+        assertTrue("A revisão antiga foi recusada e a nova foi recuperada sem reiniciar o app",staleRejected);
+        assertFalse(ui.hasObject(By.text("Tentar novamente")));
         screenshot("sports");
         UiObject2 settings=ui.wait(Until.findObject(By.desc("Configurações")),6000);
         assertNotNull("Direct settings shortcut",settings);

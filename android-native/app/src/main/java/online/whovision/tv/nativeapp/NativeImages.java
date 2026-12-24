@@ -27,6 +27,7 @@ final class NativeImages {
     private static final Object FILE_LOCK = new Object();
     private static final int MAX_BYTES = 8 * 1024 * 1024;
     private final long diskLimit;
+    private static long writesSinceTrim=0;
     private static final long MAX_PIXELS = 24_000_000L;
     private static final String MARKER = ".scope";
 
@@ -164,8 +165,8 @@ final class NativeImages {
                 if(bitmap==null||(role!=null&&!NativeArtwork.acceptable(role,bitmap.getWidth(),bitmap.getHeight()))){
                     if(scope==active)failures.markFailed(failureKey,System.currentTimeMillis());continue;}
                 synchronized(this){if(scope!=active)return;ram.put(key,bitmap);if(!stable.isEmpty())ram.put(stable,bitmap);}
-                if(!stable.isEmpty())saveStable(stable,bitmap,scope,role==NativeArtwork.Role.LOGO);
-                deliver(target,request,scope,bitmap,loaded);return;
+                deliver(target,request,scope,bitmap,loaded);
+                if(!stable.isEmpty())saveStable(stable,bitmap,scope,role==NativeArtwork.Role.LOGO);return;
             }
             if(failed!=null)deliver(target,request,scope,null,failed);
         });
@@ -175,7 +176,7 @@ final class NativeImages {
     }
     private Bitmap readStable(String key,Scope scope){try{byte[] bytes;synchronized(FILE_LOCK){if(scope!=active||!scope.hash.equals(readMarker()))return null;File f=new File(cache,key);if(!f.isFile())return null;f.setLastModified(System.currentTimeMillis());bytes=read(new FileInputStream(f));}return decode(bytes);}catch(Exception ignored){return null;}}
     private void saveStable(String key,Bitmap bitmap,Scope scope,boolean logo){
-        try{if(scope!=active)return;ByteArrayOutputStream bytes=new ByteArrayOutputStream();bitmap.compress(logo?Bitmap.CompressFormat.PNG:Bitmap.CompressFormat.JPEG,92,bytes);if(bytes.size()>MAX_BYTES)return;synchronized(FILE_LOCK){if(scope!=active||!scope.hash.equals(readMarker())||cache.getUsableSpace()<32L*1024*1024)return;File f=new File(cache,key);if(f.isFile())return;try(FileOutputStream out=new FileOutputStream(f)){bytes.writeTo(out);}trim();}}catch(Exception ignored){}
+        try{if(scope!=active)return;ByteArrayOutputStream bytes=new ByteArrayOutputStream();bitmap.compress(logo?Bitmap.CompressFormat.PNG:Bitmap.CompressFormat.JPEG,92,bytes);if(bytes.size()>MAX_BYTES)return;synchronized(FILE_LOCK){if(scope!=active||!scope.hash.equals(readMarker())||cache.getUsableSpace()<32L*1024*1024)return;File f=new File(cache,key);if(f.isFile())return;try(FileOutputStream out=new FileOutputStream(f)){bytes.writeTo(out);}trimAfterWrite(bytes.size());}}catch(Exception ignored){}
     }
     /** Queue every cover (deduped) so the next open is instant. */
     void warm(java.util.List<String> candidates) {
@@ -254,7 +255,7 @@ final class NativeImages {
                     if (scope == active && scope.hash.equals(readMarker()) && !f.exists() && cache.getUsableSpace()>32L*1024*1024) {
                         try (FileOutputStream out = new FileOutputStream(f)) { out.write(data); }
                         catch (IOException ignored) { f.delete(); }
-                        trim();
+                        trimAfterWrite(data.length);
                     }
                 }
             }
@@ -304,10 +305,12 @@ final class NativeImages {
     }
 
     private void eraseDisk() {
+        writesSinceTrim=0;
         File[] files = cache.listFiles();
         if (files != null) for (File f : files) if (f.isFile()) f.delete();
     }
 
+    private void trimAfterWrite(long bytes){writesSinceTrim+=bytes;if(writesSinceTrim>=4L*1024*1024||cache.getUsableSpace()<48L*1024*1024){writesSinceTrim=0;trim();}}
     private void trim() {
         File[] files = cache.listFiles(f -> f.isFile() && !MARKER.equals(f.getName()));
         if (files == null) return;

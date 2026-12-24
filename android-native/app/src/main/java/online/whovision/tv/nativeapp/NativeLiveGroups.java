@@ -76,5 +76,8 @@ final class NativeLiveGroups {
             if(!duplicate){sources.put(row);for(String field:new String[]{"thumb","logo","poster","poster_url","cover","snapshot_logo","tvg_logo","epg_now","epg_next","epg_start","epg_end"})try{if(parent.optString(field,"").isEmpty()&&row.has(field))parent.put(field,row.opt(field));}catch(Exception ignored){}}
         }
     }
+    /** Server live index count represents distinct stations, not source variants or loaded rows. */
+    static int indexedCount(JSONObject page){return page!=null&&page.optBoolean("live_index",false)?Math.max(-1,page.optInt("count",-1)):-1;}
+    static int displayCount(int indexed,int loaded,boolean complete){return indexed>=0?indexed:complete?Math.max(0,loaded):-1;}
     static JSONObject source(JSONObject item){JSONArray a=variants(item);JSONObject first=a.optJSONObject(0);return first==null?item:first;}
 }

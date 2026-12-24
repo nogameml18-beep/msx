@@ -104,7 +104,9 @@ public final class NativePlayerSmokeTest {
         NativeApi fake=new NativeApi((path,body,bearer)->{
             if(path.endsWith("/catalog/page")){
                 if("sport".equals(body.optString("category")))return NativeApi.json("items",new org.json.JSONArray().put(NativeApi.json("kind","live","seq",20,"name","CANAL ESPORTIVO","category","sport")),"count",1);
-                return NativeApi.json("items",new org.json.JSONArray().put(uhd).put(hd1).put(hevc).put(hd2),"count",1);
+                if(!body.optString("query").isEmpty())return NativeApi.json("items",new org.json.JSONArray().put(uhd).put(hd1).put(hevc).put(hd2),"count",4);
+                if(body.optInt("after",0)==1)return NativeApi.json("items",new org.json.JSONArray().put(NativeApi.json("kind","live","seq",30,"name","PREMIERE 3 HD","category","premiere")),"count",2,"live_index",true);
+                return NativeApi.json("items",new org.json.JSONArray().put(uhd).put(hd1).put(hevc).put(hd2),"count",2,"live_index",true,"next",1);
             }
             if(path.endsWith("/catalog/epg"))return NativeApi.json("programs",new org.json.JSONArray());
             if(path.contains("profile-cloud"))return NativeApi.json("account","fedcba9876543210fedcba9876543210","records",new org.json.JSONArray());
@@ -120,6 +122,8 @@ public final class NativePlayerSmokeTest {
             final NativePlayerActivity activity=screen;
             instrumentation.runOnMainSync(()->{View decor=activity.getWindow().getDecorView();assertNull(findByDescription(decor,"Pausar"));assertNull(findByDescription(decor,"Canal −"));assertNull(findByDescription(decor,"Canal +"));View guide=findByDescription(decor,"Guia");assertNotNull(guide);guide.performClick();});
             assertTrue(ui.wait(androidx.test.uiautomator.Until.hasObject(androidx.test.uiautomator.By.text("Premiere")),5000));
+            assertTrue("Opening guide must obtain total and all cursor pages",ui.wait(androidx.test.uiautomator.Until.hasObject(androidx.test.uiautomator.By.text("2 canais")),8000));
+            instrumentation.runOnMainSync(()->{View header=findByDescription(activity.getWindow().getDecorView(),"Inteira");if(header!=null)assertFalse("Guide hides player header",header.isShown());});
             instrumentation.runOnMainSync(()->{View next=findByDescription(activity.getWindow().getDecorView(),"Próxima categoria");assertNotNull(next);next.performClick();});
             assertTrue("Real category request must show its own channel",ui.wait(androidx.test.uiautomator.Until.hasObject(androidx.test.uiautomator.By.text("CANAL ESPORTIVO")),8000));
             instrumentation.runOnMainSync(()->activity.onBackPressed());

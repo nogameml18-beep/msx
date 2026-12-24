@@ -42,4 +42,12 @@ public final class NativeLiveGroupsTest {
         assertEquals("HD265",NativeLiveGroups.quality(rows.optJSONObject(6)));assertEquals("FHD · H265",NativeLiveGroups.quality(rows.optJSONObject(7)));
         assertEquals("PREMIERE 3",NativeLiveGroups.name(row(9,"PREMIERE 3 UHD","PREMIERE")));
     }
+    @Test public void exactIndexedCountDoesNotDependOnRowsAlreadyLoaded(){
+        JSONObject indexed=NativeApi.json("live_index",true,"count",1294,"source_count",2500,"next",36,"items",new JSONArray().put(row(1,"Canal HD","A")));
+        assertEquals(1294,NativeLiveGroups.indexedCount(indexed));
+        assertEquals(1294,NativeLiveGroups.displayCount(NativeLiveGroups.indexedCount(indexed),1,false));
+        assertEquals(-1,NativeLiveGroups.indexedCount(NativeApi.json("count",36)));
+        assertEquals(-1,NativeLiveGroups.displayCount(-1,36,false));
+        assertEquals(1294,NativeLiveGroups.displayCount(-1,1294,true));
+    }
 }

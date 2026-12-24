@@ -104,4 +104,10 @@ public class NativeApiTest {
         assertEquals("/api/device/catalog/epg",paths.get(1));
         assertEquals(7,bodies.get(1).getInt("days"));
     }
+    @Test public void recognizesOnlyTheServerRevisionConflict(){
+        assertTrue(new NativeApi.ApiError(400,"","","Lista alterada; atualize o catálogo",0).revisionConflict());
+        assertTrue(new NativeApi.ApiError(409,"","","Lista alterada; atualize o catálogo",0).revisionConflict());
+        assertFalse(new NativeApi.ApiError(400,"","","Categoria inválida",0).revisionConflict());
+        assertFalse(new NativeApi.ApiError(403,"","","Lista alterada; atualize o catálogo",0).revisionConflict());
+    }
 }

@@ -134,7 +134,7 @@ public final class NativePlayerActivity extends Activity {
     private NativeLiveSession.Holder liveHolder;
     private final Map<Integer,JSONObject> selectedLiveSources=new HashMap<>();
     private JSONObject liveSource(int index,JSONObject fallback){JSONObject source=selectedLiveSources.get(index);return source==null?NativeLiveGroups.source(fallback):source;}
-    private final ExecutorService io=Executors.newSingleThreadExecutor();private final ExecutorService guideWork=Executors.newFixedThreadPool(2);private java.util.concurrent.Future<?> guideTask;private int guideEpoch,guideCategoryIndex;private JSONArray guideCategories=new JSONArray(),guideRows=new JSONArray();private android.widget.ListView guideList;private TextView guideTitle,guideCount;private NativeImages guideImages;
+    private final ExecutorService io=Executors.newSingleThreadExecutor();private final ExecutorService guideWork=Executors.newFixedThreadPool(2);private java.util.concurrent.Future<?> guideTask;private int guideEpoch,guideCategoryIndex,guideIndexedCount=-1;private View guideClose;private JSONArray guideCategories=new JSONArray(),guideRows=new JSONArray();private android.widget.ListView guideList;private TextView guideTitle,guideCount;private NativeImages guideImages;
     private boolean fillScreen,osdVisible=true,wasInPip,favorite,favoriteBusy;
     private int zapGeneration,previousIndex=-1;
     private final Map<Integer,long[]> authorizedAt=new HashMap<>();
@@ -200,7 +200,7 @@ public final class NativePlayerActivity extends Activity {
             return;
         }
         live = getIntent().getBooleanExtra("live", false);
-        liveHolder=NativeLiveSession.get();if(live&&liveHolder!=null){guideImages=new NativeImages(this);guideImages.scope(liveHolder.session.token+"|"+liveHolder.session.revision+"|"+liveHolder.session.playlist);}
+        liveHolder=NativeLiveSession.get();if(live&&liveHolder!=null){guideImages=new NativeImages(this);guideImages.scope(liveHolder.session.token+"|"+liveHolder.session.code+"|"+liveHolder.session.playlist);}
         preferences=new NativePlaybackPrefs(this,liveHolder==null?"preview":liveHolder.session.code,liveHolder==null?"principal":liveHolder.profile);
         fillScreen=live&&preferences.cover();
         tv = isTv();
@@ -600,6 +600,8 @@ public final class NativePlayerActivity extends Activity {
         FrameLayout.LayoutParams gp=new FrameLayout.LayoutParams(guideWidth,-1,Gravity.END);
         gp.topMargin=dp(tv?96:82);gp.bottomMargin=dp(10);gp.rightMargin=dp(10);
         stage.addView(guidePanel,gp);
+        Button closeGuide=action("‹",false,this::closePanels);closeGuide.setContentDescription("Fechar guia de canais");closeGuide.setVisibility(View.GONE);guideClose=closeGuide;
+        FrameLayout.LayoutParams gc=new FrameLayout.LayoutParams(dp(48),dp(48),Gravity.TOP|Gravity.START);gc.leftMargin=dp(12);gc.topMargin=dp(10);stage.addView(closeGuide,gc);
         // Cápsula do tempo alvo do seek (scrub/duplo toque/D-pad): mostra
         // para onde vai antes/durante o salto, some sozinha.
         LinearLayout hint=new LinearLayout(this);
@@ -660,7 +662,7 @@ public final class NativePlayerActivity extends Activity {
     private void setOsdVisible(boolean visible){
         osdVisible=visible;
         int shown=visible?View.VISIBLE:View.GONE;
-        if(playerHeader!=null)playerHeader.setVisibility(shown);
+        if(playerHeader!=null)playerHeader.setVisibility("guia".equals(panelKind)?View.GONE:shown);
         if(osdBar!=null&&(guidePanel==null
                 ||guidePanel.getVisibility()!=View.VISIBLE))
             osdBar.setVisibility(shown);
@@ -829,7 +831,9 @@ public final class NativePlayerActivity extends Activity {
     }
     private void closePanels(){
         if("guia".equals(panelKind)){guideEpoch++;if(guideTask!=null){guideTask.cancel(true);guideTask=null;}}panelKind="";
-        if(guidePanel!=null)guidePanel.setVisibility(View.GONE);
+        if(guidePanel!=null){guidePanel.setVisibility(View.GONE);FrameLayout.LayoutParams gp=(FrameLayout.LayoutParams)guidePanel.getLayoutParams();gp.topMargin=dp(tv?96:82);gp.bottomMargin=dp(10);guidePanel.setLayoutParams(gp);}
+        if(guideClose!=null)guideClose.setVisibility(View.GONE);
+        if(playerHeader!=null)playerHeader.setVisibility(osdVisible?View.VISIBLE:View.GONE);
         if(panelScrim!=null)panelScrim.setVisibility(View.GONE);
         if(osdBar!=null&&osdVisible)osdBar.setVisibility(View.VISIBLE);
         pokeOsd();
@@ -868,7 +872,7 @@ public final class NativePlayerActivity extends Activity {
                 LinearLayout row=new LinearLayout(NativePlayerActivity.this);row.setOrientation(LinearLayout.HORIZONTAL);row.setGravity(Gravity.CENTER_VERTICAL);row.setBackground(shape(watching?0xff34204f:0xe61d1928,10,watching?0xffab75f6:0xff40324f));row.setPadding(dp(8),dp(7),dp(8),dp(7));row.setMinimumHeight(dp(56));
                 TextView number=label(String.format(Locale.ROOT,"%02d",n+1),14,0xffc9aaf2,false);number.setGravity(Gravity.CENTER);row.addView(number,new LinearLayout.LayoutParams(dp(31),-2));
                 android.widget.ImageView logo=new android.widget.ImageView(NativePlayerActivity.this);logo.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);logo.setBackground(shape(0xff241b33,7,0));row.addView(logo,new LinearLayout.LayoutParams(dp(44),dp(35)));
-                if(channel!=null&&guideImages!=null){java.util.ArrayList<String> urls=new java.util.ArrayList<>();for(String field:new String[]{"logo","thumb","snapshot_logo","poster_url"})urls.add(channel.optString(field));guideImages.showCandidates(logo,urls,NativeArtwork.Role.LOGO,null,null,channel.optString("kind")+"|"+channel.optString("category")+"|"+channel.optString("seq",channel.optString("id"))+"|poster");}
+                if(channel!=null&&guideImages!=null){java.util.ArrayList<String> urls=new java.util.ArrayList<>();for(String field:new String[]{"logo","thumb","snapshot_logo","poster_url"})urls.add(channel.optString(field));guideImages.showCandidates(logo,urls,NativeArtwork.Role.LOGO,null,null,liveHolder.session.revision+"|"+channel.optString("kind")+"|"+channel.optString("category")+"|"+channel.optString("seq",channel.optString("id"))+"|poster");}
                 TextView name=label(NativeLiveGroups.name(channel),tv?16:14,Color.WHITE,watching);name.setMaxLines(2);name.setEllipsize(TextUtils.TruncateAt.END);LinearLayout.LayoutParams np=new LinearLayout.LayoutParams(0,-2,1);np.leftMargin=dp(8);row.addView(name,np);
                 if(watching){TextView badge=label("ASSISTINDO",10,0xffe2c2ff,true);badge.setPadding(dp(4),dp(2),dp(4),dp(2));row.addView(badge);}
                 row.setContentDescription(NativeLiveGroups.name(channel)+(watching?" · assistindo":""));return row;
@@ -876,31 +880,36 @@ public final class NativePlayerActivity extends Activity {
         });
         guideList.setOnItemClickListener((parent,row,n,id)->selectGuideChannel(n));
         guidePanel.addView(guideList,new LinearLayout.LayoutParams(-1,0,1));
-        panelScrim.setVisibility(View.VISIBLE);guidePanel.setVisibility(View.VISIBLE);if(osdBar!=null)osdBar.setVisibility(View.GONE);handler.removeCallbacks(hideOsd);
+        panelScrim.setVisibility(View.VISIBLE);guidePanel.setVisibility(View.VISIBLE);if(osdBar!=null)osdBar.setVisibility(View.GONE);if(playerHeader!=null)playerHeader.setVisibility(View.GONE);if(guideClose!=null)guideClose.setVisibility(View.VISIBLE);handler.removeCallbacks(hideOsd);
+        FrameLayout.LayoutParams gp=(FrameLayout.LayoutParams)guidePanel.getLayoutParams();gp.topMargin=dp(4);gp.bottomMargin=dp(4);guidePanel.setLayoutParams(gp);
         JSONArray snapshot=new JSONArray();for(int n=0;n<liveHolder.channels.length();n++)snapshot.put(liveHolder.channels.optJSONObject(n));
-        guideRows=snapshot;updateGuideTitle(false);notifyGuide();for(int n=0;n<guideRows.length();n++)if(NativeLiveGroups.sameStation(guideRows.optJSONObject(n),liveHolder.current())){guideList.setSelection(n);break;}
+        guideRows=snapshot;guideIndexedCount=-1;updateGuideTitle(true);notifyGuide();
         if(tv)guideList.requestFocus();
-        if(guideCategories.length()==1){final NativeLiveSession.Holder h=liveHolder;guideWork.submit(()->{try{JSONArray result=h.api.liveCategories(h.session);handler.post(()->{if(liveHolder==h&&"guia".equals(panelKind)){h.categories=result;guideCategories=availableGuideCategories();guideCategoryIndex=chooseInitialGuideCategory();updateGuideTitle(false);}});}catch(Exception ignored){}});}
+        // A holder can contain only the first views loaded before fullscreen.
+        // Always fetch the selected station index from the first cursor.
+        if(guideCategories.length()==1){final NativeLiveSession.Holder h=liveHolder;guideWork.submit(()->{try{JSONArray result=h.api.liveCategories(h.session);handler.post(()->{if(liveHolder==h&&"guia".equals(panelKind)){h.categories=result;guideCategories=availableGuideCategories();openGuideCategory(chooseInitialGuideCategory(),true);}});}catch(Exception ignored){handler.post(()->{if(liveHolder==h&&"guia".equals(panelKind))openGuideCategory(0,true);});}});}
+        else openGuideCategory(guideCategoryIndex,true);
     }
     private void notifyGuide(){if(guideList!=null&&guideList.getAdapter() instanceof android.widget.BaseAdapter)((android.widget.BaseAdapter)guideList.getAdapter()).notifyDataSetChanged();}
-    private void updateGuideTitle(boolean loading){if(guideTitle==null)return;JSONObject c=guideCategories.optJSONObject(guideCategoryIndex);guideTitle.setText(c==null?"Todos":NativeApi.categoryName(c));guideCount.setText(guideRows.length()+(loading?"+":"")+" canais");}
+    private void updateGuideTitle(boolean loading){if(guideTitle==null)return;JSONObject c=guideCategories.optJSONObject(guideCategoryIndex);guideTitle.setText(c==null?"Todos":NativeApi.categoryName(c));int count=NativeLiveGroups.displayCount(guideIndexedCount,guideRows.length(),!loading);guideCount.setText(count>=0?String.format(java.util.Locale.forLanguageTag("pt-BR"),"%,d",count)+" canais":"Carregando canais…");}
     private void cycleGuideCategory(int direction){if(guideCategories.length()>1)openGuideCategory((guideCategoryIndex+direction+guideCategories.length())%guideCategories.length());}
     private void guideCategoryDialog(){
         if(guideCategories.length()==0)return;
         String[] names=new String[guideCategories.length()];for(int n=0;n<names.length;n++)names[n]=NativeApi.categoryName(guideCategories.optJSONObject(n));
         new AlertDialog.Builder(this).setTitle("Categorias do Ao vivo").setSingleChoiceItems(names,guideCategoryIndex,(dialog,n)->{dialog.dismiss();openGuideCategory(n);}).setNegativeButton("Voltar",null).show();
     }
-    private void openGuideCategory(int selected){
+    private void openGuideCategory(int selected){openGuideCategory(selected,false);}
+    private void openGuideCategory(int selected,boolean keepSnapshot){
         if(liveHolder==null||!"guia".equals(panelKind)||selected<0||selected>=guideCategories.length())return;
         guideCategoryIndex=selected;final int epoch=++guideEpoch;if(guideTask!=null)guideTask.cancel(true);
         final JSONObject cat=guideCategories.optJSONObject(selected);final String id=NativeApi.categoryId(cat),key=cat.optString("cat_key");final NativeLiveSession.Holder h=liveHolder;
-        final NativeLiveGroups groups=new NativeLiveGroups();guideRows=groups.items;updateGuideTitle(true);notifyGuide();
+        final NativeLiveGroups groups=new NativeLiveGroups();guideIndexedCount=-1;if(!keepSnapshot)guideRows=groups.items;updateGuideTitle(true);notifyGuide();
         guideTask=guideWork.submit(()->{int cursor=0;java.util.HashSet<Integer> visited=new java.util.HashSet<>();
             while(!Thread.currentThread().isInterrupted()&&visited.add(cursor)){
-                try{JSONObject page=h.api.live(h.session,id,key,cursor,"provider");final JSONArray rows=NativeApi.family(NativeApi.array(page,"items"),h.session.parentalUnlocked());Object next=page.opt("next");final boolean complete=!(next instanceof Number)||visited.contains(next instanceof Number?((Number)next).intValue():-1);
-                    handler.post(()->{if(epoch!=guideEpoch||liveHolder!=h||!"guia".equals(panelKind))return;groups.add(rows);notifyGuide();updateGuideTitle(!complete);});
+                try{JSONObject page=h.api.live(h.session,id,key,cursor,"provider");final JSONArray rows=NativeApi.family(NativeApi.array(page,"items"),h.session.parentalUnlocked());final int indexed=NativeLiveGroups.indexedCount(page);final boolean first=cursor==0;Object next=page.opt("next");final boolean complete=!(next instanceof Number)||visited.contains(next instanceof Number?((Number)next).intValue():-1);
+                    handler.post(()->{if(epoch!=guideEpoch||liveHolder!=h||!"guia".equals(panelKind))return;groups.add(rows);guideRows=groups.items;if(indexed>=0)guideIndexedCount=indexed;notifyGuide();updateGuideTitle(!complete);if(first&&guideList!=null)for(int n=0;n<guideRows.length();n++)if(NativeLiveGroups.sameStation(guideRows.optJSONObject(n),h.current())){guideList.setSelection(n);break;}});
                     if(complete)return;cursor=((Number)next).intValue();
-                }catch(Exception error){handler.post(()->{if(epoch==guideEpoch&&"guia".equals(panelKind)&&guideCount!=null)guideCount.setText("Toque em Categorias para tentar novamente");});return;}
+                }catch(Exception error){handler.post(()->{if(epoch==guideEpoch&&"guia".equals(panelKind)&&guideCount!=null)guideCount.setText(error instanceof NativeApi.ApiError&&((NativeApi.ApiError)error).revisionConflict()?"Lista atualizada · volte à tela de canais":"Toque em Categorias para tentar novamente");});return;}
             }
         });
     }

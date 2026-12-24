@@ -30,6 +30,7 @@ final class NativeApi {
             super(serverMessage==null||serverMessage.isEmpty()?"Consulta indisponível ("+status+").":serverMessage);
             this.status=status;this.state=state;this.errorCode=errorCode;
             this.serverMessage=serverMessage==null?"":serverMessage;this.upstream=upstream;}
+        boolean revisionConflict(){String m=java.text.Normalizer.normalize(serverMessage,java.text.Normalizer.Form.NFD).replaceAll("\\p{M}","").toLowerCase(java.util.Locale.ROOT);return (status==400||status==409)&&(m.contains("lista alterada")||m.contains("atualize o catalogo")||"revision_conflict".equals(errorCode));}
         NativeParity.LoginFailure loginFailure(){
             return NativeParity.loginFailure(status,state,errorCode,upstream,serverMessage);}
     }
