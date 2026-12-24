@@ -26,7 +26,7 @@ def migrate(db):
     fields={'platform':"TEXT NOT NULL DEFAULT 'msx_generic'", 'app_version':'TEXT',
             'ui_mode':"TEXT NOT NULL DEFAULT 'auto'",
             'player_config':"TEXT NOT NULL DEFAULT '"+json.dumps(PLAYER_DEFAULT,separators=(',',':'))+"'",
-            'last_seen_at':'INTEGER', 'force_logout_at':'INTEGER'}
+            'last_seen_at':'INTEGER', 'force_logout_at':'INTEGER', 'platform_observed_at':'INTEGER'}
     for field,definition in fields.items():
         if field not in columns:db.execute(f'ALTER TABLE devices ADD COLUMN {field} {definition}')
     db.execute('''CREATE TABLE IF NOT EXISTS app_notices(

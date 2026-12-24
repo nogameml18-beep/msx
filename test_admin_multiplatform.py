@@ -67,15 +67,20 @@ class MultiplatformTests(unittest.TestCase):
         self.assertEqual(self.request('GET',endpoint)[0],401)
         self.assertEqual(self.request('GET',endpoint,bearer=other['token'])[0],401)
         with server.connect() as db:
-            row=db.execute('SELECT platform,app_version,last_seen_at FROM devices WHERE code=?',(code,)).fetchone()
-            self.assertEqual(tuple(row),('msx_generic',None,None))
+            row=db.execute('SELECT platform,app_version,last_seen_at,platform_observed_at FROM devices WHERE code=?',(code,)).fetchone()
+            self.assertEqual(tuple(row),('msx_generic',None,None,None))
             db.execute('UPDATE devices SET expires=? WHERE code=?',(int(time.time())+86400,code))
         status,boot,_=self.request('GET',endpoint,bearer=token)
         self.assertEqual((status,boot['platform'],boot['app_version'],boot['status']),(200,'android_tv','1.2.3','active'))
         self.assertNotIn(token,json.dumps(boot))
         self.assertFalse(boot['parental_pin_enabled'])
         self.assertEqual(boot['expires_at'],boot['expires'])
+        with server.connect() as db:
+            observed=db.execute('SELECT platform_observed_at FROM devices WHERE code=?',(code,)).fetchone()[0]
+            self.assertIsInstance(observed,int)
         _,retained,_=self.request('GET',f'/api/device/bootstrap?mac={mac}',bearer=token)
+        with server.connect() as db:
+            self.assertEqual(db.execute('SELECT platform_observed_at FROM devices WHERE code=?',(code,)).fetchone()[0],observed)
         self.assertEqual((retained['platform'],retained['app_version']),('android_tv','1.2.3'))
         self.assertEqual(retained['player_config'],multi.PLAYER_DEFAULT)
         self.assertEqual(boot['playlists'],[])
@@ -92,9 +97,6 @@ class MultiplatformTests(unittest.TestCase):
         action=f'/api/admin/devices/{mac}/actions'
         self.assertEqual(self.request('POST',action,{'action':'renew','plan':'annual','reason':'Solicitação anual','request_id':'year-fixture-00001'},cookie=cookie)[0],400)
         self.assertEqual(self.request('POST',action,{'action':'reset_pin'},cookie=cookie)[0],501)
-        _,logout,_=self.request('POST',action,{'action':'force_logout'},cookie=cookie)
-        self.assertIsInstance(logout['force_logout_at'],int)
-        self.assertTrue(logout['requires_client_support'])
         self.assertEqual(self.request('POST',action,{'action':'block'},cookie=cookie)[1]['status'],'blocked')
         self.assertEqual(self.request('POST',action,{'action':'unblock'},cookie=cookie)[1]['status'],'active')
         notice={'message':'Nova versão disponível','target':'android','active':True,'recommended_android_version':'2.0.0'}
@@ -106,7 +108,12 @@ class MultiplatformTests(unittest.TestCase):
         self.assertEqual((summary['total_devices'],summary['active_devices'],summary['expiring_devices']),(2,1,1))
         self.assertIsNone(summary['credits'])
         legacy=self.request('POST','/api/device/status',{'token':token})[1]
-        self.assertEqual(set(legacy),{'code','mac','status','expires','revision','force_logout_at'})
+        self.assertEqual(set(legacy),{'code','mac','status','expires','revision'})
+        _,logout,_=self.request('POST',action,{'action':'force_logout'},cookie=cookie)
+        self.assertIsInstance(logout['force_logout_at'],int)
+        self.assertTrue(logout['requires_client_support'])
+        # Remote logout now revokes the bearer; it cannot be reused for telemetry.
+        self.assertEqual(self.request('GET',endpoint,bearer=token)[0],401)
 
     def test_bootstrap_and_selection_use_only_same_device_ready_lists(self):
         self.start_http()

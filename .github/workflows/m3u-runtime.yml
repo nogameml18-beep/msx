@@ -16,6 +16,8 @@ on:
       - 'playlist_sync_http.py'
       - 'xtream*.py'
       - 'admin_v2_page.py'
+      - 'admin_multiplatform.py'
+      - 'test_admin_client_detail_ui.py'
       - 'test_*import*.py'
       - 'test_m3u_file_upload*.py'
       - 'test_panel_list_credentials.py'
@@ -44,7 +46,7 @@ jobs:
       - name: Run import, security, login, and encoding regression suites
         run: |
           set -e
-          for suite in test_docker_runtime test_provider_http406_profiles test_catalog_import_urgente test_catalog_import_urgente2 test_urgente_login test_epg_fetch_urgente test_login_406_ux test_catalog_stream_encoding test_m3u_file_upload test_m3u_native_url test_m3u_live_pipeline test_catalog_budget_recovery test_admin_catalog_retry test_catalog_playlist_tombstones test_credits test_monthly_only test_monthly_day_credits test_panel_list_credentials test_android_single_identity; do
+          for suite in test_docker_runtime test_provider_http406_profiles test_catalog_import_urgente test_catalog_import_urgente2 test_urgente_login test_epg_fetch_urgente test_login_406_ux test_catalog_stream_encoding test_m3u_file_upload test_m3u_native_url test_m3u_live_pipeline test_catalog_budget_recovery test_admin_catalog_retry test_catalog_playlist_tombstones test_credits test_monthly_only test_monthly_day_credits test_panel_list_credentials test_android_single_identity test_admin_multiplatform; do
             python -m unittest -v "$suite"
           done
   runtime:
@@ -64,7 +66,7 @@ jobs:
           python-version: '3.13'
       - run: pip install -r requirements.txt playwright
       - run: python -m playwright install --with-deps chromium
-      - run: python -m unittest -v test_m3u_file_upload_ui test_admin_client_detail_ui.ClientDetailRealApi test_credit_history test_customer_whatsapp test_mac_admin_protection test_android_mac_portal
+      - run: python -m unittest -v test_m3u_file_upload_ui test_admin_client_detail_ui.ClientDetailRealApi test_admin_client_detail_ui.PremiumResellerUi test_credit_history test_customer_whatsapp test_mac_admin_protection test_android_mac_portal
   scale:
     runs-on: ubuntu-latest
     timeout-minutes: 25
