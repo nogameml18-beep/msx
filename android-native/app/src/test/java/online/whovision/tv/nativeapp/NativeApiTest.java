@@ -175,4 +175,14 @@ public class NativeApiTest {
         NativeApi.LiveGrant g=api.authorizeInitial(xt,live,"m3u8");assertTrue(g.originalFallback);assertEquals("auto",g.output);assertEquals(2,calls[0]);
         for(int status:new int[]{401,403,406,429}){int[] count={0};NativeApi denied=new NativeApi((path,body,bearer)->{count[0]++;throw new NativeApi.ApiError(status,"");});try{denied.authorizeInitial(xt,live,"m3u8");fail("refusal bypassed");}catch(NativeApi.ApiError expected){assertEquals(status,expected.status);}assertEquals(1,count[0]);}
     }
+    @Test public void playbackRevisionCheckNeverReplaysOldSeq() throws Exception {
+        final String first="0123456789abcdef0123456789abcdef",second="11111111111111111111111111111111";
+        NativeApi.Session old=new NativeApi.Session(TOKEN,NativeApi.json("status","active","catalog_v3",true,"revision",first,"catalog_mode","m3u","code","ABCDEF1234","playlist_id","same-list"));
+        int[] calls={0};NativeApi api=new NativeApi((path,b,bearer)->{
+            calls[0]++;assertEquals("/api/device/status",path);
+            assertEquals(TOKEN,b.optString("token"));assertEquals(MAC,b.optString("native_mac"));assertFalse(b.optBoolean("home_warmup",true));assertFalse(b.has("seq"));
+            return NativeApi.json("status","active","catalog_v3",true,"revision",second,"catalog_mode","m3u","code","ABCDEF1234","playlist_id","same-list");
+        });
+        assertTrue(api.playbackRevisionChanged(old,MAC));assertEquals(1,calls[0]);assertEquals(first,old.revision);
+    }
 }
