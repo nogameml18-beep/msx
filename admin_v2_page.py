@@ -235,6 +235,46 @@ button.danger{color:var(--red);border-color:#75465c;background:#362332}
 @media(max-width:700px){.monitoringRow{grid-template-columns:minmax(0,1fr);gap:10px}.monitoringMeta{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}.monitoringMeta>div{padding:7px}.monitoringMeta dd{font-size:.85rem}.monitoringTotalBox{padding:8px 11px}.monitoringTotalBox strong{font-size:1.4rem}}
 @media(prefers-reduced-motion:reduce){.monitoringDot{animation:none}}
 
+/* Atualizações (OTA): aba exclusiva do administrador, canais estável/prévia. */
+.otaChannels{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.otaChannel{position:relative;overflow:hidden;border-radius:18px;border:1px solid #5d448a;background:radial-gradient(ellipse at 100% 0,#423067 0,transparent 57%),linear-gradient(150deg,#211a33,#14131d 70%);box-shadow:0 10px 30px #08060d40;display:grid;gap:12px;align-content:start}
+.otaChannel[data-channel="preview"]{border-color:#6e5a35;background:radial-gradient(ellipse at 100% 0,#57431c 0,transparent 57%),linear-gradient(150deg,#26200f,#17150f 70%)}
+.otaChannelHead{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap}
+.otaVersion{font-size:clamp(1.7rem,3.4vw,2.4rem);font-weight:800;letter-spacing:-.04em;line-height:1.1;overflow-wrap:anywhere}
+.otaVersion small{display:block;font-size:.82rem;font-weight:650;color:var(--muted);letter-spacing:0;margin-top:4px}
+.otaFacts{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}
+.otaFacts>div{min-width:0;padding:10px 11px;background:#100f19b3;border:1px solid #3b354f;border-radius:11px;display:flex;flex-direction:column;gap:4px;overflow-wrap:anywhere}
+.otaFacts small{font-size:.68rem;letter-spacing:.05em;text-transform:uppercase;font-weight:700}
+.otaFacts b{font-size:.92rem}
+.otaSha{font-family:ui-monospace,Consolas,monospace;font-size:.74rem;overflow-wrap:anywhere;color:#d5c5ec}
+.otaNotes{white-space:pre-wrap;overflow-wrap:anywhere;color:#e8e2f5;font-size:.92rem}
+.otaActions{display:flex;flex-wrap:wrap;gap:8px}.otaActions button{flex:1 1 auto}
+.otaForm{max-width:none}
+.otaFormGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px}
+.otaFormGrid .otaWide{grid-column:1/-1}
+.otaForm textarea{resize:vertical;min-height:96px}
+.otaCheck{display:flex;align-items:flex-start;gap:10px;font-weight:600;cursor:pointer}
+.otaCheck input[type="checkbox"],.otaCheck input[type="radio"]{width:20px;height:20px;min-height:20px;flex:0 0 auto;margin-top:2px;accent-color:#8a5ce0}
+.otaRolloutModes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.otaRolloutModes .otaCheck{border:1px solid var(--line);border-radius:12px;padding:11px;background:#111521}
+.otaRolloutModes .otaCheck:has(input:checked){border-color:#a274d2;background:#2a2142}
+.otaPercentRow{display:grid;grid-template-columns:minmax(0,1fr) 110px;gap:12px;align-items:end}
+.otaPercentRow input[type="range"]{padding:0;min-height:44px;accent-color:#8a5ce0;background:transparent;border:0}
+.otaResellers{max-height:240px;overflow:auto;display:grid;gap:6px;padding:6px;border:1px solid var(--line);border-radius:12px;background:#0e111c}
+.otaResellers .otaCheck{padding:8px 10px;border-radius:9px}
+.otaResellers .otaCheck:hover{background:#1b1e2e}
+.otaRelease{display:grid;gap:8px}
+.otaReleaseHead{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap}
+.otaReleaseHead strong{font-size:1.05rem;overflow-wrap:anywhere}
+.otaMeta{display:flex;flex-wrap:wrap;gap:6px}
+.otaMeta>span{background:#242033;border-radius:7px;padding:3px 8px;font-size:.74rem;color:#d5c5ec}
+.otaConfirmFacts{display:grid;gap:7px;margin:10px 0}
+.otaConfirmFacts>div{display:flex;justify-content:space-between;gap:14px;border-bottom:1px solid var(--line);padding-bottom:7px}
+.otaConfirmFacts span{color:var(--muted)}.otaConfirmFacts b{text-align:right;overflow-wrap:anywhere;min-width:0}
+@media(max-width:900px){.otaChannels{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:700px){.otaFormGrid{grid-template-columns:minmax(0,1fr)}.otaRolloutModes{grid-template-columns:minmax(0,1fr)}.otaActions button{flex:1 1 140px}}
+@media(prefers-reduced-motion:reduce){.otaChannel{transition:none}}
+
 """
 
 BODY = """
@@ -251,6 +291,7 @@ BODY = """
 <button type="button" data-nav="clients"><span class="navIcon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M6 16c0-3 6-3 6 0m2-6h4m-4 4h4"/></svg></span>Clientes</button>
 <button type="button" data-nav="activate" class="activate"><span class="navIcon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><path d="M12 4v16M4 12h16"/></svg></span>Ativar</button>
 <button type="button" data-nav="resellers"><span class="navIcon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><path d="M3 10h18L18 4H6zM5 10v10h14V10m-9 10v-5h4v5"/></svg></span>Revendas</button>
+<button type="button" data-nav="updates" data-admin-only hidden aria-label="Atualizações do aplicativo"><span class="navIcon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><path d="M12 3v12m0 0 4.5-4.5M12 15 7.5 10.5M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg></span><span class="navFull">Atualizações</span><span class="navShort">Atualizar</span></button>
 <button type="button" data-nav="settings" aria-label="Configurações"><span class="navIcon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M4.9 4.9l2.1 2.1m10 10 2.1 2.1m0-14.2-2.1 2.1m-10 10-2.1 2.1"/></svg></span><span class="navFull">Configurações</span><span class="navShort">Ajustes</span></button>
 </nav>
 <header class="appHead"><div class="brand mobileBrand">Who<b>Vision</b></div><div class="topContext"><span class="contextMark" aria-hidden="true">◈</span><span>Área de trabalho <b id="currentPage"></b></span></div><div class="account"><span id="accountRole" class="accountRole"></span><small class="identity" id="accountEmail"></small></div><button type="button" id="logout">Sair</button></header>
@@ -292,7 +333,7 @@ window.addEventListener('load',async()=>{
 });
 const labels={active:'Ativo',soon:'A vencer',expired:'Vencido',blocked:'Bloqueado',pending:'Pendente'};
 const platforms={android_mobile:'Android Mobile',android_tv:'Android TV',msx_lg:'LG',msx_samsung:'Samsung',msx_roku:'Roku (MSX)',msx:'MSX',msx_generic:'MSX',msx_fire_tv:'Fire TV'};
-const pageTitles={home:'Visão geral',clients:'Clientes',activate:'Ativação mensal',resellers:'Revendas',settings:'Configurações'};
+const pageTitles={home:'Visão geral',clients:'Clientes',activate:'Ativação mensal',resellers:'Revendas',updates:'Atualizações',settings:'Configurações'};
 const choice=[['all','Todos'],['active','Ativos'],['soon','A vencer'],['expired','Vencidos'],['blocked','Bloqueados'],['pending','Pendentes']];
 const operationTypes=[['all','Todas as operações'],['credit_add','Créditos adicionados'],['credit_remove','Créditos recolhidos'],['activation_monthly','Ativações'],['renewal','Renovações'],['monthly_credit_add','Créditos mensais adicionados'],['monthly_credit_renewal','Débito mensal de 30 dias'],['monthly_expiry_adjust','Ajuste de validade']];
 const historyName={activation_annual:'Ativação (histórico)',activation_monthly:'Ativação mensal',renewal:'Renovação',credit_add:'Crédito adicionado',credit_remove:'Crédito recolhido',monthly_credit_add:'Recarga mensal',monthly_credit_renewal:'Débito mensal',monthly_expiry_adjust:'Ajuste de vencimento'};
@@ -313,6 +354,7 @@ let version=0,toastTimer=0,searchFrame=0,activationDraft=null,renewals=new Map()
 let settingsData=null,settingsOwner='',detailFromList=false,pendingFocusClient=null;
 let appNotice=null,appNoticeError='';
 let detailDraft=null,settingsDraft=null,sessionExpired=false;
+let otaData=null,otaDraft=null;
 const params=new URLSearchParams(location.search);
 // SPA history: every page pushes a state; back/forward and deep links
 // restore the right tab. A home guard entry means the first "back" on the
@@ -323,8 +365,10 @@ function routeState(){
  if(path==='/admin/resellers')return{page:'resellers',resellerView:'network'};
  if(path==='/admin/credits')return{page:'resellers',resellerView:'history'};
  if(path==='/admin/settings')return{page:'settings'};
+ if(path==='/admin/updates')return{page:'updates'};
  const view=q.get('view');
  if(view==='settings')return{page:'settings'};
+ if(view==='updates')return{page:'updates'};
  if(view==='clients')return{page:'clients',client:q.get('client')||null};
  if(view==='activate')return{page:'activate'};
  if(view==='resellers'||view==='groups')return{page:'resellers',resellerView:q.get('finance')==='history'?'history':'network'};
@@ -335,6 +379,7 @@ function urlFor(state){
  if(state.page==='activate')return '/admin/monthly';
  if(state.page==='resellers')return state.resellerView==='history'?'/admin/credits':'/admin/resellers';
  if(state.page==='settings')return '/admin/settings';
+ if(state.page==='updates')return '/admin?view=updates';
  return '/admin';
 }
 function pushHistory(){
@@ -469,6 +514,16 @@ function captureWork(){
   detailDraft={code:selectedClientCode,name:$('detailName').value,phone:$('detailPhone').value,notes:$('detailNotes').value};
  if($('settingsAlias')||$('newServerUrl'))
   settingsDraft={alias:$('settingsAlias')?.value||'',label:$('newServerLabel')?.value||'',url:$('newServerUrl')?.value||''};
+ if($('otaVersionName'))
+  otaDraft={channel:$('otaChannel')?.value||'stable',package_name:$('otaPackageName')?.value||'',
+   version_name:$('otaVersionName').value,
+   version_code:$('otaVersionCode')?.value||'',apk_url:$('otaApkUrl')?.value||'',
+   sha256:$('otaSha256')?.value||'',signature_sha256:$('otaSignatureSha256')?.value||'',
+   size_bytes:$('otaSizeBytes')?.value||'',
+   notes:$('otaNotes')?.value||'',mandatory:!!$('otaMandatory')?.checked,
+   rollout_mode:document.querySelector('input[name="otaRolloutMode"]:checked')?.value||'all',
+   percent:$('otaPercent')?.value||'10',
+   reseller_ids:Array.from(document.querySelectorAll('[data-ota-reseller]:checked')).map(n=>n.value)};
 }
 function normalizeUrl(input){
  const raw=input.value.trim();
@@ -500,6 +555,9 @@ async function load(){
  sessionExpired=false;$('login').hidden=true;$('app').hidden=false;draw();
 }
 function show(next,{focus=true,historyMode='push'}={}){
+ // Atualizações é exclusiva do administrador: revenda nunca abre a aba
+ // nem dispara chamada à API OTA (o servidor também deve recusar com 403).
+ if(next==='updates'&&account?.role!=='admin')next='home';
  captureWork();closeDialogs();
  const same=page===next&&!selectedClientCode;
  selectedClientCode=null;page=next;detailFromList=false;
@@ -509,14 +567,18 @@ function show(next,{focus=true,historyMode='push'}={}){
 }
 function draw(){
  const epoch=++version;
+ if(page==='updates'&&account?.role!=='admin')page='home';
  $('currentPage').textContent=pageTitles[page]||'';
  document.title=(selectedClientCode?'Ficha do cliente':pageTitles[page]||'Painel')+' · WhoVision';
- document.querySelectorAll('[data-nav]').forEach(b=>{if(b.dataset.nav===page)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});
+ document.querySelectorAll('[data-nav]').forEach(b=>{
+  if(b.hasAttribute('data-admin-only'))b.hidden=account?.role!=='admin';
+  if(b.dataset.nav===page)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});
  if(page!=='home')stopMonitoring();
  if(page==='home')drawHome();
  if(page==='clients'){const d=devices.find(x=>x.code===selectedClientCode);if(d)drawClientDetail(d);else{selectedClientCode=null;drawClients()}}
  if(page==='activate')drawActivation();
  if(page==='resellers')drawResellers(epoch)
+ if(page==='updates')drawUpdates(epoch)
  if(page==='settings')drawSettings(epoch)
 }
 function openClients(value='all',search='',owner=''){
@@ -1603,6 +1665,374 @@ async function settingsButton(button){
   tell('Configurações atualizadas.');
  }catch(err){tell(err.message)}
 }
+// Atualizações (OTA) — somente administrador. Contrato real do backend
+// (docs/ota-painel-admin.md): GET/POST /api/admin/android-ota com
+// action publish/unpublish/rollback/rollout; o backend aplica a
+// liberação gradual na consulta do aplicativo. Esconder a aba não é a
+// segurança: a API recusa revenda/delegação com 403 e sem sessão 401.
+const otaChannelNames={stable:'Estável',preview:'Prévia'};
+const otaStatusNames={published:'Publicada',unpublished:'Despublicada',superseded:'Substituída',rolled_back:'Retirada (rollback)'};
+const otaEventNames={publish:'Publicação',unpublish:'Despublicação',rollout:'Liberação alterada',rollback:'Rollback',rolled_back:'Retirada por rollback'};
+const otaStablePackage='online.whovision.tv';
+// Adaptador do contrato do backend (publications camelCase, status
+// active, rolloutPercent+resellerGroupIds combináveis, events com
+// detail objeto, envOverride) para o modelo da aba.
+function otaNormalize(data){
+ const pubs=Array.isArray(data?.publications)?data.publications:[];
+ const releases=pubs.map(r=>{
+  const ids=Array.isArray(r.resellerGroupIds)?r.resellerGroupIds:[];
+  const percent=Number(r.rolloutPercent??100);
+  return {id:r.id,channel:r.channel,package_name:r.packageName||'',
+   version_name:r.versionName||'',version_code:r.versionCode,apk_url:r.apkUrl||'',
+   sha256:r.sha256||'',signature_sha256:r.signatureSha256||'',
+   size_bytes:r.sizeBytes||0,notes:r.notes||'',mandatory:!!r.mandatory,
+   status:r.status==='active'?'published':r.status,
+   rollout:{mode:ids.length?(percent<100?'combined':'resellers'):(percent<100?'percent':'all'),
+    percent,reseller_ids:ids},
+   published_at:r.createdAt,created_at:r.createdAt,updated_at:r.updatedAt,
+   created_by:r.actor||''}});
+ const byId=new Map(releases.map(r=>[String(r.id),r]));
+ const history=(Array.isArray(data?.events)?data.events:[]).map(e=>{
+  const rel=byId.get(String(e.publicationId));
+  const d=e.detail&&typeof e.detail==='object'?e.detail:{};
+  const parts=[];
+  if(d.rolloutPercent!=null)parts.push('liberação '+d.rolloutPercent+'%');
+  if(Array.isArray(d.resellerGroupIds)&&d.resellerGroupIds.length)
+   parts.push('revendas '+d.resellerGroupIds.join(', '));
+  return {id:e.id,action:e.action,channel:rel?.channel||'',
+   release_id:e.publicationId,version_name:rel?.version_name||'',
+   version_code:rel?.version_code,actor:e.actor||'',created_at:e.createdAt,
+   detail:parts.join(' · ')}});
+ return {releases,history,envOverride:!!data?.envOverride};
+}
+function otaReleases(){return Array.isArray(otaData?.releases)?otaData.releases:[]}
+function otaCurrent(channel){return otaReleases().find(r=>r.channel===channel&&r.status==='published')||null}
+function otaHighestCode(channel,packageName){
+ return otaReleases().filter(r=>r.channel===channel&&r.package_name===packageName)
+  .reduce((max,r)=>Math.max(max,Number(r.version_code)||0),0);
+}
+function otaBytes(value){
+ const n=Number(value);
+ if(!Number.isSafeInteger(n)||n<=0)return '—';
+ if(n<1024)return num(n)+' B';
+ if(n<1048576)return (n/1024).toLocaleString('pt-BR',{maximumFractionDigits:1})+' KB';
+ if(n<1073741824)return (n/1048576).toLocaleString('pt-BR',{maximumFractionDigits:1})+' MB';
+ return (n/1073741824).toLocaleString('pt-BR',{maximumFractionDigits:2})+' GB';
+}
+function otaRolloutText(release){
+ const ro=release?.rollout||{};
+ const ids=Array.isArray(ro.reseller_ids)?ro.reseller_ids:[];
+ const names=ids.map(id=>groups.find(g=>String(g.id)===String(id))?.name||('Revenda '+id));
+ // Backend combina percentual E revendas (ambos precisam passar).
+ if(ro.mode==='combined')
+  return 'Liberação gradual: '+num(ro.percent)+'% dos aparelhos, somente revendas: '+names.join(', ');
+ if(ro.mode==='percent')return 'Liberação gradual: '+num(ro.percent)+'% dos aparelhos';
+ if(ro.mode==='resellers')
+  return 'Somente revendas: '+(names.join(', ')||'nenhuma selecionada');
+ return 'Todos os aparelhos';
+}
+function otaValidateRollout(ro){
+ if(!ro||!['all','percent','resellers'].includes(ro.mode))
+  return 'Escolha como a atualização será liberada: todos, percentual ou revendas.';
+ if(ro.mode==='percent'&&(!Number.isSafeInteger(ro.percent)||ro.percent<1||ro.percent>100))
+  return 'Percentual de liberação deve ser um inteiro entre 1 e 100. Para ninguém receber, despublique a versão.';
+ if(ro.mode==='resellers'&&(!Array.isArray(ro.reseller_ids)||!ro.reseller_ids.length))
+  return 'Selecione pelo menos uma revenda para a liberação.';
+ return '';
+}
+function otaValidateRelease(v,currentCode){
+ const bad=(error,field)=>({error,field});
+ if(!['stable','preview'].includes(v.channel))return bad('Escolha o canal estável ou prévia.','otaChannel');
+ if(!/^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$/.test(v.package_name||'')||v.package_name.length>255)
+  return bad('Pacote (packageName) inválido: informe o pacote exato do APK (ex.: online.whovision.tv).','otaPackageName');
+ if(v.channel==='preview'&&!v.package_name.startsWith(otaStablePackage+'.nativepreview'))
+  return bad('Canal prévia exige pacote de prévia ('+otaStablePackage+'.nativepreview…), igual ao do APK de teste.','otaPackageName');
+ if(v.channel==='stable'&&v.package_name.startsWith(otaStablePackage+'.nativepreview'))
+  return bad('Pacote de prévia não pode ser publicado no canal estável.','otaPackageName');
+ if(!/^[A-Za-z0-9._-]{1,80}$/.test(v.version_name||''))
+  return bad('Versão inválida: use letras, números, ponto, hífen ou sublinhado (ex.: 2.1.0).','otaVersionName');
+ if(!Number.isSafeInteger(v.version_code)||v.version_code<1||v.version_code>2100000000)
+  return bad('versionCode deve ser um número inteiro entre 1 e 2100000000.','otaVersionCode');
+ if(currentCode&&v.version_code<=currentCode)
+  return bad('versionCode precisa ser maior que o maior já publicado neste canal/pacote ('+num(currentCode)+'), mesmo despublicado. Para voltar a uma versão antiga, use o rollback no histórico.','otaVersionCode');
+ let url=null;
+ try{url=new URL(v.apk_url||'')}catch(_){}
+ if(!url||url.protocol!=='https:'||!url.hostname||url.username||url.password||url.hash||
+    (url.port&&url.port!=='443')||/[\s\\]/.test(v.apk_url||'')||
+    Array.from(url.searchParams.keys()).some(k=>/(?:^|[_-])(password|passwd|pwd|secret|token|auth|api[_-]?key|access[_-]?key|private|credential|session)(?:$|[_-])/i.test(k)))
+  return bad('URL do APK deve ser HTTPS válida (porta padrão), sem usuário, senha, credencial em parâmetro ou fragmento (#).','otaApkUrl');
+ if(!/^[0-9a-f]{64}$/.test(v.sha256||''))
+  return bad('SHA-256 obrigatório: informe os 64 caracteres hexadecimais do arquivo APK.','otaSha256');
+ if(v.signature_sha256&&!/^[0-9a-f]{64}$/.test(v.signature_sha256))
+  return bad('SHA-256 da assinatura inválido: 64 caracteres hexadecimais ou deixe vazio.','otaSignatureSha256');
+ if(!Number.isSafeInteger(v.size_bytes)||v.size_bytes<1||v.size_bytes>536870912)
+  return bad('Tamanho do APK obrigatório: informe o tamanho exato em bytes (até 512 MB).','otaSizeBytes');
+ if(!(v.notes||'').trim())return bad('Notas da versão são obrigatórias: descreva o que muda para o cliente.','otaNotes');
+ if(v.notes.length>4000)return bad('Notas da versão devem ter no máximo 4000 caracteres.','otaNotes');
+ const rolloutError=otaValidateRollout(v.rollout);
+ if(rolloutError)return bad(rolloutError,v.rollout?.mode==='percent'?'otaPercent':'otaRolloutAll');
+ return null;
+}
+function otaFormValues(){
+ const intOf=id=>{const raw=($(id)?.value||'').trim();return /^[0-9]+$/.test(raw)?Number(raw):NaN};
+ const mode=document.querySelector('input[name="otaRolloutMode"]:checked')?.value||'all';
+ return {channel:$('otaChannel')?.value||'stable',
+  package_name:($('otaPackageName')?.value||'').trim(),
+  version_name:($('otaVersionName')?.value||'').trim(),
+  version_code:intOf('otaVersionCode'),
+  apk_url:($('otaApkUrl')?.value||'').trim(),
+  sha256:($('otaSha256')?.value||'').trim().toLowerCase().replace(/\s+/g,''),
+  signature_sha256:($('otaSignatureSha256')?.value||'').trim().toLowerCase().replace(/\s+/g,''),
+  size_bytes:intOf('otaSizeBytes'),
+  notes:($('otaNotes')?.value||'').trim(),
+  mandatory:!!$('otaMandatory')?.checked,
+  rollout:{mode,percent:intOf('otaPercent'),
+   reseller_ids:Array.from(document.querySelectorAll('[data-ota-reseller]:checked')).map(n=>Number(n.value))}};
+}
+async function otaApplyResult(result,preserveDraft=true){
+ if(preserveDraft)captureWork();
+ // POST devolve {publication,history}; GET devolve o histórico direto.
+ const data=result?.history&&Array.isArray(result.history.publications)?result.history:result;
+ if(data&&Array.isArray(data.publications)){otaData=otaNormalize(data);renderUpdates();return}
+ otaData=otaNormalize(await api('android-ota'));
+ if(page==='updates')renderUpdates();
+}
+// Modos exclusivos da aba -> rolloutPercent+resellerGroupIds do backend.
+function otaRolloutPayload(ro){
+ if(ro.mode==='percent')return {rolloutPercent:ro.percent,resellerGroupIds:[]};
+ if(ro.mode==='resellers')return {rolloutPercent:100,resellerGroupIds:ro.reseller_ids};
+ return {rolloutPercent:100,resellerGroupIds:[]};
+}
+async function otaSubmitPublish(values){
+ const result=await api('android-ota',{action:'publish',channel:values.channel,
+  packageName:values.package_name,versionName:values.version_name,
+  versionCode:values.version_code,apkUrl:values.apk_url,sha256:values.sha256,
+  ...(values.signature_sha256?{signatureSha256:values.signature_sha256}:{}),
+  sizeBytes:values.size_bytes,notes:values.notes,mandatory:values.mandatory,
+  ...otaRolloutPayload(values.rollout)});
+ otaDraft=null;
+ await otaApplyResult(result,false);
+ tell('Versão '+values.version_name+' publicada no canal '+(otaChannelNames[values.channel]||values.channel)+'.');
+}
+function otaChannelHint(channel){
+ const current=otaCurrent(channel);
+ return current?'Publicada agora: '+current.version_name+' (versionCode '+num(current.version_code)+', pacote '+current.package_name+'). A nova versão precisa de versionCode maior que todos os já publicados neste canal/pacote.'
+  :'Nenhuma versão publicada neste canal.';
+}
+function otaChannelCard(channel){
+ const current=otaCurrent(channel);
+ const head='<div class="otaChannelHead"><div><span class="sectionLabel">CANAL '+(channel==='stable'?'ESTÁVEL':'PRÉVIA')+'</span>'+
+  '<h2>'+otaChannelNames[channel]+'</h2></div>'+
+  (current?'<span class="badge" data-status="active">Publicada</span>':'<span class="badge" data-status="pending">Sem publicação</span>')+'</div>';
+ if(!current)return '<section class="card otaChannel" data-channel="'+channel+'">'+head+
+  '<p class="subtle">Nenhuma versão publicada neste canal. Os aparelhos '+(channel==='stable'?'do canal estável':'de prévia')+' não recebem oferta de atualização.</p></section>';
+ return '<section class="card otaChannel" data-channel="'+channel+'">'+head+
+  '<p class="otaVersion">'+esc(current.version_name)+'<small>versionCode '+num(current.version_code)+
+  (current.mandatory?' · atualização obrigatória':'')+'</small></p>'+
+  '<div class="otaFacts"><div><small>Pacote</small><b>'+esc(current.package_name||'—')+'</b></div>'+
+  '<div><small>Liberação</small><b>'+esc(otaRolloutText(current))+'</b></div>'+
+  '<div><small>Tamanho do APK</small><b>'+esc(otaBytes(current.size_bytes))+'</b></div>'+
+  '<div><small>Publicada em</small><b>'+esc(fmtWhen(current.published_at)||'—')+'</b></div></div>'+
+  (current.notes?'<p class="otaNotes">'+esc(current.notes)+'</p>':'')+
+  '<p class="otaSha" title="SHA-256 do APK">SHA-256 '+esc(current.sha256||'—')+'</p>'+
+  '<div class="otaActions">'+
+  btn('Ajustar liberação','data-ota-action="rollout" data-ota-id="'+esc(current.id)+'"')+
+  btn('Copiar SHA-256','data-ota-action="copy-sha" data-ota-sha="'+esc(current.sha256||'')+'"')+
+  btn('Despublicar','data-ota-action="unpublish" data-ota-id="'+esc(current.id)+'" class="danger"')+
+  '</div></section>';
+}
+function otaReleaseRow(release){
+ const statusBadge=release.status==='published'?'active':release.status==='unpublished'||release.status==='rolled_back'?'blocked':'pending';
+ const current=otaCurrent(release.channel);
+ // Backend só reativa versão anterior à ativa (ou qualquer uma sem ativa).
+ const canRollback=!current||Number(release.version_code)<Number(current.version_code);
+ const actions=release.status==='published'
+  ?btn('Ajustar liberação','data-ota-action="rollout" data-ota-id="'+esc(release.id)+'"')+
+   btn('Despublicar','data-ota-action="unpublish" data-ota-id="'+esc(release.id)+'" class="danger"')
+  :canRollback?btn('Voltar para esta versão (rollback)','data-ota-action="rollback" data-ota-id="'+esc(release.id)+'"')
+  :'<span class="subtle">Retirada mais nova que a ativa: para oferecê-la de novo, publique um versionCode maior.</span>';
+ return '<article class="entry otaRelease"><div class="otaReleaseHead"><strong>'+
+  esc(otaChannelNames[release.channel]||release.channel)+' · '+esc(release.version_name)+'</strong>'+
+  '<span class="badge" data-status="'+statusBadge+'">'+esc(otaStatusNames[release.status]||release.status||'')+'</span></div>'+
+  '<div class="otaMeta"><span>versionCode '+num(release.version_code)+'</span><span>'+esc(release.package_name||'')+'</span><span>'+esc(otaBytes(release.size_bytes))+'</span>'+
+  '<span>'+esc(otaRolloutText(release))+'</span>'+(release.mandatory?'<span>Obrigatória</span>':'')+
+  (release.published_at?'<span>Publicada em '+esc(fmtWhen(release.published_at))+'</span>':'')+
+  (release.created_by?'<span>Por '+esc(release.created_by)+'</span>':'')+'</div>'+
+  (release.notes?'<p class="otaNotes">'+esc(release.notes)+'</p>':'')+
+  '<p class="otaSha">SHA-256 '+esc(release.sha256||'—')+'</p>'+
+  '<div class="otaActions">'+actions+
+  btn('Copiar SHA-256','data-ota-action="copy-sha" data-ota-sha="'+esc(release.sha256||'')+'"')+'</div></article>';
+}
+function drawUpdates(epoch){
+ $('page').innerHTML='<div class="stack">'+heading('Atualizações','Publicação do aplicativo Android nos canais estável e prévia.')+
+  '<div id="otaBody" class="stack" aria-live="polite"><p class="card">Carregando versões publicadas…</p></div></div>';
+ api('android-ota').then(data=>{
+  if(epoch!==version||!$('otaBody'))return;
+  otaData=otaNormalize(data);renderUpdates();
+ }).catch(err=>{
+  if(epoch!==version||!$('otaBody'))return;
+  $('otaBody').innerHTML='<section class="card stack"><p data-error>'+esc(err.status===403?
+   'Acesso restrito ao administrador.':err.message)+'</p>'+
+   '<p class="subtle">Não foi possível consultar as versões publicadas agora. Nenhuma alteração foi feita.</p>'+
+   btn('Tentar novamente','id="otaRetry"')+'</section>';
+  $('otaRetry').onclick=()=>drawUpdates(version);
+ });
+}
+function renderUpdates(){
+ const body=$('otaBody');if(!body)return;
+ const draft=otaDraft||{};
+ const mode=draft.rollout_mode||'all';
+ const selectedResellers=new Set((draft.reseller_ids||[]).map(String));
+ const resellerChecks=groups.length?groups.map(g=>
+  '<label class="otaCheck"><input type="checkbox" data-ota-reseller value="'+esc(g.id)+'"'+
+  (selectedResellers.has(String(g.id))?' checked':'')+'><span>'+esc(g.name||('Revenda '+g.id))+'</span></label>').join('')
+  :'<p class="subtle">Nenhuma revenda cadastrada.</p>';
+ const releases=otaReleases().slice().sort((a,b)=>
+  (Number(b.created_at)||0)-(Number(a.created_at)||0)||Number(b.version_code)-Number(a.version_code));
+ const events=Array.isArray(otaData?.history)?otaData.history:[];
+ body.innerHTML=(otaData?.envOverride?'<section class="card stack" role="alert"><p data-error>'+
+  '<b>Override manual do ambiente ativo:</b> as variáveis ANDROID_LATEST_* estão vencendo a '+
+  'publicação do canal estável — publicar aqui não muda a oferta estável até esse override '+
+  'ser limpo no servidor. O canal prévia não é afetado.</p></section>':'')+
+ '<div class="otaChannels">'+otaChannelCard('stable')+otaChannelCard('preview')+'</div>'+
+ '<section class="card stack"><div><span class="sectionLabel">NOVA VERSÃO</span><h2>Publicar atualização</h2>'+
+ '<p class="subtle">A versão só é oferecida aos aparelhos depois da publicação. Confira pacote, assinatura e versionCode do APK antes de publicar.</p></div>'+
+ '<form id="otaPublishForm" class="form otaForm" autocomplete="off"><div class="otaFormGrid">'+
+ '<label>Canal<select id="otaChannel">'+opt('stable','Estável — todos os clientes',draft.channel||'stable')+
+ opt('preview','Prévia — testes antes do estável',draft.channel||'stable')+'</select>'+
+ '<small id="otaChannelHint">'+esc(otaChannelHint(draft.channel||'stable'))+'</small></label>'+
+ '<label>Pacote do APK (packageName)<input id="otaPackageName" type="text" required maxlength="255" spellcheck="false" class="mono" placeholder="'+
+ ((draft.channel||'stable')==='preview'?esc(otaStablePackage+'.nativepreview…'):esc(otaStablePackage))+
+ '" value="'+esc(draft.package_name??((draft.channel||'stable')==='preview'?'':otaStablePackage))+'">'+
+ '<small>Precisa ser idêntico ao pacote do APK; prévia usa pacote próprio de teste.</small></label>'+
+ field('otaVersionName','Versão (versionName)','text','required maxlength="80" placeholder="Ex.: 2.1.0" value="'+esc(draft.version_name||'')+'"')+
+ field('otaVersionCode','versionCode','number','required min="1" max="2100000000" step="1" inputmode="numeric" placeholder="Ex.: 42" value="'+esc(draft.version_code||'')+'"')+
+ field('otaSizeBytes','Tamanho do APK (bytes)','number','required min="1" step="1" inputmode="numeric" placeholder="Ex.: 5242880" value="'+esc(draft.size_bytes||'')+'"')+
+ '<label class="otaWide">URL do APK (HTTPS)<input id="otaApkUrl" type="url" required maxlength="2048" inputmode="url" spellcheck="false" placeholder="https://…/WhoVision.apk" value="'+esc(draft.apk_url||'')+'"></label>'+
+ '<label class="otaWide">SHA-256 do APK<input id="otaSha256" type="text" required maxlength="64" spellcheck="false" class="mono" placeholder="64 caracteres hexadecimais" value="'+esc(draft.sha256||'')+'">'+
+ '<small>Confira com o hash do arquivo publicado; o aplicativo recusa APK com hash diferente.</small></label>'+
+ '<label class="otaWide">SHA-256 da assinatura (opcional)<input id="otaSignatureSha256" type="text" maxlength="64" spellcheck="false" class="mono" placeholder="64 caracteres hexadecimais do certificado" value="'+esc(draft.signature_sha256||'')+'"></label>'+
+ '<label class="otaWide">Notas da versão (obrigatório)<textarea id="otaNotes" required maxlength="4000" rows="4" placeholder="O que muda nesta versão, em linguagem simples para o cliente.">'+esc(draft.notes||'')+'</textarea></label>'+
+ '</div><fieldset class="stack" style="border:0;padding:0;margin:0"><legend style="font-weight:700;margin-bottom:8px">Liberação</legend>'+
+ '<div class="otaRolloutModes">'+
+ '<label class="otaCheck"><input type="radio" id="otaRolloutAll" name="otaRolloutMode" value="all"'+(mode==='all'?' checked':'')+'><span><b>Todos</b><br><small>Todos os aparelhos do canal</small></span></label>'+
+ '<label class="otaCheck"><input type="radio" name="otaRolloutMode" value="percent"'+(mode==='percent'?' checked':'')+'><span><b>Percentual</b><br><small>Parte dos aparelhos, aos poucos</small></span></label>'+
+ '<label class="otaCheck"><input type="radio" name="otaRolloutMode" value="resellers"'+(mode==='resellers'?' checked':'')+'><span><b>Revendas</b><br><small>Só clientes das revendas escolhidas</small></span></label></div>'+
+ '<div id="otaPercentBox" '+(mode==='percent'?'':'hidden')+'><div class="otaPercentRow">'+
+ '<label>Percentual dos aparelhos<input id="otaPercentRange" type="range" min="1" max="100" step="1" value="'+esc(draft.percent||'10')+'"></label>'+
+ '<label>%<input id="otaPercent" type="number" min="1" max="100" step="1" inputmode="numeric" value="'+esc(draft.percent||'10')+'"></label></div>'+
+ '<small>O mesmo aparelho permanece sempre dentro ou fora da liberação ao aumentar o percentual.</small></div>'+
+ '<div id="otaResellersBox" '+(mode==='resellers'?'':'hidden')+'><div class="otaResellers">'+resellerChecks+'</div></div>'+
+ '</fieldset>'+
+ '<label class="otaCheck"><input type="checkbox" id="otaMandatory"'+(draft.mandatory?' checked':'')+'>'+
+ '<span><b>Atualização obrigatória</b><br><small>O aplicativo insiste na atualização. Use só para correção crítica.</small></span></label>'+
+ '<p id="otaPublishStatus" role="status" data-error></p>'+
+ '<button class="primary" id="otaPublish">Publicar versão</button></form></section>'+
+ '<section class="card stack"><div class="sectionHead"><div><span class="sectionLabel">HISTÓRICO</span><h2>Versões e rollback</h2></div>'+
+ '<small>'+num(releases.length)+' '+(releases.length===1?'versão registrada':'versões registradas')+'</small></div>'+
+ '<p class="subtle">Rollback volta a oferecer uma versão anterior a quem ainda não atualizou. Quem já instalou a versão nova não volta automaticamente (o Android não faz downgrade).</p>'+
+ '<div class="rows">'+(releases.map(otaReleaseRow).join('')||empty('Nenhuma versão registrada ainda. Publique a primeira acima.'))+'</div>'+
+ (events.length?'<h3>Registro de ações</h3><div class="rows">'+events.map(e=>
+  '<article class="entry"><strong>'+esc(otaEventNames[e.action]||e.action||'Ação')+' · '+
+  esc(otaChannelNames[e.channel]||e.channel||'')+(e.version_name?' · '+esc(e.version_name):'')+'</strong>'+
+  '<small>'+esc([e.actor,fmtWhen(e.created_at),e.detail].filter(Boolean).join(' · '))+'</small></article>').join('')+'</div>':'')+
+ '</section>';
+ $('otaChannel').onchange=()=>{
+  $('otaChannelHint').textContent=otaChannelHint($('otaChannel').value);
+  const pkg=$('otaPackageName');
+  if($('otaChannel').value==='preview'&&pkg.value.trim()===otaStablePackage){pkg.value='';pkg.placeholder=otaStablePackage+'.nativepreview…'}
+  if($('otaChannel').value==='stable'&&!pkg.value.trim()){pkg.value=otaStablePackage;pkg.placeholder=otaStablePackage}
+ };
+ for(const radio of document.querySelectorAll('input[name="otaRolloutMode"]'))
+  radio.onchange=()=>{
+   const value=document.querySelector('input[name="otaRolloutMode"]:checked')?.value;
+   $('otaPercentBox').hidden=value!=='percent';
+   $('otaResellersBox').hidden=value!=='resellers';
+  };
+ $('otaPercentRange').oninput=()=>{$('otaPercent').value=$('otaPercentRange').value};
+ $('otaPercent').oninput=()=>{const n=Number($('otaPercent').value);
+  if(Number.isSafeInteger(n)&&n>=1&&n<=100)$('otaPercentRange').value=String(n)};
+ $('otaSha256').onblur=()=>{$('otaSha256').value=$('otaSha256').value.trim().toLowerCase().replace(/\s+/g,'')};
+ $('otaSignatureSha256').onblur=()=>{$('otaSignatureSha256').value=$('otaSignatureSha256').value.trim().toLowerCase().replace(/\s+/g,'')};
+ $('otaPublishForm').onsubmit=e=>{
+  e.preventDefault();
+  const values=otaFormValues();
+  const current=otaCurrent(values.channel);
+  const invalid=otaValidateRelease(values,otaHighestCode(values.channel,values.package_name));
+  if(invalid){
+   $('otaPublishStatus').textContent=invalid.error;
+   $(invalid.field)?.focus();
+   return;
+  }
+  $('otaPublishStatus').textContent='';
+  const facts=[['Canal',otaChannelNames[values.channel]],['Pacote',values.package_name],['Versão',values.version_name+' (versionCode '+num(values.version_code)+')'],
+   ['Tamanho',otaBytes(values.size_bytes)],['Liberação',otaRolloutText(values)],
+   ['Obrigatória',values.mandatory?'Sim':'Não']];
+  modal('Publicar versão '+values.version_name,
+   '<div class="otaConfirmFacts">'+facts.map(([k,v])=>'<div><span>'+esc(k)+'</span><b>'+esc(v)+'</b></div>').join('')+'</div>'+
+   '<p class="otaNotes">'+esc(values.notes)+'</p>'+
+   (current?'<p>Substitui a versão publicada atual ('+esc(current.version_name)+') neste canal.</p>':'')+
+   (values.mandatory?'<p data-error>Atualização obrigatória: o aplicativo vai insistir até o cliente atualizar.</p>':'')+
+   (otaData?.envOverride&&values.channel==='stable'?'<p data-error>Override manual do ambiente ativo: esta publicação estável só passa a ser oferecida depois de limpar ANDROID_LATEST_* no servidor.</p>':''),
+   'Publicar agora',async()=>{await otaSubmitPublish(values)});
+ };
+}
+function otaFindRelease(id){return otaReleases().find(r=>String(r.id)===String(id))||null}
+async function otaButton(button){
+ const action=button.dataset.otaAction;
+ try{
+  if(action==='copy-sha'){await clipboard(button.dataset.otaSha||'');return}
+  const release=otaFindRelease(button.dataset.otaId);
+  if(!release)return;
+  const label=(otaChannelNames[release.channel]||release.channel)+' '+release.version_name;
+  if(action==='unpublish'){
+   modal('Despublicar '+label,
+    '<p>Os aparelhos param de receber a oferta desta versão. Quem já instalou mantém a versão normalmente.</p>',
+    'Despublicar',async()=>{
+     await otaApplyResult(await api('android-ota',{action:'unpublish',id:release.id}));
+     tell('Versão '+release.version_name+' despublicada.');
+    });
+   return;
+  }
+  if(action==='rollback'){
+   const current=otaCurrent(release.channel);
+   modal('Rollback para '+label,
+    '<p>Esta versão volta a ser a oferecida no canal '+(otaChannelNames[release.channel]||release.channel)+
+    (current?' no lugar de '+esc(current.version_name):'')+'.</p>'+
+    '<p>Quem já instalou uma versão mais nova <b>não</b> volta automaticamente: o Android não faz downgrade. O rollback protege quem ainda não atualizou.</p>',
+    'Fazer rollback',async()=>{
+     await otaApplyResult(await api('android-ota',{action:'rollback',id:release.id}));
+     tell('Rollback concluído: '+release.version_name+' voltou a ser oferecida.');
+    });
+   return;
+  }
+  if(action==='rollout'){
+   // Editor no modelo do backend: percentual (0–100) E revendas
+   // (vazio = todas) combinam; 0% pausa a oferta desta versão.
+   const ro=release.rollout||{mode:'all',percent:100,reseller_ids:[]};
+   const selected=new Set((Array.isArray(ro.reseller_ids)?ro.reseller_ids:[]).map(String));
+   modal('Liberação de '+label,
+    '<label>Percentual dos aparelhos (0 a 100)<input id="otaRolloutEditPercent" type="number" min="0" max="100" step="1" inputmode="numeric" value="'+esc(ro.percent??100)+'">'+
+    '<small>100 = todos; 0 = ninguém recebe esta versão (quem está fora pode receber a anterior substituída). O mesmo aparelho permanece dentro ao aumentar.</small></label>'+
+    '<fieldset class="stack" style="border:0;padding:0;margin:0"><legend style="font-weight:700;margin-bottom:8px">Revendas (nenhuma marcada = todas)</legend>'+
+    '<div class="otaResellers">'+
+    (groups.length?groups.map(g=>'<label class="otaCheck"><input type="checkbox" data-ota-edit-reseller value="'+esc(g.id)+'"'+
+     (selected.has(String(g.id))?' checked':'')+'><span>'+esc(g.name||('Revenda '+g.id))+'</span></label>').join('')
+     :'<p class="subtle">Nenhuma revenda cadastrada.</p>')+'</div></fieldset>',
+    'Salvar liberação',async()=>{
+     const raw=($('otaRolloutEditPercent')?.value||'').trim();
+     const percent=/^[0-9]+$/.test(raw)?Number(raw):NaN;
+     if(!Number.isSafeInteger(percent)||percent<0||percent>100)
+      throw Error('Percentual de liberação deve ser um inteiro entre 0 e 100.');
+     const resellerGroupIds=Array.from(document.querySelectorAll('[data-ota-edit-reseller]:checked')).map(n=>Number(n.value));
+     await otaApplyResult(await api('android-ota',{action:'rollout',id:release.id,
+      rolloutPercent:percent,resellerGroupIds}));
+     tell('Liberação atualizada.');
+    });
+  }
+ }catch(err){tell(err.message)}
+}
+
 function drawResellers(epoch){
  const sw='<div class="switch" aria-label="Financeiro">'+btn('Revendedores','data-finance="network" aria-pressed="'+(resellerView==='network')+'"')+
   btn('Extrato','data-finance="history" aria-pressed="'+(resellerView==='history')+'"')+'</div>';
@@ -1686,6 +2116,7 @@ document.addEventListener('click',e=>{
   handlers[b.dataset.clientAction]?.();return
  }
  if(b.dataset.settingsAction){settingsButton(b);return}
+ if(b.dataset.otaAction){otaButton(b);return}
  if(b.dataset.finance){if(resellerView===b.dataset.finance)return;resellerView=b.dataset.finance;pushHistory();draw();return}
  if(b.dataset.historyPage){historyPage+=Number(b.dataset.historyPage);draw();return}
  if(b.dataset.delegate){
