@@ -218,6 +218,16 @@ public class NativeParityTest {
         assertEquals("provider", NativeParity.validOrder("live", "m3u", "az"));
     }
 
+    @Test public void heroArtBoxWholeWithoutCrop() {
+        // v18: caixa 16:9 full-bleed — backdrop inteiro via
+        // FIT_CENTER, nunca cortado nem maior que o hero.
+        assertEquals(203, NativeParity.heroArtBoxHeightDp(360, 540));
+        assertEquals(540, NativeParity.heroArtBoxHeightDp(1920, 540));
+        assertEquals(158, NativeParity.heroArtBoxHeightDp(280, 400));
+        assertTrue(NativeParity.heroArtBoxHeightDp(360, 540)
+            <= NativeParity.heroHeightDp(360, 740, false));
+    }
+
     @Test public void heroBadgeAndCarouselWrap() {
         // Badge da captura + chip Filme/Série separado na UI.
         assertEquals("TOP 1 DA SEMANA", NativeParity.heroBadge(1, false));

@@ -87,8 +87,9 @@ check("clipRect" in rank and "rankColumnDp" in main
       "numero vazado em coluna reservada e clipada, sem invadir capa/titulo")
 
 # Capas inteiras 2:3 sem crop, aquecidas, cache/qualidade
-check(main.count("CENTER_CROP") == 1 and "CENTER_CROP" not in poster + player,
-      "so o backdrop do hero preenche full-bleed; capa nunca recorta")
+check("ScaleType.CENTER_CROP" not in main + poster + player
+      and "heroArtBoxHeightDp" in main and "heroArtBoxHeightDp" in parity,
+      "v18: arte do hero inteira sem crop/deslocamento (zero CENTER_CROP)")
 check("FIT_CENTER" in poster, "capa inteira FIT_CENTER")
 check("posterHeight" in poster, "capa 2:3")
 check("void warm(" in images and "warmArt" in main, "aquecimento de capas")
@@ -231,6 +232,26 @@ check("H2" not in main and "MaxPro" not in main and "MaxPro" not in replica,
       "replica B: sem marca H2/MaxPro nas telas do escopo")
 check("contentColumns" in replica and "rowCardWidthDp" in replica,
       "replica B: grade/colecoes com largura exata sem corte")
+
+# v18 Frente A: mesmo WhoVision nativo (sem WebView, sem versao
+# reduzida), pacote preview2, nav referencia, busca global real
+check("versionCode 18" in gradle and "nativepreview2" in gradle
+      and "online.whovision.tv" in gradle,
+      "v18: versionCode 18 no mesmo pacote nativepreview2")
+all_java = "".join(p.read_text(encoding="utf-8") for p in JAVA.glob("*.java"))
+check("android.webkit" not in all_java and "new WebView" not in all_java,
+      "mesmo aplicativo nativo: zero WebView, so Views Android")
+check('"Início","Ao vivo","Filmes","Séries","Futebol"' in main
+      and "avatarMenu" in main and '"Minha lista"' in main,
+      "nav inferior 5 destinos da referencia, Minha lista via avatar")
+check("runGlobalSearch" in main and "Buscando" in main
+      and '"movie","series","live"' in main
+      and "globalSearchDialog" in main and "Nova busca" in main,
+      "busca global real filmes+series+canais com loading e retry")
+check('"▶  Assistir"' in main and '"Detalhes"' in main
+      and "heroHeart" in main and "heroDot" in main
+      and '"CONTINUAR ASSISTINDO"' in main,
+      "hero Assistir/Detalhes/coracao/dots e Continuar paisagem")
 
 if failures:
     print(f"\n{len(failures)} invariante(s) quebrada(s)")

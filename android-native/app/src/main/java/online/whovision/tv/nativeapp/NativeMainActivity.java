@@ -937,12 +937,11 @@ public final class NativeMainActivity extends Activity {
         Button go=button("⌕ Buscar",true,()->{
             String term=input.getText().toString().trim();
             if(term.isEmpty()){input.setError("Informe um título");return;}
+            if(settingsBusy){Toast.makeText(this,
+                "Aguarde a operação atual terminar e tente de novo.",
+                Toast.LENGTH_SHORT).show();return;}
             dialog.dismiss();
-            settingRequest(s,()->{JSONArray[] result=new JSONArray[3];
-                String[] kinds={"movie","series","live"};
-                for(int n=0;n<3;n++)try{result[n]=api.search(s,kinds[n],term);}
-                    catch(Exception ignored){}
-                return result;},result->globalSearchResults(s,term,result));});
+            runGlobalSearch(s,term);});
         actions.addView(go,new LinearLayout.LayoutParams(0,dp(52),1));
         Button back=button("Voltar",false,dialog::dismiss);
         LinearLayout.LayoutParams bp=new LinearLayout.LayoutParams(0,dp(52),1);bp.leftMargin=dp(8);
@@ -955,6 +954,35 @@ public final class NativeMainActivity extends Activity {
             dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
             dialog.getWindow().setLayout(
                 Math.min(getResources().getDisplayMetrics().widthPixels-dp(28),dp(560)),-2);}
+    }
+    /** Busca global real (lupa do header): filmes + séries + canais
+     *  da lista autorizada em paralelo, com tela de carregamento
+     *  imediata — nunca dialog fechado sem retorno. Falha de uma
+     *  seção não derruba as outras (seção nula = erro com retry). */
+    private void runGlobalSearch(NativeApi.Session s,String term){
+        if(session!=s||settingsBusy)return;collectionOpen=true;showShell();
+        mainArea.removeAllViews();gap(mainArea,8);
+        mainArea.addView(text("Resultados da busca",tv?27:23,WHITE,true));
+        gap(mainArea,10);
+        LinearLayout wait=linear(LinearLayout.HORIZONTAL);
+        wait.setGravity(Gravity.CENTER_VERTICAL);
+        wait.addView(new android.widget.ProgressBar(this),
+            new LinearLayout.LayoutParams(dp(34),dp(34)));
+        TextView searching=text("Buscando “"+term+"” em filmes, séries e canais…",
+            15,MUTED,false);
+        LinearLayout.LayoutParams sp=new LinearLayout.LayoutParams(0,-2,1);
+        sp.leftMargin=dp(12);wait.addView(searching,sp);
+        mainArea.addView(wait);
+        settingRequest(s,()->{JSONArray[] result=new JSONArray[3];
+            String[] kinds={"movie","series","live"};
+            Thread[] threads=new Thread[3];
+            for(int n=0;n<3;n++){final int index=n;
+                threads[n]=new Thread(()->{
+                    try{result[index]=api.search(s,kinds[index],term);}
+                    catch(Exception ignored){}});
+                threads[n].start();}
+            for(Thread thread:threads)thread.join();
+            return result;},result->globalSearchResults(s,term,result));
     }
     private void globalSearchResults(NativeApi.Session s,String term,JSONArray[] rows){
         if(session!=s)return;collectionOpen=true;showShell();
@@ -983,7 +1011,9 @@ public final class NativeMainActivity extends Activity {
             boolean live=n==2;
             if(live){
                 for(int i=0;i<list.length();i++){JSONObject item=list.optJSONObject(i);if(item==null)continue;
-                    LinearLayout card=posterCard(item,dp(320),true,i);
+                    // Sem número de canal: a busca não é a grade do
+                    // Ao vivo (pageStack de outra aba deslocaria o nº).
+                    LinearLayout card=posterCard(item,dp(320),true,-1);
                     card.setOnClickListener(v->openLive(item));
                     sections.addView(card,new LinearLayout.LayoutParams(-1,-2));gap(sections,6);}
             }else{
@@ -999,8 +1029,23 @@ public final class NativeMainActivity extends Activity {
                     sections.addView(row);gap(sections,9);}
             }
         }
-        gap(sections,10);sections.addView(button("Voltar",false,()->{collectionOpen=false;showShell();load();}),
-            new LinearLayout.LayoutParams(dp(tv?240:200),dp(50)));
+        boolean anyFailed=false;
+        for(JSONArray row:rows)if(row==null)anyFailed=true;
+        gap(sections,10);
+        LinearLayout actions=linear(LinearLayout.HORIZONTAL);
+        if(anyFailed){
+            Button retry=button("Tentar novamente",true,
+                ()->runGlobalSearch(s,term));
+            actions.addView(retry,new LinearLayout.LayoutParams(0,dp(50),1));}
+        Button again=button("⌕ Nova busca",!anyFailed,this::globalSearchDialog);
+        LinearLayout.LayoutParams againParams=new LinearLayout.LayoutParams(0,dp(50),1);
+        if(anyFailed)againParams.leftMargin=dp(8);
+        actions.addView(again,againParams);
+        Button back=button("Voltar",false,
+            ()->{collectionOpen=false;showShell();load();});
+        LinearLayout.LayoutParams backParams=new LinearLayout.LayoutParams(0,dp(50),1);
+        backParams.leftMargin=dp(8);actions.addView(back,backParams);
+        sections.addView(actions);
     }
     /** Minha lista: real tab with Favoritos + Continuar assistindo of
      *  the active profile, reusing the same cloud collection data as
@@ -1076,8 +1121,8 @@ public final class NativeMainActivity extends Activity {
             for(JSONObject item:missing){
                 try{JSONObject info=api.metadata(s,item);
                     String name=info.optString("title",info.optString("name"));
-                    String poster=art(info,false);
-                    String backdrop=art(info,true);
+                    String poster=info.optString("poster",info.optString("backdrop"));
+                    String backdrop=info.optString("backdrop");
                     if(!name.trim().isEmpty()||!NativeImages.allowed(poster).isEmpty()){
                         collectionEnriched.put(collectionKey(item),NativeApi.json(
                             "name",name,"poster_url",poster,"backdrop_url",backdrop));
@@ -1135,7 +1180,7 @@ public final class NativeMainActivity extends Activity {
         heading.addView(text(NativeReplicaB.sectionLabel(title.toUpperCase(java.util.Locale.forLanguageTag("pt-BR")),rows.length()),tv?21:17,WHITE,true));
         sections.addView(heading);gap(sections,8);
         if(rows.length()==0){sections.addView(text(emptyText,14,MUTED,false));return;}
-        warmArt(rows,"progress".equals(kind));
+        warmArt(rows);
         if("progress".equals(kind)){
             HorizontalScrollView rail=new HorizontalScrollView(this);
             rail.setHorizontalScrollBarEnabled(false);rail.setClipChildren(true);
@@ -1400,14 +1445,14 @@ public final class NativeMainActivity extends Activity {
         buildHeroItems(payload,movies,series);
         if(!heroItems.isEmpty()&&NativeParity.homeSectionAllowed("hero",false))addHero(sections);
         else gap(sections,tv?140:80); // sem hero: nada sob o overlay
-        warmArt(movies);warmArt(series);warmHeroArt();
+        warmArt(movies);warmArt(series);
         if(profiles!=null&&session!=null){
             JSONArray cont=enrichContinue(profiles.items("progress",profile,session.parentalUnlocked()),payload);
             JSONArray visible=new JSONArray();
             for(int i=0;i<cont.length();i++){JSONObject item=cont.optJSONObject(i);
                 if(item!=null&&NativeParity.continueCardVisible(item.optString("name"),NativeImages.allowed(art(item,true))))visible.put(item);}
             if(NativeParity.homeSectionAllowed("continue",visible.length()>0)){
-                warmArt(visible,true);addContinueRail(sections,visible);
+                warmArt(visible);addContinueRail(sections,visible);
             }
             enrichContinueAsync(cont);
         }
@@ -1477,8 +1522,8 @@ public final class NativeMainActivity extends Activity {
         if(target!=null)target.requestFocus();
     }
     /** Hero full-bleed da captura: a arte real ocupa do topo até o
-     *  Continuar (backdrop preenche a caixa; capa 2:3 de reserva fica
-     *  INTEIRA, FIT_CENTER, sem recorte), logo/busca/avatar flutuam
+     *  Continuar (arte real INTEIRA, FIT_CENTER, sem crop nem
+     *  deslocamento), logo/busca/avatar flutuam
      *  sobre ela (overlay do shell) e a cópia vive na faixa inferior
      *  sobre o scrim: badge TOP N DA SEMANA + chip Filme/Série,
      *  título grande, ano · categoria, Assistir roxo/Detalhes/
@@ -1495,26 +1540,25 @@ public final class NativeMainActivity extends Activity {
         hero.setBackground(cinema);hero.setClipChildren(true);
         int heroHeight=dp(NativeParity.heroArtHeightDp(widthDp(),
             getResources().getConfiguration().screenHeightDp,tv));
-        // Backdrop real preenche o hero inteiro; sem backdrop, a capa
-        // 2:3 entra inteira ancorada no topo (nunca recortada).
-        java.util.List<String> heroChain=artChain(item,true);
-        boolean hasBackdrop=false;
-        for(String key:new String[]{"backdrop_thumb","backdrop_url","backdrop"})
-            if(!NativeImages.allowed(item.optString(key)).isEmpty())hasBackdrop=true;
+        // Arte INTEIRA sem crop e sem deslocamento (v18): backdrop
+        // real em caixa full-bleed 16:9 ancorada no topo com
+        // FIT_CENTER; sem backdrop, a capa 2:3 entra inteira na
+        // mesma caixa. Nada de CENTER_CROP cortando as laterais.
+        String backdropArt="";
+        for(String key:new String[]{"backdrop_thumb","backdrop_url","backdrop"}){
+            String src=item.optString(key);
+            if(!NativeImages.allowed(src).isEmpty()){backdropArt=src;break;}}
         ImageView backdrop=new ImageView(this);
         backdrop.setContentDescription(null);
         android.widget.FrameLayout.LayoutParams artParams;
-        if(hasBackdrop){
-            backdrop.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            artParams=new android.widget.FrameLayout.LayoutParams(-1,heroHeight);
-        }else{
-            backdrop.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            artParams=new android.widget.FrameLayout.LayoutParams(-1,
-                dp(Math.round(Math.max(widthDp(),280)*9.0/16.0)));
-        }
+        backdrop.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        artParams=new android.widget.FrameLayout.LayoutParams(-1,
+            dp(NativeParity.heroArtBoxHeightDp(widthDp(),
+                NativeParity.heroArtHeightDp(widthDp(),
+                    getResources().getConfiguration().screenHeightDp,tv))));
+        images.show(backdrop,backdropArt.isEmpty()?art(item,true):backdropArt);
         artParams.gravity=Gravity.TOP|Gravity.CENTER_HORIZONTAL;
         hero.addView(backdrop,artParams);
-        images.show(backdrop,heroChain,NativeArtwork.Role.BACKDROP);
         View scrim=new View(this);
         scrim.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
             new int[]{0x73090510,0x00090510,0x00090510,0x8c090510,0xff090910}));
@@ -1687,7 +1731,7 @@ public final class NativeMainActivity extends Activity {
         JSONArray out=new JSONArray();
         for(int i=0;i<rows.length();i++){
             JSONObject item=rows.optJSONObject(i);if(item==null)continue;
-            if(NativeParity.continueCardVisible(item.optString("name"),NativeImages.allowed(art(item,true),true))){out.put(item);continue;}
+            if(NativeParity.continueCardVisible(item.optString("name"),NativeImages.allowed(art(item,false)))){out.put(item);continue;}
             JSONObject found=null;
             for(JSONObject p:payload){JSONArray items=NativeApi.array(p,"items");
                 for(int j=0;j<items.length()&&found==null;j++){JSONObject candidate=items.optJSONObject(j);
@@ -1695,7 +1739,7 @@ public final class NativeMainActivity extends Activity {
             if(found==null){
                 JSONObject known=continueEnriched.get(item.optString("kind")+":"+NativeApi.homeIdentity(item)+":"+item.optInt("seq",0));
                 if(known!=null)try{JSONObject merged=new JSONObject(item.toString());
-                    merged.put("name",known.optString("name"));merged.put("poster_url",known.optString("poster_url"));merged.put("backdrop_url",known.optString("backdrop_url"));
+                    merged.put("name",known.optString("name"));merged.put("poster_url",known.optString("poster_url"));
                     if(known.optInt("_season",0)>0)merged.put("_season",known.optInt("_season"));
                     if(known.optInt("_episode",0)>0)merged.put("_episode",known.optInt("_episode"));
                     out.put(merged);continue;}catch(JSONException ignored){}
@@ -1733,7 +1777,7 @@ public final class NativeMainActivity extends Activity {
         java.util.List<JSONObject> missing=new java.util.ArrayList<>();
         for(int i=0;i<rows.length()&&missing.size()<8;i++){
             JSONObject item=rows.optJSONObject(i);if(item==null)continue;
-            if(NativeParity.continueCardVisible(item.optString("name"),NativeImages.allowed(art(item,true),true)))continue;
+            if(NativeParity.continueCardVisible(item.optString("name"),NativeImages.allowed(art(item,false))))continue;
             String kind=item.optString("kind");
             if(!"movie".equals(kind)&&!"series".equals(kind)
                     &&!"episode".equals(kind))continue;
@@ -1745,7 +1789,7 @@ public final class NativeMainActivity extends Activity {
             boolean changed=false;
             for(JSONObject item:missing){
                 try{
-                    String name="",poster="",backdrop="";int season=0,episode=0;
+                    String name="",poster="";int season=0,episode=0;
                     if("episode".equals(item.optString("kind"))){
                         // Episodio: nome/capa da serie real (Xtream pelo
                         // series_id; M3U pela lista de episodios do seq)
@@ -1756,12 +1800,14 @@ public final class NativeMainActivity extends Activity {
                                 "kind","series","category",item.optString("category"),
                                 "id",item.optString("series_id")));
                             name=info.optString("title",info.optString("name"));
-                            poster=art(info,false);backdrop=art(info,true);
+                            poster=info.optString("poster",info.optString("backdrop"));
                         }else{
                             JSONObject payload=api.episodes(s,item);
                             name=payload.optString("series_name",
                                 payload.optString("name",payload.optString("title")));
-                            poster=art(payload,false);backdrop=art(payload,true);
+                            poster=payload.optString("poster",
+                                payload.optString("backdrop",
+                                payload.optString("poster_url")));
                             JSONArray episodeRows=NativeApi.array(payload,"episodes","items");
                             for(int j=0;j<episodeRows.length();j++){
                                 JSONObject row=episodeRows.optJSONObject(j);
@@ -1773,22 +1819,17 @@ public final class NativeMainActivity extends Activity {
                                     episode=row.optInt("episode",row.optInt("episode_num",0));
                                     if(name.trim().isEmpty())
                                         name=row.optString("series_name",row.optString("name"));
-                                    // Still do episodio so como paisagem
-                                    // do Continuar, nunca como capa 2:3.
-                                    if(NativeImages.allowed(backdrop,true).isEmpty())
-                                        backdrop=art(row,true);
+                                    if(NativeImages.allowed(poster).isEmpty())
+                                        poster=art(row,true);
                                     break;}}
                         }
                     }else{
                         JSONObject info=api.metadata(s,item);
                         name=info.optString("title",info.optString("name"));
-                        poster=art(info,false);backdrop=art(info,true);
+                        poster=info.optString("poster",info.optString("backdrop"));
                     }
-                    if(!name.trim().isEmpty()
-                            &&(!NativeImages.allowed(poster).isEmpty()
-                                ||!NativeImages.allowed(backdrop,true).isEmpty())){
-                        JSONObject enriched=NativeApi.json("name",name,
-                            "poster_url",poster,"backdrop_url",backdrop);
+                    if(!name.trim().isEmpty()&&!NativeImages.allowed(poster).isEmpty()){
+                        JSONObject enriched=NativeApi.json("name",name,"poster_url",poster);
                         if(season>0)enriched.put("_season",season);
                         if(episode>0)enriched.put("_episode",episode);
                         continueEnriched.put(item.optString("kind")+":"+NativeApi.homeIdentity(item)+":"+item.optInt("seq",0),
@@ -1827,7 +1868,7 @@ public final class NativeMainActivity extends Activity {
         image.setScaleType(ImageView.ScaleType.FIT_CENTER);
         image.setContentDescription(null);
         artFrame.addView(image,new android.widget.FrameLayout.LayoutParams(-1,-1));
-        images.show(image,artChain(item,true),NativeArtwork.Role.BACKDROP);
+        images.show(image,art(item,true));
         TextView playMark=text("▶",18,WHITE,true);playMark.setGravity(Gravity.CENTER);
         playMark.setPadding(dp(11),dp(7),dp(11),dp(7));
         playMark.setBackground(bg(0xaa241a3d,PURPLE,999));
@@ -1926,63 +1967,12 @@ public final class NativeMainActivity extends Activity {
         }
         gap(sections,18);
     }
-    private void warmArt(JSONArray rows){warmArt(rows,false);}
-    /** Warm the whole real chain per title (not just the first URL):
-     *  if the first source is broken the fallback is already cached
-     *  when the rail/hero paints. Wide warms hero/continuar backdrops. */
-    private void warmArt(JSONArray rows,boolean wide){
-        if(rows==null)return;
-        java.util.List<java.util.List<String>> chains=new java.util.ArrayList<>();
-        java.util.List<java.util.List<String>> logos=new java.util.ArrayList<>();
-        for(int i=0;i<rows.length();i++){JSONObject item=rows.optJSONObject(i);
-            if(item==null)continue;
-            // Canal ao vivo aquece como logo: logo paisagem nao pode
-            // ser rejeitada pela regra de capa 2:3 no aquecimento.
-            if(!wide&&"live".equals(item.optString("kind")))logos.add(logoChain(item));
-            else chains.add(artChain(item,wide));}
-        images.warmChains(chains,wide?NativeArtwork.Role.BACKDROP:NativeArtwork.Role.POSTER);
-        images.warmChains(logos,NativeArtwork.Role.LOGO);
+    private void warmArt(JSONArray rows){
+        if(rows==null)return;java.util.List<String> urls=new java.util.ArrayList<>();
+        for(int i=0;i<rows.length();i++){JSONObject item=rows.optJSONObject(i);if(item!=null)urls.add(art(item,false));}
+        images.warm(urls);
     }
-    private void warmHeroArt(){
-        java.util.List<java.util.List<String>> chains=new java.util.ArrayList<>();
-        for(JSONObject item:heroItems)chains.add(artChain(item,true));
-        images.warmChains(chains,NativeArtwork.Role.BACKDROP);
-    }
-    /** Payload aliases for NativeArtwork.chain: dedicated poster and
-     *  backdrop fields, home snapshot art and the server verdicts.
-     *  Raw provider aliases the server stripped never reappear here. */
-    private java.util.Map<String,String> artFields(JSONObject item){
-        java.util.Map<String,String> fields=new java.util.HashMap<>();
-        if(item==null)return fields;
-        for(String key:new String[]{"thumb","poster_url","poster","cover","logo",
-                "tmdb_poster","backdrop_thumb","backdrop_url","backdrop",
-                "tmdb_backdrop","snapshot_logo","snapshot_backdrop",
-                "poster_source","backdrop_source"}){
-            String value=item.optString(key);
-            if(!value.isEmpty())fields.put(key,value);}
-        JSONObject snapshot=item.optJSONObject("snapshot");
-        if(snapshot!=null){
-            if(!fields.containsKey("snapshot_logo")&&!snapshot.optString("logo").isEmpty())
-                fields.put("snapshot_logo",snapshot.optString("logo"));
-            if(!fields.containsKey("snapshot_backdrop")&&!snapshot.optString("backdrop").isEmpty())
-                fields.put("snapshot_backdrop",snapshot.optString("backdrop"));}
-        return fields;
-    }
-    private java.util.List<String> artChain(JSONObject item,boolean wide){
-        java.util.List<String> chain=new java.util.ArrayList<>();
-        for(String src:NativeArtwork.chain(wide,artFields(item)))
-            if(!NativeImages.allowed(src,wide).isEmpty())chain.add(src);
-        return chain;
-    }
-    private java.util.List<String> logoChain(JSONObject item){
-        java.util.List<String> chain=new java.util.ArrayList<>();
-        for(String src:NativeArtwork.logoChain(artFields(item)))
-            if(!NativeImages.allowed(src).isEmpty())chain.add(src);
-        return chain;
-    }
-    private String art(JSONObject item,boolean wide){
-        java.util.List<String> chain=artChain(item,wide);
-        return chain.isEmpty()?"":chain.get(0);}
+    private String art(JSONObject item,boolean wide){String[] keys=wide?new String[]{"backdrop_thumb","backdrop_url","backdrop","thumb","poster_url","logo","poster","tmdb_poster"}:new String[]{"thumb","poster_url","poster","logo","cover","tmdb_poster"};for(String k:keys){String src=item.optString(k);if(!NativeImages.allowed(src).isEmpty())return src;}return "";}
     private LinearLayout posterCard(JSONObject item,int w,boolean live){
         return posterCard(item,w,live,-1);
     }
@@ -2002,10 +1992,10 @@ public final class NativeMainActivity extends Activity {
         ImageView image=live?new ImageView(this):new NativePosterImageView(this);
         image.setScaleType(ImageView.ScaleType.FIT_CENTER);
         image.setBackground(bg(0xff20182f,0,9));image.setClipToOutline(true);image.setContentDescription(null);
-        java.util.List<String> artwork=live?logoChain(item):artChain(item,false);
-        if(live||!artwork.isEmpty()){
+        String artwork=art(item,false);
+        if(live||!NativeImages.allowed(artwork).isEmpty()){
             card.addView(image,new LinearLayout.LayoutParams(live?dp(tv?76:60):-1,live?dp(tv?48:38):-2));
-            images.show(image,artwork,live?NativeArtwork.Role.LOGO:NativeArtwork.Role.POSTER);
+            images.show(image,artwork);
         }else{
             android.widget.FrameLayout frame=new android.widget.FrameLayout(this);
             frame.setBackground(bg(0xff241a3d,EDGE,9));frame.setClipChildren(true);
@@ -2422,7 +2412,7 @@ public final class NativeMainActivity extends Activity {
         LinearLayout head=linear(LinearLayout.HORIZONTAL);head.setGravity(Gravity.CENTER_VERTICAL);
         ImageView logo=new ImageView(this);logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
         logo.setBackground(bg(0xff20182f,0,10));logo.setClipToOutline(true);
-        images.show(logo,logoChain(livePreviewItem),NativeArtwork.Role.LOGO);
+        images.show(logo,art(livePreviewItem,false));
         head.addView(logo,new LinearLayout.LayoutParams(dp(tv?92:68),dp(tv?58:44)));
         LinearLayout headCopy=linear(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams hcp=new LinearLayout.LayoutParams(0,-2,1);hcp.leftMargin=dp(12);
@@ -2459,7 +2449,7 @@ public final class NativeMainActivity extends Activity {
             livePreviewCategory.setText(secondary);
             livePreviewCategory.setVisibility(secondary.isEmpty()?View.GONE:View.VISIBLE);
         }
-        if(livePreviewArt!=null)images.show(livePreviewArt,logoChain(item),NativeArtwork.Role.LOGO);
+        if(livePreviewArt!=null)images.show(livePreviewArt,art(item,false));
         if(livePreviewGuide!=null)livePreviewGuide.setText("Consultando programação…");
         if(livePreviewNext!=null)livePreviewNext.setText("");
         if(livePreviewBar!=null)livePreviewBar.setProgress(0);
@@ -2652,10 +2642,10 @@ public final class NativeMainActivity extends Activity {
         ImageView backdrop=new ImageView(this);backdrop.setScaleType(ImageView.ScaleType.FIT_CENTER);
         backdrop.setBackgroundColor(0xff05050a);backdrop.setClipToOutline(true);
         backdrop.setContentDescription(null);
-        java.util.List<String> wide=artChain(item,true);
+        String wide=art(item,true);
         int heroHeight=dp(NativeFrenteC.detailsHeroHeightDp(dialogWidthDp,tv));
-        if(wide.isEmpty())backdrop.setVisibility(View.GONE);
-        else images.show(backdrop,wide,NativeArtwork.Role.BACKDROP);
+        if(NativeImages.allowed(wide).isEmpty())backdrop.setVisibility(View.GONE);
+        else images.show(backdrop,wide);
         content.addView(backdrop,new LinearLayout.LayoutParams(-1,heroHeight));
         LinearLayout body=linear(LinearLayout.VERTICAL);
         body.setPadding(dp(tv?26:18),dp(18),dp(tv?26:18),dp(22));
@@ -2663,10 +2653,10 @@ public final class NativeMainActivity extends Activity {
         LinearLayout head=linear(LinearLayout.HORIZONTAL);head.setGravity(Gravity.TOP);
         ImageView poster=new NativePosterImageView(this);poster.setScaleType(ImageView.ScaleType.FIT_CENTER);
         poster.setBackground(bg(0xff05050a,EDGE,14));poster.setClipToOutline(true);
-        java.util.List<String> cover=artChain(item,false);
+        String cover=art(item,false);
         int posterWidth=dp(NativeFrenteC.detailsPosterWidthDp(widthDp(),tv));
-        if(posterWidth==0||cover.isEmpty())poster.setVisibility(View.GONE);
-        else images.show(poster,cover,NativeArtwork.Role.POSTER);
+        if(posterWidth==0||NativeImages.allowed(cover).isEmpty())poster.setVisibility(View.GONE);
+        else images.show(poster,cover);
         head.addView(poster,new LinearLayout.LayoutParams(posterWidth,
             NativeDisplay.posterHeight(Math.max(posterWidth,1))));
         LinearLayout copy=linear(LinearLayout.VERTICAL);
@@ -2777,19 +2767,12 @@ public final class NativeMainActivity extends Activity {
                         if(!realTitle.trim().isEmpty())title.setText(realTitle.trim());
                         fillMetaChips(chipsRow,info,item);
                         addCastRail(castBox,info);
-                        // Lista primeiro, detalhes como próxima fonte
-                        // real: se o backdrop da lista quebrar, o do
-                        // detalhe entra sem trocar uma capa boa.
-                        java.util.List<String> wideChain=NativeArtwork.merge(
-                            artChain(item,true),artChain(info,true));
-                        if(!wideChain.isEmpty()){
-                            backdrop.setVisibility(View.VISIBLE);
-                            images.show(backdrop,wideChain,NativeArtwork.Role.BACKDROP);}
-                        java.util.List<String> coverChain=NativeArtwork.merge(
-                            artChain(item,false),artChain(info,false));
-                        if(!coverChain.isEmpty()&&posterWidth>0){
-                            poster.setVisibility(View.VISIBLE);
-                            images.show(poster,coverChain,NativeArtwork.Role.POSTER);}
+                        String realBackdrop=info.optString("backdrop");
+                        if(!NativeImages.allowed(realBackdrop).isEmpty()){
+                            backdrop.setVisibility(View.VISIBLE);images.show(backdrop,realBackdrop);}
+                        String realPoster=info.optString("poster");
+                        if(!NativeImages.allowed(realPoster).isEmpty()&&posterWidth>0){
+                            poster.setVisibility(View.VISIBLE);images.show(poster,realPoster);}
                         if(trailerBox.getChildCount()==0)addTrailerButton(trailerBox,info);
                         addRelatedRails(relatedBox,item,info,dialog);
                     });
@@ -2871,7 +2854,7 @@ public final class NativeMainActivity extends Activity {
                     photo.setScaleType(ImageView.ScaleType.FIT_CENTER);
                     photo.setBackground(bg(0xff241a3d,EDGE,18));
                     photo.setClipToOutline(true);photo.setContentDescription(null);
-                    images.show(photo,java.util.Collections.singletonList(person[2]),NativeArtwork.Role.LOGO);
+                    images.show(photo,person[2]);
                     card.addView(photo,new LinearLayout.LayoutParams(photoSize,photoSize));
                 }else{
                     TextView initial=text(NativeFrenteC.initialOf(person[0]),
@@ -3004,8 +2987,9 @@ public final class NativeMainActivity extends Activity {
         row.setBackground(selectable(false));padding(row,8);
         ImageView thumb=new ImageView(this);thumb.setScaleType(ImageView.ScaleType.FIT_CENTER);
         thumb.setBackground(bg(BG,0,8));thumb.setContentDescription(null);
-        images.show(thumb,NativeArtwork.merge(artChain(e,true),artChain(item,false)),
-            NativeArtwork.Role.BACKDROP);
+        String episodeArt=art(e,true);
+        images.show(thumb,NativeImages.allowed(episodeArt).isEmpty()
+            ?art(item,false):episodeArt);
         row.addView(thumb,new LinearLayout.LayoutParams(dp(tv?128:96),dp(tv?72:54)));
         LinearLayout copy=linear(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(0,-2,1);
@@ -3104,7 +3088,7 @@ public final class NativeMainActivity extends Activity {
             sc.addView(content);
             LinearLayout head=linear(LinearLayout.HORIZONTAL);head.setGravity(Gravity.CENTER_VERTICAL);
             ImageView cover=new ImageView(this);cover.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            cover.setBackground(bg(BG,0,10));images.show(cover,artChain(item,false),NativeArtwork.Role.POSTER);
+            cover.setBackground(bg(BG,0,10));images.show(cover,art(item,false));
             head.addView(cover,new LinearLayout.LayoutParams(dp(tv?110:84),NativeDisplay.posterHeight(dp(tv?110:84))));
             LinearLayout headCopy=linear(LinearLayout.VERTICAL);
             LinearLayout.LayoutParams hcp=new LinearLayout.LayoutParams(0,-2,1);hcp.leftMargin=dp(14);
@@ -3132,7 +3116,7 @@ public final class NativeMainActivity extends Activity {
         LinearLayout head=linear(LinearLayout.HORIZONTAL);head.setGravity(Gravity.CENTER_VERTICAL);
         ImageView logo=new ImageView(this);logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
         logo.setBackground(bg(0xff20182f,0,10));logo.setClipToOutline(true);
-        images.show(logo,logoChain(item),NativeArtwork.Role.LOGO);
+        images.show(logo,art(item,false));
         head.addView(logo,new LinearLayout.LayoutParams(dp(tv?92:68),dp(tv?58:44)));
         LinearLayout headCopy=linear(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams hcp=new LinearLayout.LayoutParams(0,-2,1);hcp.leftMargin=dp(12);
