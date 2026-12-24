@@ -19,6 +19,7 @@ import parental_control as parental
 import admin_multiplatform as multi
 import android_device_cloud as android_cloud
 import android_ota
+import android_ota_publications as ota_pubs
 import host_routing
 import admin_pwa
 from android_ota_ui import apply as with_android_ota
@@ -14426,6 +14427,7 @@ def init():
             screens INTEGER,provider_expires INTEGER,
             self_activated INTEGER NOT NULL DEFAULT 0,updated_at INTEGER NOT NULL DEFAULT 0)""")
         android_cloud.migrate(c)
+        ota_pubs.migrate(c)
         c.execute("""CREATE TABLE IF NOT EXISTS panel_activation_receipts (
             request_id TEXT PRIMARY KEY, device TEXT NOT NULL, job TEXT NOT NULL)""")
 
@@ -14981,8 +14983,31 @@ def encode_episode_response(rows,version=None):
     return bytes(output)
 
 
-def android_version(installed=None):
-    return android_ota.version(installed)
+def android_version(installed=None,channel='stable',package_name=android_ota.STABLE_PACKAGE,
+                    device_key='',group_id=None):
+    publication=None
+    try:
+        if DB.exists():
+            with connect() as c:
+                if group_id is None and device_key:
+                    # Revenda resolvida pelo aparelho conhecido (MAC nativo ou
+                    # código); parâmetro solto é só mira de rollout, não
+                    # controle de acesso — a oferta OTA é pública e quem
+                    # protege a instalação é pacote+assinatura+SHA-256.
+                    row=None
+                    try:
+                        mac=android_cloud.normalize_native_mac(device_key)
+                        row=c.execute('''SELECT m.group_id FROM android_device_cloud ac
+                            JOIN client_meta m ON m.code=ac.device
+                            WHERE ac.native_mac=?''',(mac,)).fetchone()
+                    except Exception:
+                        row=c.execute('SELECT group_id FROM client_meta WHERE code=?',
+                                      (device_key,)).fetchone()
+                    if row and row['group_id']:group_id=row['group_id']
+                publication=ota_pubs.offer(c,channel,package_name,device_key,group_id)
+    except Exception:
+        publication=None  # OTA nunca derruba o endpoint; cai no legado/manifesto
+    return android_ota.version(installed,channel,package_name,publication)
 
 
 @contextmanager
@@ -17549,12 +17574,40 @@ class Handler(BaseHTTPRequestHandler):
                                  headers={'Cache-Control':'no-store'})
             if path=='/api/android/version':
                 query=parse_qs(urlsplit(self.path).query,keep_blank_values=True)
-                values=query.get('versionCode')
-                if values is None:return self.send(200,android_version())
-                if (len(values)!=1 or not re.fullmatch(r'[0-9]{1,10}',values[0])
-                        or int(values[0])>android_ota.MAX_CODE):
+                def single(name):
+                    found=query.get(name)
+                    if found is None:return None
+                    if len(found)!=1:raise ValueError(name)
+                    return found[0]
+                try:
+                    values=single('versionCode');channel=single('channel')
+                    package=single('packageName')
+                    device_key=single('deviceId') or single('mac') or single('device') or ''
+                    group_raw=single('groupId') or single('resellerGroupId')
+                except ValueError:
+                    return self.send(400,{'error':'Parâmetro repetido na consulta de versão'})
+                if values is None and channel is None and package is None:
+                    return self.send(200,android_version())
+                if values is not None and (not re.fullmatch(r'[0-9]{1,10}',values)
+                        or int(values)>android_ota.MAX_CODE):
                     return self.send(400,{'error':'Versão instalada inválida'})
-                return self.send(200,android_version(int(values[0])))
+                channel=channel or ('preview' if package and package.startswith(
+                    android_ota.STABLE_PACKAGE+'.nativepreview') else 'stable')
+                package=package or android_ota.STABLE_PACKAGE
+                if channel not in android_ota.CHANNELS:
+                    return self.send(400,{'error':'Canal de atualização inválido'})
+                if not ota_pubs.valid_package(package):
+                    return self.send(400,{'error':'Pacote inválido'})
+                if len(device_key)>128 or re.search(r'[\x00-\x1f\x7f]',device_key):
+                    return self.send(400,{'error':'Identificador de aparelho inválido'})
+                group_id=None
+                if group_raw is not None:
+                    if not re.fullmatch(r'[0-9]{1,19}',group_raw) or int(group_raw)<1:
+                        return self.send(400,{'error':'Revenda inválida'})
+                    group_id=int(group_raw)
+                installed=int(values) if values is not None else None
+                return self.send(200,android_version(installed,channel,package,
+                                                      device_key,group_id))
             if path.startswith(ARTWORK_PREFIX):return self.serve_artwork_thumb(path)
             if path=='/admin/backup':
                 if not self.auth():return self.send(401,'Entre primeiro em /admin.','text/plain; charset=utf-8')
@@ -17583,6 +17636,14 @@ class Handler(BaseHTTPRequestHandler):
                 if identity['role']!='admin' or identity.get('delegated'):return self.send(403,{'error':'Entre como administrador'})
                 with connect() as c:config=multi.notice(c)
                 return self.send(200,config)
+            if path=='/api/admin/android-ota':
+                identity=self.identity()
+                if not identity:return self.send(401,{'error':'Entre no painel'})
+                if identity['role']!='admin' or identity.get('delegated'):return self.send(403,{'error':'Publicações OTA exclusivas do administrador'})
+                with connect() as c:result=ota_pubs.history(c)
+                configured,_info=android_ota.env_release()
+                result['envOverride']=configured
+                return self.send(200,result)
             if path=='/health':
                 status,payload=health_payload()
                 return self.send(status,payload)
@@ -19891,6 +19952,22 @@ class Handler(BaseHTTPRequestHandler):
                 if not identity:return self.send(401,{'error':'Entre no painel'})
                 if identity['role']!='admin' or identity.get('delegated'):return self.send(403,{'error':'Entre como administrador'})
                 with connect() as c:result=multi.save_notice(c,d,now)
+                return self.send(200,result)
+            if path=='/api/admin/android-ota':
+                identity=self.identity()
+                if not identity:return self.send(401,{'error':'Entre no painel'})
+                if identity['role']!='admin' or identity.get('delegated'):return self.send(403,{'error':'Publicações OTA exclusivas do administrador'})
+                actor=identity.get('email') or 'admin'
+                action=d.get('action')
+                with connect() as c:
+                    if action=='publish':result=ota_pubs.publish(c,d,actor,now)
+                    elif action=='unpublish':result=ota_pubs.unpublish(c,d,actor,now)
+                    elif action=='rollback':result=ota_pubs.rollback(c,d,actor,now)
+                    elif action in ('rollout','update_rollout'):result=ota_pubs.update_rollout(c,d,actor,now)
+                    else:raise ValueError('Ação OTA inválida: use publish, unpublish, rollback ou rollout')
+                    history=ota_pubs.history(c)
+                    history['envOverride']=android_ota.env_release()[0]
+                    result=dict(publication=result,history=history)
                 return self.send(200,result)
             device_route=re.fullmatch(r'/api/admin/devices/([0-9a-fA-F: -]{10,64})/(config|actions)',unquote(path))
             if device_route:return self.admin_multiplatform_device(device_route[1],device_route[2],d,now)

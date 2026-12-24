@@ -21,6 +21,8 @@ TIMEOUT = 2.4
 MAX_CODE = 2_100_000_000
 VALID_HASH = re.compile(r'[0-9a-fA-F]{64}')
 DISABLED = dict(versionCode=0, versionName='', apkUrl='', changelog='', mandatory=False)
+STABLE_PACKAGE = 'online.whovision.tv'
+CHANNELS = ('stable', 'preview')
 
 
 def https_url(value):
@@ -142,33 +144,69 @@ class ManifestCache:
 CACHE = ManifestCache()
 
 
-def release(allow_manifest=True):
+def env_release():
+    """(configurado, info): override manual do ambiente, se houver."""
     code = os.getenv('ANDROID_LATEST_VERSION_CODE', '').strip()
     name = os.getenv('ANDROID_LATEST_VERSION_NAME', '').strip()
     url = os.getenv('ANDROID_LATEST_APK_URL', '').strip()
     sha = os.getenv('ANDROID_LATEST_SHA256', '').strip()
-    if code or name or url or sha:
-        # A misconfigured manual rollback is not permission to select another
-        # release. Clear all overrides to re-enable the automatic channel.
-        if (not re.fullmatch(r'[0-9]{1,10}', code) or not 0 < int(code) <= MAX_CODE
-                or not clean_name(name) or not https_url(url) or (sha and not VALID_HASH.fullmatch(sha))):
-            return None
-        return dict(versionCode=int(code), versionName=name, apkUrl=url, sha256=sha.lower(),
-                    changelog=clean_notes(os.getenv('ANDROID_LATEST_CHANGELOG', '')),
-                    mandatory=os.getenv('ANDROID_UPDATE_MANDATORY', '').strip().lower() in ('1','true','yes','on'))
+    if not (code or name or url or sha):
+        return False, None
+    # A misconfigured manual rollback is not permission to select another
+    # release. Clear all overrides to re-enable the automatic channel.
+    if (not re.fullmatch(r'[0-9]{1,10}', code) or not 0 < int(code) <= MAX_CODE
+            or not clean_name(name) or not https_url(url) or (sha and not VALID_HASH.fullmatch(sha))):
+        return True, None
+    return True, dict(versionCode=int(code), versionName=name, apkUrl=url, sha256=sha.lower(),
+                changelog=clean_notes(os.getenv('ANDROID_LATEST_CHANGELOG', '')),
+                mandatory=os.getenv('ANDROID_UPDATE_MANDATORY', '').strip().lower() in ('1','true','yes','on'))
+
+
+def release(allow_manifest=True):
+    configured, info = env_release()
+    if configured:
+        return info
     if not allow_manifest:
         return None
     manifest = os.getenv('ANDROID_OTA_MANIFEST_URL', DEFAULT_MANIFEST).strip() or DEFAULT_MANIFEST
     return CACHE.get(manifest) if manifest_url_allowed(manifest) else None
 
+def _publication_info(publication):
+    if not publication:
+        return None
+    return dict(versionCode=publication['versionCode'], versionName=publication['versionName'],
+                apkUrl=publication['apkUrl'], sha256=publication['sha256'],
+                changelog=publication.get('notes', ''), mandatory=bool(publication.get('mandatory')),
+                sizeBytes=publication.get('sizeBytes') or 0,
+                signatureSha256=publication.get('signatureSha256') or '',
+                rolloutPercent=publication.get('rolloutPercent', 100))
 
-def version(installed=None):
-    info = release(allow_manifest=installed is not None)
+
+def version(installed=None, channel='stable', package_name=STABLE_PACKAGE, publication=None):
+    """Resposta do GET /api/android/version.
+
+    Precedência no alvo estável padrão: override manual do ambiente
+    (rollback de emergência) > publicação do painel > manifesto
+    automático. Prévia e pacotes não-padrão só recebem publicação do
+    painel do próprio canal/pacote — nunca o APK estável.
+    """
+    default_target = channel == 'stable' and package_name == STABLE_PACKAGE
+    configured, info = env_release() if default_target else (False, None)
+    if not configured:
+        info = _publication_info(publication)
+        if info is None and default_target and installed is not None:
+            info = release()
     legacy = {k: (info or DISABLED)[k] for k in DISABLED}
-    if installed is None:
+    if installed is None and channel == 'stable' and package_name == STABLE_PACKAGE:
         # The 1.1.0 installer only accepts a direct HTTP 200 APK. Keep its
         # manual override and five fields; GitHub assets use HTTPS redirects.
         return legacy
-    return dict(legacy, available=bool(info), updateAvailable=bool(info and info['versionCode'] > installed),
+    return dict(legacy, available=bool(info),
+                updateAvailable=bool(info and installed is not None
+                                     and info['versionCode'] > installed),
                 latestVersionCode=legacy['versionCode'], latestVersionName=legacy['versionName'],
-                sha256=info['sha256'] if info else '', notes=legacy['changelog'])
+                sha256=info['sha256'] if info else '', notes=legacy['changelog'],
+                channel=channel, packageName=package_name,
+                sizeBytes=(info or {}).get('sizeBytes', 0),
+                signatureSha256=(info or {}).get('signatureSha256', ''),
+                rolloutPercent=(info or {}).get('rolloutPercent', 100))
