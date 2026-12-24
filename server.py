@@ -26,7 +26,6 @@ import movie_favorites
 import profile_cloud
 import monitoring
 import login_alias
-import panel_identity
 import msx_cinema_shell
 from msx_legacy_compat import with_legacy_compat
 from msx_intent_search import with_msx_intent_search
