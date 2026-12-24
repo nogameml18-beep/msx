@@ -15644,7 +15644,7 @@ class Handler(BaseHTTPRequestHandler):
                 with connect() as db:self._file_upload_authorize(db,code,current,url,marker)
                 access=secrets.token_urlsafe(32)
                 result=catalog_file_import.UPLOADS.create(catalog_file_import.native_sid(access),None,
-                    Path(catalog.store.path).parent,complete,catalog.check_space,unknown=True)
+                    Path(catalog.store.path).parent,complete,catalog.check_space,unknown=True,streaming=True)
                 return dict(result,url=url,access=access)
             result=catalog_file_import.NATIVE_GRANTS.issue(claim)
         else:
@@ -15754,8 +15754,11 @@ class Handler(BaseHTTPRequestHandler):
         manager=catalog_file_import.UPLOADS
         manager.verify_chunk(tickets[0],sid)
         body=self.read_body(catalog_file_import.CHUNK_BYTES)
-        return self.send(200,manager.append(tickets[0],sid,int(offsets[0]),body),
-                         headers={'Connection':'close','Cache-Control':'private, no-store'})
+        try:
+            result=manager.append(tickets[0],sid,int(offsets[0]),body)
+        except catalog_file_import.UploadBusy:
+            return self.send(503,{'error':'Catálogo processando blocos'},headers={'Retry-After':'1','Connection':'close','Cache-Control':'private, no-store'})
+        return self.send(200,result,headers={'Connection':'close','Cache-Control':'private, no-store'})
 
     def native_url_control(self,path,data):
         expected={'ticket','access','received'} if path.endswith('/finish') else {'ticket','access'}

@@ -36,14 +36,14 @@ class CatalogBudgetTests(unittest.TestCase):
     def test_hosted_default_scales_only_on_verified_catalog_mount(self):
         with self.railway():
             self.assertEqual(self.jobs._catalog_budget(self.volume(500, 100)), 400 * MB)
-            self.assertEqual(self.jobs._catalog_budget(self.volume(5000, 4400)), 2000 * MB)
+            self.assertEqual(self.jobs._catalog_budget(self.volume(5000, 4400)), 4000 * MB)
         with self.railway(RAILWAY_VOLUME_MOUNT_PATH=str(self.path / 'other')):
             self.assertEqual(self.jobs._catalog_budget(self.volume(5000, 4400)), 400 * MB)
 
     def test_config_is_validated_and_disk_reserve_cannot_be_bypassed(self):
         for raw in ('-1', 'bad', '0', '9999999999999'):
             with self.subTest(raw=raw), self.railway(WV_CATALOG_DISK_MB=raw):
-                self.assertEqual(self.jobs._catalog_budget(self.volume(5000, 4400)), 2000 * MB)
+                self.assertEqual(self.jobs._catalog_budget(self.volume(5000, 4400)), 4000 * MB)
         with self.railway(WV_CATALOG_DISK_MB='2500'), patch('catalog_jobs.shutil.disk_usage', return_value=self.volume(5000, 50)):
             self.assertEqual(self.jobs._catalog_budget(self.volume(5000, 50)), 2500 * MB)
             with self.assertRaises(CatalogStoragePressure) as error:
@@ -124,7 +124,7 @@ class CatalogBudgetTests(unittest.TestCase):
         job=self.jobs.enqueue('owner','https://lists.example/library.m3u')['id']
         with self.jobs.store.connect() as db:
             db.execute('INSERT INTO catalog_storage_check VALUES (?,?,?,?,?)',
-                       (job,5000*MB,2000*MB,0,4100*MB))
+                       (job,5000*MB,4000*MB,0,4100*MB))
             with self.railway(), patch('catalog_jobs.shutil.disk_usage',return_value=self.volume(5000,4200)):
                 self.assertFalse(self.jobs.storage_recovered(db,job))
 

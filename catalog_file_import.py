@@ -1,9 +1,10 @@
-"""Authenticated, bounded temporary upload of an already obtained M3U.
+"""Authenticated, bounded upload or streaming import of an authorized M3U.
 
 No HTTP call to the provider is made here. Chunks are encrypted on the
 catalog volume with an ephemeral per-upload key; the ordinary catalog
 parser consumes them incrementally. A restart intentionally discards
-incomplete transfers, rather than publishing partial catalogs.
+incomplete transfers, rather than publishing partial catalogs. Native URL
+imports use a bounded in-memory queue and incremental staging instead.
 """
 import hashlib
 import io
@@ -16,6 +17,7 @@ import tempfile
 import threading
 import time
 from contextlib import suppress
+from collections import deque
 from pathlib import Path
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from catalog_limits import budget, MiB, log_limit
@@ -24,19 +26,59 @@ CHUNK_BYTES = 4 * MiB
 IDLE_TTL = 20 * 60
 MAX_ACTIVE = 2
 MAX_RECORDS = 32
+STREAM_QUEUE_BLOCKS = 4
+STREAM_IDLE_SECONDS = 300
 
 
-def maximum_size():
-    raw = os.getenv('WV_M3U_FILE_UPLOAD_MB', '512')
+def maximum_size(streaming=False):
+    default = 2048 if streaming else 512
+    raw = os.getenv('WV_M3U_NATIVE_UPLOAD_MB' if streaming else 'WV_M3U_FILE_UPLOAD_MB', str(default))
     try:
         mb = int(raw)
     except ValueError:
-        mb = 512
-    return min(budget('M3U_MAX_BYTES'), max(1, min(2048, mb)) * MiB)
+        mb = default
+    return min(budget('M3U_MAX_BYTES'), max(1, min(65536 if streaming else 2048, mb)) * MiB)
 
 
 class UploadError(ValueError):
     """Only constant user-safe messages may be carried here."""
+
+
+class UploadBusy(UploadError):
+    """The consumer is behind; retry the identical block."""
+
+
+class StreamingReader(io.RawIOBase):
+    def __init__(self, row):
+        self.row = row
+        self.pending = memoryview(b'')
+
+    def readable(self):
+        return True
+
+    def readinto(self, target):
+        if not target:
+            return 0
+        row = self.row
+        with row['condition']:
+            while not self.pending:
+                if row['cancelled']:
+                    raise UploadError('Transferência cancelada.')
+                if row['queue']:
+                    self.pending = memoryview(row['queue'].popleft())
+                    break
+                if row['eof']:
+                    return 0
+                remaining = STREAM_IDLE_SECONDS - (time.monotonic() - row['updated'])
+                if remaining <= 0:
+                    raise UploadError('A transferência parou antes de terminar.')
+                row['condition'].wait(remaining)
+            if row['cancelled']:
+                raise UploadError('Transferência cancelada.')
+        n = min(len(target), len(self.pending))
+        target[:n] = self.pending[:n]
+        self.pending = self.pending[n:]
+        return n
 
 
 class EncryptedReader(io.RawIOBase):
@@ -86,6 +128,10 @@ class Uploads:
     def _cleanup(self, key):
         row = self.sessions.pop(key, None)
         if row:
+            if row.get('streaming'):
+                row['cancelled'] = True
+                row['queue'].clear()
+                row['condition'].notify_all()
             with suppress(Exception):
                 row['file'].close()
 
@@ -107,8 +153,8 @@ class Uploads:
         timer.daemon = True
         timer.start()
 
-    def create(self, sid, size, directory, import_file, check_space, *, unknown=False):
-        maximum = maximum_size()
+    def create(self, sid, size, directory, import_file, check_space, *, unknown=False, streaming=False):
+        maximum = maximum_size(streaming)
         if not (unknown and size is None) and (type(size) is not int or not 0 < size <= maximum):
             if type(size) is int and size > maximum:
                 log_limit('m3u_file_bytes', size, maximum, 'bytes', stage='upload')
@@ -128,12 +174,15 @@ class Uploads:
             check_space()
             # Anonymous temporary file on the volume, not a user-controlled path.
             # A fresh ephemeral cipher is used per file, and nonces never repeat.
-            spool = tempfile.TemporaryFile(mode='w+b', dir=Path(directory))
+            spool = None if streaming else tempfile.TemporaryFile(mode='w+b', dir=Path(directory))
             key = secrets.token_urlsafe(32)
             self.sessions[key] = dict(sid=sid, size=size, ceiling=maximum, received=0, file=spool,
-                cipher=AESGCM(AESGCM.generate_key(bit_length=256)), state='uploading',
+                cipher=None if streaming else AESGCM(AESGCM.generate_key(bit_length=256)), state='uploading',
                 updated=now, import_file=import_file, check_space=check_space,
-                directory=Path(directory), last=None)
+                directory=Path(directory), last=None, streaming=streaming)
+            if streaming:
+                self.sessions[key].update(queue=deque(), condition=threading.Condition(self.lock),
+                    cancelled=False, eof=False, started=False)
         self._timer(key)
         return {'ticket':key, 'chunk_bytes':CHUNK_BYTES, 'max_bytes':maximum}
 
@@ -169,21 +218,31 @@ class Uploads:
                 return {'received':row['received']}  # lost HTTP response, exact repeat
             if offset != row['received'] or offset+len(data) > (row['size'] if row['size'] is not None else row['ceiling']):
                 raise UploadError('Ordem dos blocos inválida.')
+            if row['streaming'] and len(row['queue']) >= STREAM_QUEUE_BLOCKS:
+                raise UploadBusy('O catálogo está processando os blocos recebidos.')
             row['check_space']()
             if shutil.disk_usage(row['directory']).free < len(data) + 64 * MiB:
                 raise UploadError('Espaço insuficiente para receber a lista.')
-            header = struct.pack('!I',len(data))
-            ciphertext = row['cipher'].encrypt(offset.to_bytes(12,'big'),data,header)
-            try:
-                row['file'].write(header)
-                row['file'].write(ciphertext)
-                row['file'].flush()
-            except OSError:
-                self._cleanup(key)
-                raise UploadError('Não foi possível armazenar o bloco temporário.') from None
+            if row['streaming']:
+                row['queue'].append(data)
+            else:
+                header = struct.pack('!I',len(data))
+                ciphertext = row['cipher'].encrypt(offset.to_bytes(12,'big'),data,header)
+                try:
+                    row['file'].write(header)
+                    row['file'].write(ciphertext)
+                    row['file'].flush()
+                except OSError:
+                    self._cleanup(key)
+                    raise UploadError('Não foi possível armazenar o bloco temporário.') from None
             row['received'] += len(data)
             row['last'] = (offset,len(data),digest)
             row['updated'] = time.monotonic()
+            if row['streaming']:
+                if not row['started']:
+                    row['started']=True
+                    threading.Thread(target=self._run, args=(key,row), daemon=True).start()
+                row['condition'].notify_all()
             return {'received':row['received']}
 
     def abort(self, key, sid):
@@ -206,13 +265,21 @@ class Uploads:
                 raise UploadError('Arquivo ainda não recebido por completo.')
             row['state'] = 'importing'
             row['updated'] = time.monotonic()
-            threading.Thread(target=self._run, args=(key,row), daemon=True).start()
+            if row['streaming']:
+                row['eof']=True
+                row['condition'].notify_all()
+            else:
+                threading.Thread(target=self._run, args=(key,row), daemon=True).start()
             return self._view(row)
 
     def _run(self,key,row):
         try:
-            row['file'].seek(0)
-            with io.BufferedReader(EncryptedReader(row['file'],row['cipher'],row['size'])) as stream:
+            if row['streaming']:
+                reader=StreamingReader(row)
+            else:
+                row['file'].seek(0)
+                reader=EncryptedReader(row['file'],row['cipher'],row['size'])
+            with io.BufferedReader(reader) as stream:
                 result = row['import_file'](stream)
             with self.lock:
                 row.update(state='ready',count=result['count'],playlist=result['playlist'])
@@ -226,6 +293,9 @@ class Uploads:
             with self.lock:
                 with suppress(Exception):
                     row['file'].close()
+                if row['streaming']:
+                    row['queue'].clear()
+                    row['condition'].notify_all()
                 for k in ('cipher','import_file','check_space','last'):
                     row.pop(k,None)
                 row['updated'] = time.monotonic()

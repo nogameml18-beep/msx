@@ -16,6 +16,9 @@ on:
       - 'test_*import*.py'
       - 'test_m3u_file_upload*.py'
       - 'test_m3u_native_url.py'
+      - 'test_m3u_live_pipeline.py'
+      - 'test_m3u_scale_capacity.py'
+      - 'test_catalog_budget_recovery.py'
       - 'test_provider*.py'
       - 'test_docker_runtime.py'
       - '.github/workflows/m3u-runtime.yml'
@@ -35,7 +38,7 @@ jobs:
       - name: Run import, security, login, and encoding regression suites
         run: |
           set -e
-          for suite in test_docker_runtime test_provider_http406_profiles test_catalog_import_urgente test_catalog_import_urgente2 test_urgente_login test_epg_fetch_urgente test_login_406_ux test_catalog_stream_encoding test_m3u_file_upload test_m3u_native_url test_admin_catalog_retry test_catalog_playlist_tombstones; do
+          for suite in test_docker_runtime test_provider_http406_profiles test_catalog_import_urgente test_catalog_import_urgente2 test_urgente_login test_epg_fetch_urgente test_login_406_ux test_catalog_stream_encoding test_m3u_file_upload test_m3u_native_url test_m3u_live_pipeline test_catalog_budget_recovery test_admin_catalog_retry test_catalog_playlist_tombstones; do
             python -m unittest -v "$suite"
           done
   runtime:
@@ -56,3 +59,15 @@ jobs:
       - run: pip install -r requirements.txt playwright
       - run: python -m playwright install --with-deps chromium
       - run: python -m unittest -v test_m3u_file_upload_ui test_admin_client_detail_ui.ClientDetailRealApi
+  scale:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      WV_SCALE_TEST: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: pip install -r requirements.txt
+      - run: python -m unittest -v test_m3u_scale_capacity
