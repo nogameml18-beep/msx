@@ -54,5 +54,10 @@ public class NativeRecoveryPolicyTest {
     assertEquals(90000L,NativeRecoveryPolicy.vodRetryDelayMs("90"));
     assertEquals(30000L,NativeRecoveryPolicy.vodRetryDelayMs(null));
     assertEquals(30000L,NativeRecoveryPolicy.vodRetryDelayMs("invalid"));
+    assertEquals(30000L,NativeRecoveryPolicy.vodRetryDelayMs("-12"));
+    java.text.SimpleDateFormat fmt=new java.text.SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz",java.util.Locale.US);
+    fmt.setTimeZone(java.util.TimeZone.getTimeZone("GMT"));
+    String future=fmt.format(new java.util.Date(System.currentTimeMillis()+120000L));
+    assertTrue(NativeRecoveryPolicy.vodRetryDelayMs(future)>110000L);
  }
 }
