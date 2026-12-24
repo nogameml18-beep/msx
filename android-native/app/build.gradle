@@ -17,7 +17,7 @@ android {
         // Preview only. Confirm store versions and migration before release.
         // Bump versionCode on every preview handed to a device: same/lower
         // versionCode + a different debug key = "App não instalado".
-        versionCode 12
+        versionCode 13
         versionName '2.0.2-native-preview'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }

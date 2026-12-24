@@ -124,8 +124,50 @@ public class NativeParityTest {
         assertFalse(NativeParity.homeSectionAllowed("continue", false));
         assertTrue(NativeParity.homeSectionAllowed("continue", true));
         assertFalse(NativeParity.homeSectionAllowed("live", true));
-        assertFalse(NativeParity.homeSectionAllowed("hero", true));
+        assertTrue(NativeParity.homeSectionAllowed("hero", false));
         assertFalse(NativeParity.homeSectionAllowed("favorites", true));
+    }
+
+    @Test public void homeColdOrRefreshingRetriesInsteadOfCachingEmpty() {
+        assertTrue(NativeParity.homeNeedsRetry(true, "cold", 0));
+        assertTrue(NativeParity.homeNeedsRetry(false, "cold", 0));
+        assertTrue(NativeParity.homeNeedsRetry(true, "stale", 0));
+        assertFalse(NativeParity.homeNeedsRetry(true, "stale", 10));
+        assertFalse(NativeParity.homeNeedsRetry(false, "warm", 0));
+    }
+
+    @Test public void continueOnlyWithRealCoverAndTitle() {
+        assertTrue(NativeParity.continueCardVisible("Filme", "https://image.tmdb.org/t/p/w500/a.jpg"));
+        assertFalse(NativeParity.continueCardVisible("", "https://image.tmdb.org/t/p/w500/a.jpg"));
+        assertFalse(NativeParity.continueCardVisible("Filme", ""));
+        assertFalse(NativeParity.continueCardVisible(null, null));
+    }
+
+    @Test public void navFutebolFitsWholeAt360And390AndTv() {
+        assertTrue(NativeParity.navStacked(360, false));
+        assertTrue(NativeParity.navLabelFits(320, false));
+        assertTrue(NativeParity.navLabelFits(360, false));
+        assertTrue(NativeParity.navLabelFits(390, false));
+        assertFalse(NativeParity.navStacked(1280, true));
+        assertTrue(NativeParity.navLabelFits(1280, true));
+        assertTrue(NativeParity.navLabelFits(1920, true));
+    }
+
+    @Test public void rankColumnReservedIncludingRank10() {
+        assertTrue(NativeDisplay.rankColumnDp(10, 360, false)
+            > NativeDisplay.rankColumnDp(9, 360, false));
+        assertTrue(NativeDisplay.rankColumnDp(10, 390, false) >= 60);
+        assertTrue(NativeDisplay.rankColumnDp(1, 1280, true) >= 52);
+    }
+
+    @Test public void detailsSynopsisNeverLoadsForever() {
+        assertEquals("loading", NativeParity.detailsState(1000, 2000, false, false));
+        assertEquals("retry", NativeParity.detailsState(1000,
+            1000 + NativeParity.DETAILS_TIMEOUT_MS, false, false));
+        assertEquals("retry", NativeParity.detailsState(1000, 2000, false, true));
+        assertEquals("ready", NativeParity.detailsState(1000, 999999, true, false));
+        assertEquals("Sinopse real", NativeParity.detailSynopsis("", "  Sinopse real "));
+        assertEquals("", NativeParity.detailSynopsis("", null, "  "));
     }
 
     @Test public void epgNowProgressAndZapWrap() {
@@ -156,5 +198,43 @@ public class NativeParityTest {
             .put(NativeApi.json("name", "Restrito", "adult", true));
         assertEquals(1, NativeApi.family(rows).length());
         assertEquals(2, NativeApi.family(rows, true).length());
+    }
+
+    @Test public void catalogNeverInfiniteRetryOnceWithCause() {
+        assertTrue(NativeParity.catalogShouldRetry(0, 503, false));
+        assertTrue(NativeParity.catalogShouldRetry(0, 429, false));
+        assertTrue(NativeParity.catalogShouldRetry(0, 0, true));
+        assertFalse(NativeParity.catalogShouldRetry(1, 503, false));
+        assertFalse(NativeParity.catalogShouldRetry(0, 400, false));
+        String timeout = NativeParity.catalogFailure("Séries", 0, "", true);
+        assertTrue(timeout.contains("Séries"));
+        assertTrue(timeout.contains("tempo esgotado"));
+        assertTrue(timeout.contains("Tentar novamente"));
+        assertTrue(NativeParity.catalogFailure("Filmes", 503, "", false).contains("503"));
+        assertTrue(NativeParity.catalogFailure("Filmes", 409, "Lista alterada", false)
+            .contains("Lista alterada"));
+        assertTrue(NativeParity.catalogFailure("Ao vivo", 0, "", false).contains("rede"));
+        assertTrue(NativeParity.CATALOG_WATCHDOG_MS <= 30000);
+    }
+
+    @Test public void catalogCacheInstantThenStaleRefresh() {
+        long now = 1_000_000L;
+        assertFalse(NativeParity.catalogStale(now, now));
+        assertFalse(NativeParity.catalogStale(now - 30000, now));
+        assertTrue(NativeParity.catalogStale(now - 120000, now));
+        assertTrue(NativeParity.catalogStale(0, now));
+    }
+
+    @Test public void liveTitleOnceAndEpgDayOffset() {
+        assertEquals("", NativeParity.liveSecondaryLabel("Band RJ HD", "Band RJ HD"));
+        assertEquals("", NativeParity.liveSecondaryLabel("Globo", "GLOBO"));
+        assertEquals("Esportes", NativeParity.liveSecondaryLabel("Premiere 2", "Esportes"));
+        assertEquals("", NativeParity.liveSecondaryLabel("Premiere 2", ""));
+        long noon = 86400L * 20000 + 43200;
+        assertEquals(0, NativeParity.epgDayOffset(noon + 3600, noon, 0));
+        assertEquals(1, NativeParity.epgDayOffset(noon + 86400, noon, 0));
+        assertEquals(-1, NativeParity.epgDayOffset(noon - 86400, noon, 0));
+        // UTC-3: 02:00 UTC is still yesterday locally.
+        assertEquals(0, NativeParity.epgDayOffset(noon - 6 * 3600, noon - 9 * 3600, -3 * 3600));
     }
 }

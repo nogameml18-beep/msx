@@ -20,6 +20,14 @@ import static org.junit.Assert.*;
 /** Exercises actual Media3 decoding of an original, locally generated AVC fixture. */
 @RunWith(AndroidJUnit4.class)
 public final class NativePlayerSmokeTest {
+    private View findByDescription(View v,String description){
+        if(description.equals(String.valueOf(v.getContentDescription())))return v;
+        if(v instanceof ViewGroup)for(int i=0;i<((ViewGroup)v).getChildCount();i++){
+            View found=findByDescription(((ViewGroup)v).getChildAt(i),description);
+            if(found!=null)return found;
+        }
+        return null;
+    }
     private PlayerView findPlayer(View v){
         if(v instanceof PlayerView)return (PlayerView)v;
         if(v instanceof ViewGroup)for(int i=0;i<((ViewGroup)v).getChildCount();i++){
@@ -52,11 +60,16 @@ public final class NativePlayerSmokeTest {
             assertTrue("The local AVC fixture must actually decode and become READY",ready);
             assertNotNull(ref.get());assertNotNull(player.get());
             instrumentation.runOnMainSync(()->{
-                ref.get().showController();
-                int playId=target.getResources().getIdentifier("exo_play_pause","id",target.getPackageName());
-                View play=playId==0?null:ref.get().findViewById(playId);
-                assertNotNull("Native Media3 play/pause control",play);
-                assertTrue("Media3 UI play/pause click",play.performClick());
+                // Single premium OSD: Media3 controller must be off and the
+                // player must already be landscape (no vertical letterbox).
+                assertFalse("Media3 controller duplicado desligado",
+                    ref.get().isControllerFullyVisible());
+                assertTrue("Fullscreen horizontal imediato",
+                    screen.getResources().getConfiguration().orientation
+                        ==android.content.res.Configuration.ORIENTATION_LANDSCAPE);
+                View play=findByDescription(screen.getWindow().getDecorView(),"Pausar");
+                assertNotNull("Botao Pausar do OSD unico",play);
+                assertTrue("OSD play/pause click",play.performClick());
                 assertFalse("Native UI pause",player.get().getPlayWhenReady());
                 // Exercise the Activity's real remote handlers explicitly.
                 // System routing of global media keys varies by emulator;
@@ -66,7 +79,6 @@ public final class NativePlayerSmokeTest {
                 assertTrue("Remote handler play",player.get().getPlayWhenReady());
                 assertTrue(screen.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN,KeyEvent.KEYCODE_MEDIA_PAUSE)));
                 assertFalse("Remote handler pause",player.get().getPlayWhenReady());
-                ref.get().showController();
             });
             // Capture only the synthetic geometric fixture and native controls.
             try(InputStream shell=new android.os.ParcelFileDescriptor.AutoCloseInputStream(instrumentation.getUiAutomation().executeShellCommand("screencap -p /data/local/tmp/wv-native-ui-player.png"))){

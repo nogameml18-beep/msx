@@ -46,21 +46,47 @@ public final class NativeMainActivity extends Activity {
         return transport==null?new NativeApi():new NativeApi(transport);
     }
     private final NativeApi api=createApi();private final ExecutorService io=Executors.newSingleThreadExecutor();private final ExecutorService guideIo=Executors.newSingleThreadExecutor();private Future<?> guideTask;
+    // Details and Home get their own executors: a stuck EPG/metadata call
+    // on the shared single thread used to queue the synopsis forever.
+    private final ExecutorService detailsIo=Executors.newSingleThreadExecutor();
+    private final ExecutorService homeIo=Executors.newFixedThreadPool(2);
+    private int homeRefreshAttempts=0;private final java.util.Set<String> continueTried=new java.util.HashSet<>();
+    private final java.util.Map<String,JSONObject> continueEnriched=new java.util.HashMap<>();
+    // Catalog gets its own pool: a slow home/profile/settings call on the
+    // shared single thread used to queue Filmes/Séries behind it with no
+    // deadline, which read as "Carregando catálogo autorizado…" forever.
+    private final ExecutorService catalogIo=Executors.newFixedThreadPool(4);private Future<?> catalogTask;private Runnable catalogWatchdog;
     private final Handler main=new Handler(Looper.getMainLooper());private NativeTokenStore store;private NativeImages images;
     private NativeApi.Session session;
     private NativeProfiles profiles;private String profile="principal";private final String presenceId=UUID.randomUUID().toString().replace("-","");
     private long cacheCreated=0;private boolean validatingSession;private boolean settingsBusy,refreshingPlaylist;private final Runnable revalidateTick=new Runnable(){public void run(){if(session!=null){verifySession();main.postDelayed(this,90000);}}};
     private long lastProgress=0;private JSONObject playing;private NativeApi.Session playingSession;private String playingProfile="";
     private final Runnable presenceTick=new Runnable(){public void run(){final NativeApi.Session s=session;final String p=profile;if(s!=null&&profiles!=null){io.submit(()->{try{JSONObject r=api.profilePresence(s,p,presenceId,"heartbeat");if(!r.optBoolean("active"))api.profilePresence(s,p,presenceId,"claim");}catch(Exception ignored){}});main.postDelayed(this,45000);}}};private String mac="",tab="home",category="",categoryKey="",categoryName="Todos",query="";
-    private int after=0,generation=0,catalogTotal=-1;private boolean busy=false,tv;private JSONArray categories=new JSONArray();
-    private final android.util.LruCache<String,JSONObject> pages=new android.util.LruCache<>(4);private JSONObject[] cachedHome;
-    private void clearCatalogCache(){pages.evictAll();cachedHome=null;catalogTotal=-1;cacheCreated=System.currentTimeMillis();}
+    private int after=0,generation=0,catalogTotal=-1;private final java.util.ArrayList<Integer> pageStack=new java.util.ArrayList<>();private boolean busy=false,tv;private JSONArray categories=new JSONArray();
+    private final android.util.LruCache<String,JSONObject> pages=new android.util.LruCache<>(24);private JSONObject[] cachedHome;private long cachedHomeAt=0;
+    private final java.util.Map<String,Long> pageTimes=new java.util.HashMap<>();
+    private void clearCatalogCache(){pages.evictAll();pageTimes.clear();cachedHome=null;cachedHomeAt=0;catalogTotal=-1;cacheCreated=System.currentTimeMillis();}
+    private void putPage(String key,JSONObject page){pages.put(key,page);pageTimes.put(key,System.currentTimeMillis());}
+    // First page + categories survive relaunch (same revision/profile/
+    // parental scope only) so Filmes/Séries/Ao vivo open instantly and
+    // then refresh; purged on logout/session loss. Never adult-filtered
+    // content beyond what the server already sent for this scope.
+    private String diskKey(String family){return session==null?"":family+"|"+session.revision+"|"+profile+"|"+(session.parentalUnlocked()?"u":"f");}
+    private void persistFirstPage(String family,JSONObject page){
+        try{String raw=page.toString();if(raw.length()>524288)return;
+            getSharedPreferences("wv_catalog_cache",MODE_PRIVATE).edit().putString(diskKey(family),raw).apply();
+        }catch(Exception ignored){}}
+    private JSONObject diskFirstPage(String family){
+        try{String raw=getSharedPreferences("wv_catalog_cache",MODE_PRIVATE).getString(diskKey(family),null);
+            return raw==null?null:new JSONObject(raw);
+        }catch(Exception ignored){return null;}}
+    private void purgeDiskCache(){try{getSharedPreferences("wv_catalog_cache",MODE_PRIVATE).edit().clear().apply();}catch(Exception ignored){}}
     private String pageKey(String family,String category,String key,String q,int page){return new JSONArray().put(session.revision).put(family).put(category).put(key).put(q).put(page).toString();}
     private LinearLayout root,mainArea,nav;private TextView message;private boolean activationVisible=false;
     // While the login screen is up, re-check activation/list readiness so
     // panel linking + activation opens the app by itself, fields intact.
     private final Runnable activationPoll=new Runnable(){public void run(){if(session==null&&activationVisible&&!busy&&!isFinishing())connect(false,true);}};private GridView grid;private JSONArray data=new JSONArray();
-    private boolean collectionOpen=false;private JSONObject livePreviewItem;private TextView livePreviewGuide,livePreviewTitle;private ImageView livePreviewArt;private android.widget.ProgressBar livePreviewBar;private Button livePreviewWatch;
+    private boolean collectionOpen=false;private JSONObject livePreviewItem;private TextView livePreviewGuide,livePreviewTitle,livePreviewCategory;private ImageView livePreviewArt;private android.widget.ProgressBar livePreviewBar;private Button livePreviewWatch;private JSONArray liveGuideRows=new JSONArray();
     private final String[] tabs={"home","live","movie","series","sport"};private final String[] labels={"Início","Ao vivo","Filmes","Séries","Futebol"};
     private final String[] tabIcons={"⌂","▶","▣","☰","⚽"};
     interface Work<T>{T run()throws Exception;}interface Done<T>{void done(T value);}interface IntAction{void run(int value);}
@@ -305,7 +331,24 @@ public final class NativeMainActivity extends Activity {
             if(a.status==429)return "Aguarde alguns instantes; verificando novamente sozinho…";}
         return "Não foi possível confirmar o acesso ou a lista. Verificando novamente sozinho…";}
     private void showShell(){activationVisible=false;main.removeCallbacks(activationPoll);buildRoot();LinearLayout header=linear(LinearLayout.HORIZONTAL);header.setGravity(Gravity.CENTER_VERTICAL);LinearLayout name=linear(LinearLayout.VERTICAL);brand(name);name.addView(text(tv?"Cinema • TV":"Cinema",12,MUTED,false));header.addView(name,new LinearLayout.LayoutParams(0,-2,1));Button global=button("⌕",false,this::globalSearchDialog);global.setContentDescription("Buscar em todo o catálogo");global.setTextSize(tv?14:12);global.setPadding(dp(5),dp(3),dp(5),dp(3));header.addView(global,new LinearLayout.LayoutParams(dp(tv?84:64),dp(48)));String profileLabel=profiles==null?"Perfil / ajustes":profiles.names.get(profile);Button profileButton=button("⚙  "+profileLabel,false,this::settings);profileButton.setTextSize(tv?16:widthDp()<350?11:13);profileButton.setMaxWidth(dp(tv?190:widthDp()<350?95:122));profileButton.setSingleLine(true);profileButton.setEllipsize(TextUtils.TruncateAt.END);profileButton.setContentDescription("Perfil e ajustes · "+profileLabel);header.addView(profileButton);root.addView(header);gap(root,10);
-        nav=linear(LinearLayout.HORIZONTAL);int activeNav=0;for(int i=0;i<tabs.length;i++){final String t=tabs[i];Button b=button(tabIcons[i]+"  "+labels[i],tab.equals(t),()->switchTab(t));b.setId(View.generateViewId());if(tab.equals(t))activeNav=i;b.setTextSize(tv?16:widthDp()<360?11:12);b.setPadding(dp(2),dp(4),dp(2),dp(4));b.setSingleLine(true);b.setEllipsize(TextUtils.TruncateAt.END);b.setContentDescription(labels[i]);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(48),1);p.setMargins(dp(2),0,dp(2),0);nav.addView(b,p);}if(tv){root.addView(nav);for(int i=0;i<nav.getChildCount();i++){View child=nav.getChildAt(i);child.setNextFocusLeftId(nav.getChildAt(Math.max(0,i-1)).getId());child.setNextFocusRightId(nav.getChildAt(Math.min(nav.getChildCount()-1,i+1)).getId());}nav.getChildAt(activeNav).requestFocus();}mainArea=linear(LinearLayout.VERTICAL);root.addView(mainArea,new LinearLayout.LayoutParams(-1,0,1));if(!tv)root.addView(nav);}
+        nav=linear(LinearLayout.HORIZONTAL);nav.setClipChildren(true);int activeNav=0;
+        for(int i=0;i<tabs.length;i++){final String t=tabs[i];if(tab.equals(t))activeNav=i;
+            // Stacked icon-over-label on mobile: icon+label on one line
+            // ellipsised "Futebol" at 360/390dp (each item gets ~62dp).
+            LinearLayout item=linear(NativeParity.navStacked(widthDp(),tv)?LinearLayout.VERTICAL:LinearLayout.HORIZONTAL);
+            item.setGravity(Gravity.CENTER);item.setFocusable(true);item.setClickable(true);
+            if(tv)item.setFocusableInTouchMode(true);
+            item.setBackground(selectable(tab.equals(t)));item.setId(View.generateViewId());
+            item.setContentDescription(labels[i]);item.setPadding(dp(2),dp(4),dp(2),dp(4));
+            TextView icon=text(tabIcons[i],tv?17:18,tab.equals(t)?WHITE:MUTED,true);
+            icon.setGravity(Gravity.CENTER);icon.setSingleLine(true);icon.setIncludeFontPadding(false);
+            TextView label=text(labels[i],NativeParity.navLabelSp(widthDp(),tv),tab.equals(t)?WHITE:MUTED,tab.equals(t));
+            label.setGravity(Gravity.CENTER);label.setSingleLine(true);label.setIncludeFontPadding(false);
+            // No ellipsize: the stacked label fits whole at 320dp+.
+            if(!tv){item.addView(icon);item.addView(label);}
+            else{LinearLayout.LayoutParams ip=new LinearLayout.LayoutParams(-2,-2);ip.rightMargin=dp(7);item.addView(icon,ip);item.addView(label);}
+            item.setOnClickListener(v->switchTab(t));
+            LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(tv?52:56),1);p.setMargins(dp(2),0,dp(2),0);nav.addView(item,p);}if(tv){root.addView(nav);for(int i=0;i<nav.getChildCount();i++){View child=nav.getChildAt(i);child.setNextFocusLeftId(nav.getChildAt(Math.max(0,i-1)).getId());child.setNextFocusRightId(nav.getChildAt(Math.min(nav.getChildCount()-1,i+1)).getId());}nav.getChildAt(activeNav).requestFocus();}mainArea=linear(LinearLayout.VERTICAL);root.addView(mainArea,new LinearLayout.LayoutParams(-1,0,1));if(!tv)root.addView(nav);}
     private void switchTab(String next){if(session==null)return;collectionOpen=false;generation++;busy=false;if(!tab.equals(next)){tab=next;category="";categoryKey="";categoryName="Todos";query="";after=0;categories=new JSONArray();}showShell();load();}
     private void refreshProfiles(boolean choose){
         final NativeApi.Session s=session;if(s==null)return;
@@ -356,7 +399,7 @@ public final class NativeMainActivity extends Activity {
         final NativeApi.Session prev=session;final String p=profile;if(prev==null)return;
         io.submit(()->{try{api.profilePresence(prev,p,presenceId,"release");}catch(Exception ignored){}});
         main.removeCallbacks(presenceTick);main.removeCallbacks(revalidateTick);generation++;busy=false;refreshingPlaylist=false;session=null;
-        clearCatalogCache();profiles=null;playing=null;store.pause();images.clear();showActivation("Sessão local encerrada. Verifique a ativação para entrar novamente.");
+        clearCatalogCache();purgeDiskCache();profiles=null;playing=null;store.pause();images.clear();showActivation("Sessão local encerrada. Verifique a ativação para entrar novamente.");
     }
     private void manageProfiles(){
         final NativeApi.Session s=session;if(s==null)return;
@@ -535,33 +578,334 @@ public final class NativeMainActivity extends Activity {
         io.submit(()->{try{NativeProfiles current=new NativeProfiles(api.profileCloud(s,null));boolean on=!current.favorite(s,pid,item);JSONObject response=api.profileCloud(s,current.change(s,"favorite",pid,item,on));NativeProfiles.requireNoConflict(response);NativeProfiles fresh=new NativeProfiles(response);main.post(()->{if(session==s&&pid.equals(profile)&&!isFinishing()){profiles=fresh;Toast.makeText(this,on?"Adicionado aos favoritos":"Removido dos favoritos",Toast.LENGTH_SHORT).show();}});}catch(Exception e){main.post(()->{if(session==s&&!isFinishing())Toast.makeText(this,"Não foi possível sincronizar o favorito.",Toast.LENGTH_LONG).show();});}});
     }
     private boolean isFavorite(JSONObject item){try{return profiles!=null&&profiles.favorite(session,profile,item);}catch(Exception e){return false;}}
-    private <T>void request(Work<T> work,Done<T> done){final int mark=++generation;busy=true;io.submit(()->{try{T value=work.run();main.post(()->{if(mark!=generation||isFinishing())return;busy=false;done.done(value);});}catch(Exception ex){main.post(()->{if(mark!=generation||isFinishing())return;busy=false;if(ex instanceof NativeApi.ApiError&&(((NativeApi.ApiError)ex).status==401||((NativeApi.ApiError)ex).status==403)){store.clear();session=null;clearCatalogCache();profiles=null;images.clear();showActivation("Sessão expirada. Verifique a ativação.");return;}if(message!=null)message.setText("Não foi possível carregar. Tente novamente.");mainArea.addView(button("Tentar novamente",false,this::load));});}});}
+    private <T>void request(Work<T> work,Done<T> done){final int mark=++generation;busy=true;io.submit(()->{try{T value=work.run();main.post(()->{if(mark!=generation||isFinishing())return;busy=false;done.done(value);});}catch(Exception ex){main.post(()->{if(mark!=generation||isFinishing())return;busy=false;if(ex instanceof NativeApi.ApiError&&(((NativeApi.ApiError)ex).status==401||((NativeApi.ApiError)ex).status==403)){store.clear();session=null;clearCatalogCache();profiles=null;images.clear();showActivation("Sessão expirada. Verifique a ativação.");return;}if(message!=null)message.setText(NativeParity.catalogFailure(tabLabel(tab),ex instanceof NativeApi.ApiError?((NativeApi.ApiError)ex).status:0,ex instanceof NativeApi.ApiError?((NativeApi.ApiError)ex).serverMessage:"",false));mainArea.addView(button("Tentar novamente",true,this::load));});}});}
+    private String tabLabel(String family){return family.equals("home")?"Início":family.equals("live")?"Ao vivo":family.equals("movie")?"Filmes":family.equals("sport")?"Futebol e esportes":"Séries";}
+    /** Catalog load bounded by a watchdog: error with cause + retry, never infinite. */
+    private <T>void catalogRequest(String family,Work<T> work,Done<T> done){catalogRequest(family,work,done,false);}
+    private <T>void catalogRequest(String family,Work<T> work,Done<T> done,boolean quiet){
+        final int mark=++generation;if(!quiet)busy=true;
+        if(catalogTask!=null)catalogTask.cancel(true);
+        if(catalogWatchdog!=null)main.removeCallbacks(catalogWatchdog);
+        final boolean[] settled={false};
+        catalogWatchdog=()->{
+            if(settled[0]||mark!=generation||isFinishing())return;
+            settled[0]=true;if(!quiet)busy=false;
+            if(catalogTask!=null)catalogTask.cancel(true);
+            if(!quiet)showCatalogError(family,NativeParity.catalogFailure(tabLabel(family),0,"",true));
+        };
+        main.postDelayed(catalogWatchdog,NativeParity.CATALOG_WATCHDOG_MS);
+        catalogTask=catalogIo.submit(()->{
+            int attempt=0;
+            while(true){
+                try{
+                    T value=work.run();
+                    main.post(()->{if(settled[0]||mark!=generation||isFinishing())return;
+                        settled[0]=true;if(!quiet)busy=false;main.removeCallbacks(catalogWatchdog);done.done(value);});
+                    return;
+                }catch(Exception ex){
+                    int status=ex instanceof NativeApi.ApiError?((NativeApi.ApiError)ex).status:0;
+                    boolean ioFailure=!(ex instanceof NativeApi.ApiError);
+                    if(mark==generation&&NativeParity.catalogShouldRetry(attempt,status,ioFailure)){
+                        attempt++;
+                        main.post(()->{if(mark==generation&&!settled[0]&&message!=null)
+                            message.setText("Carregando catálogo autorizado… (tentando novamente)");});
+                        try{Thread.sleep(1200);}catch(InterruptedException interrupted){return;}
+                        continue;
+                    }
+                    main.post(()->{if(settled[0]||mark!=generation||isFinishing())return;
+                        settled[0]=true;if(!quiet)busy=false;main.removeCallbacks(catalogWatchdog);
+                        if(ex instanceof NativeApi.ApiError&&(status==401||status==403)){
+                            store.clear();session=null;clearCatalogCache();purgeDiskCache();profiles=null;images.clear();
+                            showActivation("Sessão expirada. Verifique a ativação.");return;}
+                        if(!quiet)showCatalogError(family,NativeParity.catalogFailure(tabLabel(family),status,
+                            ex instanceof NativeApi.ApiError?((NativeApi.ApiError)ex).serverMessage:"",false));});
+                    return;
+                }
+            }
+        });
+    }
+    private void showCatalogError(String family,String cause){
+        mainArea.removeAllViews();gap(mainArea,9);
+        mainArea.addView(text(tabLabel(family),tv?28:25,WHITE,true));gap(mainArea,8);
+        message=text(cause,15,MUTED,false);message.setLineSpacing(0,1.3f);mainArea.addView(message);gap(mainArea,14);
+        Button retry=button("Tentar novamente",true,this::load);
+        mainArea.addView(retry,new LinearLayout.LayoutParams(tv?dp(280):-1,dp(54)));
+        if(tv)retry.requestFocus();
+    }
     private void load(){
-        if(session==null)return;if(System.currentTimeMillis()-cacheCreated>300000)clearCatalogCache();final NativeApi.Session s=session;final String family=tab;final int page=after;final String selected=category,key=categoryKey,search=query;String cacheKey=pageKey(family,selected,key,search,page);
-        if(family.equals("home")&&cachedHome!=null){renderHome(cachedHome);return;}
-        JSONObject cached=pages.get(cacheKey);if(cached!=null){categories=NativeApi.family(NativeApi.array(cached,"categories"),s.parentalUnlocked());renderPage(cached,family.equals("live")||family.equals("sport"));return;}
-        mainArea.removeAllViews();gap(mainArea,9);String title=family.equals("home")?"Início":family.equals("live")?"Ao vivo":family.equals("movie")?"Filmes":family.equals("sport")?"Futebol e esportes":"Séries";mainArea.addView(text(title,tv?28:25,WHITE,true));message=text("Carregando catálogo autorizado…",14,MUTED,false);mainArea.addView(message);
-        if(family.equals("home")){request(()->new JSONObject[]{api.home(s,"movie"),api.home(s,"series")},r->{cachedHome=r;renderHome(r);});return;}
-        if(family.equals("live")){request(()->{JSONObject d=api.live(s,selected,key,page);d.put("categories",api.liveCategories(s));return d;},r->{pages.put(cacheKey,r);categories=NativeApi.family(NativeApi.array(r,"categories"),s.parentalUnlocked());renderPage(r,true);});return;}
-        if(family.equals("sport")){request(()->api.sports(s,selected,key,page),r->{categories=NativeApi.family(NativeApi.array(r,"categories"),s.parentalUnlocked());JSONObject choice=r.optJSONObject("sports_category");if(choice!=null){category=NativeApi.categoryId(choice);categoryKey=choice.optString("cat_key");categoryName=NativeApi.categoryName(choice);}else categoryName="Sem categorias esportivas";pages.put(pageKey(family,category,categoryKey,search,page),r);renderPage(r,true);});return;}
-        request(()->api.vod(s,family,selected,key,search,page),r->{pages.put(cacheKey,r);categories=NativeApi.family(NativeApi.array(r,"categories"),s.parentalUnlocked());renderPage(r,false);});
+        if(session==null)return;final NativeApi.Session s=session;final String family=tab;final int page=after;final String selected=category,key=categoryKey,search=query;String cacheKey=pageKey(family,selected,key,search,page);
+        boolean firstPage=selected.isEmpty()&&search.isEmpty()&&page==0&&!family.equals("home")&&!family.equals("sport");
+        if(family.equals("home")&&cachedHome!=null){
+            renderHome(cachedHome);
+            if(NativeParity.catalogStale(cachedHomeAt,System.currentTimeMillis()))refreshCatalog(s,family,selected,key,search,page,cacheKey,true);
+            return;}
+        JSONObject cached=pages.get(cacheKey);
+        if(cached==null&&firstPage){cached=diskFirstPage(family);if(cached!=null)putPage(cacheKey,cached);}
+        if(cached!=null){
+            // Instant from cache (categories + first page + covers warm),
+            // then a quiet refresh when stale: never a blank spinner.
+            categories=NativeApi.family(NativeApi.array(cached,"categories"),s.parentalUnlocked());
+            renderPage(cached,family.equals("live")||family.equals("sport"));
+            Long at=pageTimes.get(cacheKey);
+            if(NativeParity.catalogStale(at==null?0:at,System.currentTimeMillis()))
+                refreshCatalog(s,family,selected,key,search,page,cacheKey,true);
+            return;}
+        mainArea.removeAllViews();gap(mainArea,9);
+        mainArea.addView(text(tabLabel(family),tv?28:25,WHITE,true));
+        message=text("Carregando catálogo autorizado…",14,MUTED,false);mainArea.addView(message);
+        refreshCatalog(s,family,selected,key,search,page,cacheKey,false);
+    }
+    private JSONObject fetchCatalog(NativeApi.Session s,String family,String selected,String key,String search,int page)throws Exception{
+        if(family.equals("live")){
+            // Page and categories in parallel (was two sequential trips).
+            java.util.concurrent.Future<JSONArray> cats=catalogIo.submit(()->api.liveCategories(s));
+            JSONObject d;
+            if(search.isEmpty())d=api.live(s,selected,key,page);
+            else{JSONArray rows=api.search(s,"live",search);d=NativeApi.json("items",rows,"total",rows.length(),"count",rows.length());}
+            try{d.put("categories",cats.get(15,TimeUnit.SECONDS));}
+            catch(Exception e){d.put("categories",new JSONArray());}
+            return d;}
+        if(family.equals("sport"))return api.sports(s,selected,key,page);
+        return api.vod(s,family,selected,key,search,page);
+    }
+    private void refreshCatalog(NativeApi.Session s,String family,String selected,String key,String search,int page,String cacheKey,boolean quiet){
+        if(family.equals("home")){
+            catalogRequest(family,()->fetchHome(s),r->{cachedHome=r;cachedHomeAt=System.currentTimeMillis();if(tab.equals("home"))renderHome(r);prefetchCatalog(s);},quiet);
+            return;}
+        catalogRequest(family,()->fetchCatalog(s,family,selected,key,search,page),r->{
+            String storeKey=cacheKey;
+            if(family.equals("sport")){
+                categories=NativeApi.family(NativeApi.array(r,"categories"),s.parentalUnlocked());
+                JSONObject choice=r.optJSONObject("sports_category");
+                if(choice!=null){category=NativeApi.categoryId(choice);categoryKey=choice.optString("cat_key");categoryName=NativeApi.categoryName(choice);}
+                else categoryName="Sem categorias esportivas";
+                storeKey=pageKey(family,category,categoryKey,search,page);
+            }else categories=NativeApi.family(NativeApi.array(r,"categories"),s.parentalUnlocked());
+            putPage(storeKey,r);
+            if(selected.isEmpty()&&search.isEmpty()&&page==0&&!family.equals("sport"))persistFirstPage(family,r);
+            // Quiet refresh only repaints if the user is still on this page.
+            if(!quiet||(tab.equals(family)&&after==page&&category.equals(selected)&&query.equals(search))){
+                renderPage(r,family.equals("live")||family.equals("sport"));
+                prefetchNext(s,family,selected,key,search,r);
+            }
+        },quiet);
+    }
+    /** Warm Filmes/Séries/Ao vivo first pages + covers after Home. */
+    private void prefetchCatalog(NativeApi.Session s){
+        for(String family:new String[]{"movie","series","live"}){
+            String key=pageKey(family,"","","",0);
+            if(pages.get(key)!=null)continue;
+            JSONObject disk=diskFirstPage(family);
+            if(disk!=null){putPage(key,disk);warmArt(NativeApi.array(disk,"items"));}
+            catalogIo.submit(()->{try{
+                JSONObject r=fetchCatalog(s,family,"","","",0);
+                main.post(()->{if(session==s){putPage(key,r);persistFirstPage(family,r);
+                    warmArt(NativeApi.family(NativeApi.array(r,"items"),s.parentalUnlocked()));}});
+            }catch(Exception ignored){}});
+        }
+    }
+    private void prefetchNext(NativeApi.Session s,String family,String selected,String key,String search,Object pageJson){
+        JSONObject r=(JSONObject)pageJson;Object next=r.opt("next");
+        if(!(next instanceof Number))return;
+        int nextPage=((Number)next).intValue();
+        String nextKey=pageKey(family,selected,key,search,nextPage);
+        if(pages.get(nextKey)!=null)return;
+        catalogIo.submit(()->{try{
+            JSONObject fresh=fetchCatalog(s,family,selected,key,search,nextPage);
+            main.post(()->{if(session==s){putPage(nextKey,fresh);
+                warmArt(NativeApi.family(NativeApi.array(fresh,"items"),s.parentalUnlocked()));}});
+        }catch(Exception ignored){}});
+    }
+    /** Filmes e Séries em paralelo, cada um com retry próprio enquanto o
+     *  backend responde refreshing/cache=cold (curadoria em andamento).
+     *  Antes: sequencial, sem retry e cacheando o vazio — Top 10 Séries
+     *  abria vazio e ficava vazio. Falha de um tipo não derruba o outro. */
+    private JSONObject[] fetchHome(NativeApi.Session s)throws Exception{
+        Future<JSONObject> movies=homeIo.submit(()->fetchHomeKind(s,"movie"));
+        Future<JSONObject> series=homeIo.submit(()->fetchHomeKind(s,"series"));
+        try{return new JSONObject[]{movies.get(45,TimeUnit.SECONDS),series.get(45,TimeUnit.SECONDS)};}
+        catch(ExecutionException e){
+            Throwable cause=e.getCause();
+            if(cause instanceof RuntimeException&&cause.getCause() instanceof NativeApi.ApiError)
+                throw (NativeApi.ApiError)cause.getCause();
+            throw e;
+        }
+    }
+    private JSONObject fetchHomeKind(NativeApi.Session s,String kind){
+        JSONObject last=null;
+        for(int attempt=0;attempt<5;attempt++){
+            try{
+                JSONObject payload=api.home(s,kind);last=payload;
+                boolean retry=NativeParity.homeNeedsRetry(payload.optBoolean("refreshing"),
+                    payload.optString("cache"),NativeApi.ranked(payload,"top",kind).length());
+                if(!retry)return payload;
+            }catch(Exception e){
+                if(e instanceof NativeApi.ApiError&&(((NativeApi.ApiError)e).status==401
+                        ||((NativeApi.ApiError)e).status==403))throw new RuntimeException(e);
+                last=NativeApi.json("items",new JSONArray(),"_error",true);
+            }
+            if(attempt<4){try{Thread.sleep(2200);}catch(InterruptedException ie){Thread.currentThread().interrupt();break;}}
+        }
+        return last==null?NativeApi.json("items",new JSONArray(),"_error",true):last;
+    }
+    private void reloadHome(){
+        if(session==null||!"home".equals(tab))return;
+        homeRefreshAttempts=0;cachedHome=null;showShell();load();
     }
     private void renderHome(JSONObject[] payload){
-        mainArea.removeAllViews();ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setClipToPadding(false);
-        LinearLayout sections=linear(LinearLayout.VERTICAL);scroll.addView(sections);mainArea.addView(scroll,new LinearLayout.LayoutParams(-1,-1));
-        JSONArray movies=NativeApi.ranked(payload[0],"top"),series=NativeApi.ranked(payload[1],"top");
-        // Home parity: ONLY Top 10 Filmes + Top 10 Séries on the same
-        // screen (no hero, no live, no extra shelves), plus Continue
-        // watching when the profile has real progress items.
+        mainArea.removeAllViews();ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);
+        scroll.setClipToPadding(true);scroll.setClipChildren(true);
+        LinearLayout sections=linear(LinearLayout.VERTICAL);sections.setClipChildren(true);
+        scroll.addView(sections);mainArea.addView(scroll,new LinearLayout.LayoutParams(-1,-1));
+        JSONArray movies=NativeApi.ranked(payload[0],"top","movie"),series=NativeApi.ranked(payload[1],"top","series");
+        // Home parity (layout anterior): Hero real + Top 10 Filmes E
+        // Top 10 Séries simultâneos, Continue só com capa/título reais.
+        // Sem canais ao vivo, sem prateleiras extras, nada fictício.
+        JSONObject hero=heroItem(payload,movies,series);
+        if(hero!=null&&NativeParity.homeSectionAllowed("hero",false))addHero(sections,hero);
         warmArt(movies);warmArt(series);
-        addRail(sections,"TOP 10 FILMES",movies);addRail(sections,"TOP 10 SÉRIES",series);
+        addRail(sections,"TOP 10 FILMES",movies,payload[0].optBoolean("_error"));
+        addRail(sections,"TOP 10 SÉRIES",series,payload[1].optBoolean("_error"));
         if(profiles!=null&&session!=null){
-            JSONArray cont=profiles.items("progress",profile,session.parentalUnlocked());
-            if(NativeParity.homeSectionAllowed("continue",cont.length()>0)){
-                warmArt(cont);addContinueRail(sections,cont);
+            JSONArray cont=enrichContinue(profiles.items("progress",profile,session.parentalUnlocked()),payload);
+            JSONArray visible=new JSONArray();
+            for(int i=0;i<cont.length();i++){JSONObject item=cont.optJSONObject(i);
+                if(item!=null&&NativeParity.continueCardVisible(item.optString("name"),NativeImages.allowed(art(item,false))))visible.put(item);}
+            if(NativeParity.homeSectionAllowed("continue",visible.length()>0)){
+                warmArt(visible);addContinueRail(sections,visible);
             }
+            enrichContinueAsync(cont);
         }
-        if(movies.length()+series.length()==0)sections.addView(text("Nenhum destaque disponível para esta lista.",15,MUTED,false));
+        if(movies.length()+series.length()==0&&hero==null)
+            sections.addView(text("Nenhum destaque disponível para esta lista.",15,MUTED,false));
+        // Payload ainda refreshing (stale com itens): atualiza sozinho uma
+        // vez, sem prender o usuário nem cachear o estado transitório.
+        boolean refreshing=payload[0].optBoolean("refreshing")||payload[1].optBoolean("refreshing")
+            ||"cold".equals(payload[0].optString("cache"))||"cold".equals(payload[1].optString("cache"));
+        if(refreshing&&homeRefreshAttempts<3){
+            homeRefreshAttempts++;final NativeApi.Session s=session;
+            main.postDelayed(()->{if(session==s&&"home".equals(tab)&&!busy&&!isFinishing()){
+                cachedHome=null;load();}},4000);
+        }else if(!refreshing)homeRefreshAttempts=0;
+    }
+    private JSONObject heroItem(JSONObject[] payload,JSONArray movies,JSONArray series){
+        for(int n=0;n<2;n++){
+            JSONArray candidates=NativeApi.ranked(payload[n],"hero_candidates",n==0?"movie":"series");
+            for(int i=0;i<candidates.length();i++){JSONObject item=candidates.optJSONObject(i);
+                if(item!=null&&!item.optString("name").trim().isEmpty()
+                        &&!NativeImages.allowed(art(item,true)).isEmpty())return item;}
+        }
+        JSONArray[] rails={movies,series};
+        for(JSONArray rail:rails)for(int i=0;i<rail.length();i++){JSONObject item=rail.optJSONObject(i);
+            if(item!=null&&!item.optString("name").trim().isEmpty()
+                    &&!NativeImages.allowed(art(item,true)).isEmpty())return item;}
+        return null;
+    }
+    private void addHero(LinearLayout sections,JSONObject item){
+        boolean series="series".equals(item.optString("kind"));
+        LinearLayout hero=linear(LinearLayout.VERTICAL);
+        hero.setBackground(bg(PANEL,EDGE,18));hero.setClipChildren(true);
+        hero.setFocusable(true);hero.setClickable(true);hero.setFocusableInTouchMode(tv);
+        ImageView backdrop=new ImageView(this);backdrop.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        backdrop.setBackground(bg(BG,0,18));backdrop.setClipToOutline(true);
+        hero.addView(backdrop,new LinearLayout.LayoutParams(-1,dp(tv?300:205)));
+        images.show(backdrop,art(item,true));
+        LinearLayout copy=linear(LinearLayout.VERTICAL);copy.setPadding(dp(16),dp(12),dp(16),dp(14));
+        copy.addView(text(series?"SÉRIE EM DESTAQUE":"FILME EM DESTAQUE",12,PURPLE,true));
+        TextView title=text(item.optString("name"),tv?34:26,WHITE,true);
+        title.setMaxLines(2);title.setEllipsize(TextUtils.TruncateAt.END);copy.addView(title);
+        String meta=metaLine(item);
+        if(!meta.isEmpty())copy.addView(text(meta,14,MUTED,false));
+        String plot=NativeParity.detailSynopsis(item.optString("plot"),item.optString("overview"),item.optString("snapshot_plot"));
+        if(!plot.isEmpty()){TextView syn=text(plot,tv?16:14,MUTED,false);syn.setMaxLines(3);
+            syn.setEllipsize(TextUtils.TruncateAt.END);gap(copy,6);copy.addView(syn);}
+        gap(copy,12);
+        LinearLayout actions=linear(LinearLayout.HORIZONTAL);
+        Button watch=button(series?"▶  Ver temporadas":"▶  Assistir",true,
+            ()->{if(series)showSeasons(item);else play(item);});
+        actions.addView(watch,new LinearLayout.LayoutParams(0,dp(52),1));
+        LinearLayout.LayoutParams dp2=new LinearLayout.LayoutParams(0,dp(52),1);dp2.leftMargin=dp(9);
+        actions.addView(button("Detalhes",false,()->details(item)),dp2);
+        copy.addView(actions);hero.addView(copy);
+        hero.setContentDescription("Destaque: "+item.optString("name"));
+        hero.setOnClickListener(v->details(item));
+        sections.addView(hero);gap(sections,18);
+    }
+    private String metaLine(JSONObject item){
+        StringBuilder meta=new StringBuilder();
+        String[] values={item.optString("year"),item.optString("genre"),
+            item.optString("duration",item.optString("runtime"))};
+        for(String value:values)if(value!=null&&!value.trim().isEmpty()){
+            if(meta.length()>0)meta.append("  ·  ");meta.append(value.trim());}
+        double rating=item.optDouble("rating",0);
+        if(rating>0){if(meta.length()>0)meta.append("  ·  ");
+            meta.append("★ ").append(String.format(java.util.Locale.forLanguageTag("pt-BR"),"%.1f",rating));}
+        return meta.toString();
+    }
+    /** Continue records are bare references (kind+seq/id). Borrow the real
+     *  name/art from the home payloads when the title is there. */
+    private JSONArray enrichContinue(JSONArray rows,JSONObject[] payload){
+        JSONArray out=new JSONArray();
+        for(int i=0;i<rows.length();i++){
+            JSONObject item=rows.optJSONObject(i);if(item==null)continue;
+            if(NativeParity.continueCardVisible(item.optString("name"),NativeImages.allowed(art(item,false)))){out.put(item);continue;}
+            JSONObject found=null;
+            for(JSONObject p:payload){JSONArray items=NativeApi.array(p,"items");
+                for(int j=0;j<items.length()&&found==null;j++){JSONObject candidate=items.optJSONObject(j);
+                    if(candidate!=null&&sameTitle(item,candidate))found=candidate;}}
+            if(found==null){
+                JSONObject known=continueEnriched.get(item.optString("kind")+":"+NativeApi.homeIdentity(item)+":"+item.optInt("seq",0));
+                if(known!=null)try{JSONObject merged=new JSONObject(item.toString());
+                    merged.put("name",known.optString("name"));merged.put("poster_url",known.optString("poster_url"));
+                    out.put(merged);continue;}catch(JSONException ignored){}
+                out.put(item);continue;}
+            try{JSONObject merged=new JSONObject(found.toString());
+                merged.put("_position",item.optDouble("_position",0));
+                merged.put("_duration",item.optDouble("_duration",0));
+                out.put(merged);}catch(JSONException ignored){out.put(item);}
+        }
+        return out;
+    }
+    private boolean sameTitle(JSONObject a,JSONObject b){
+        String kind=a.optString("kind");
+        if(!kind.isEmpty()&&!kind.equals(b.optString("kind"))
+                &&!("episode".equals(kind)&&"series".equals(b.optString("kind"))))return false;
+        String ai=NativeApi.homeIdentity(a),bi=NativeApi.homeIdentity(b);
+        if(!ai.isEmpty()&&ai.equals(bi))return true;
+        return a.optInt("seq",-1)>0&&a.optInt("seq",-2)==b.optInt("seq",-1);
+    }
+    /** Titles not in the home payloads: fetch real metadata once (bounded)
+     *  so Continue can show its cover; until then the card stays hidden
+     *  instead of rendering black and empty. */
+    private void enrichContinueAsync(JSONArray rows){
+        final NativeApi.Session s=session;final String pid=profile;
+        if(s==null)return;
+        java.util.List<JSONObject> missing=new java.util.ArrayList<>();
+        for(int i=0;i<rows.length()&&missing.size()<8;i++){
+            JSONObject item=rows.optJSONObject(i);if(item==null)continue;
+            if(NativeParity.continueCardVisible(item.optString("name"),NativeImages.allowed(art(item,false))))continue;
+            String kind=item.optString("kind");
+            if(!"movie".equals(kind)&&!"series".equals(kind))continue;
+            String key=kind+":"+NativeApi.homeIdentity(item)+":"+item.optInt("seq",0);
+            if(continueTried.add(key))missing.add(item);
+        }
+        if(missing.isEmpty())return;
+        detailsIo.submit(()->{
+            boolean changed=false;
+            for(JSONObject item:missing){
+                try{JSONObject info=api.metadata(s,item);
+                    String name=info.optString("title",info.optString("name"));
+                    String poster=info.optString("poster",info.optString("backdrop"));
+                    if(!name.trim().isEmpty()&&!NativeImages.allowed(poster).isEmpty()){
+                        continueEnriched.put(item.optString("kind")+":"+NativeApi.homeIdentity(item)+":"+item.optInt("seq",0),
+                            NativeApi.json("name",name,"poster_url",poster));
+                        changed=true;}
+                }catch(Exception ignored){}
+            }
+            if(changed)main.post(()->{
+                if(session==s&&pid.equals(profile)&&"home".equals(tab)&&cachedHome!=null&&!isFinishing())
+                    renderHome(cachedHome);});
+        });
     }
     private void addContinueRail(LinearLayout sections,JSONArray rows){
         LinearLayout heading=linear(LinearLayout.HORIZONTAL);heading.setGravity(Gravity.CENTER_VERTICAL);
@@ -570,27 +914,54 @@ public final class NativeMainActivity extends Activity {
         heading.addView(accent,stroke);heading.addView(text("CONTINUAR ASSISTINDO",tv?23:19,WHITE,true));
         sections.addView(heading);gap(sections,8);
         HorizontalScrollView rail=new HorizontalScrollView(this);rail.setHorizontalScrollBarEnabled(false);
-        LinearLayout cards=linear(LinearLayout.HORIZONTAL);rail.addView(cards);sections.addView(rail);
+        rail.setClipChildren(true);rail.setClipToPadding(true);
+        LinearLayout cards=linear(LinearLayout.HORIZONTAL);cards.setClipChildren(true);
+        rail.addView(cards);sections.addView(rail);
         int w=dp(tv?170:128);
         for(int i=0;i<rows.length();i++){JSONObject item=rows.optJSONObject(i);if(item==null)continue;
+            if(!NativeParity.continueCardVisible(item.optString("name"),NativeImages.allowed(art(item,false))))continue;
             LinearLayout c=posterCard(item,w,false);
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(w,-2);lp.rightMargin=dp(10);
             cards.addView(c,lp);}
         gap(sections,16);
     }
-    private void addRail(LinearLayout sections,String title,JSONArray rows){
-        LinearLayout heading=linear(LinearLayout.HORIZONTAL);heading.setGravity(Gravity.CENTER_VERTICAL);View accent=new View(this);accent.setBackground(bg(PURPLE,0,2));LinearLayout.LayoutParams stroke=new LinearLayout.LayoutParams(dp(4),dp(20));stroke.rightMargin=dp(8);heading.addView(accent,stroke);heading.addView(text(title,tv?23:19,WHITE,true));sections.addView(heading);gap(sections,8);
-        HorizontalScrollView rail=new HorizontalScrollView(this);rail.setHorizontalScrollBarEnabled(false);rail.setClipToPadding(false);rail.setPadding(dp(3),dp(3),dp(3),dp(4));
-        LinearLayout cards=linear(LinearLayout.HORIZONTAL);rail.addView(cards);sections.addView(rail);
-        int rankWidth=dp(tv?widthDp()>=1300?65:54:widthDp()<350?38:46);
+    private void addRail(LinearLayout sections,String title,JSONArray rows,boolean failed){
+        LinearLayout heading=linear(LinearLayout.HORIZONTAL);heading.setGravity(Gravity.CENTER_VERTICAL);
+        View accent=new View(this);accent.setBackground(bg(PURPLE,0,2));
+        LinearLayout.LayoutParams stroke=new LinearLayout.LayoutParams(dp(4),dp(20));stroke.rightMargin=dp(8);
+        heading.addView(accent,stroke);heading.addView(text(title,tv?23:19,WHITE,true));
+        sections.addView(heading);gap(sections,8);
+        if(rows.length()==0){
+            // Empty cleanly, with retry — never a silent blank rail.
+            sections.addView(text(failed?"Não foi possível carregar esta prateleira agora."
+                :"Nenhum título disponível nesta lista.",14,MUTED,false));
+            gap(sections,8);
+            sections.addView(button("Tentar novamente",false,this::reloadHome),
+                new LinearLayout.LayoutParams(dp(tv?240:200),dp(48)));
+            gap(sections,16);return;
+        }
+        HorizontalScrollView rail=new HorizontalScrollView(this);rail.setHorizontalScrollBarEnabled(false);
+        // Clipped rails: the hollow rank stays in its reserved column and
+        // cannot paint over the neighbouring cover/title while scrolling.
+        rail.setClipChildren(true);rail.setClipToPadding(true);rail.setPadding(dp(2),dp(2),dp(2),dp(4));
+        LinearLayout cards=linear(LinearLayout.HORIZONTAL);cards.setClipChildren(true);
+        rail.addView(cards);sections.addView(rail);
         int visible=tv?Math.max(3,columns()-1):widthDp()>=700?4:widthDp()>=500?3:2;
         int available=getResources().getDisplayMetrics().widthPixels-root.getPaddingLeft()-root.getPaddingRight();
-        int w=Math.max(dp(86),Math.min(dp(tv?190:155),(available-dp(7)*(visible-1)-dp(6))/visible-rankWidth));
         for(int i=0;i<Math.min(rows.length(),10);i++){
             JSONObject item=rows.optJSONObject(i);if(item==null)continue;
+            int rankWidth=dp(NativeDisplay.rankColumnDp(i+1,widthDp(),tv));
+            int w=Math.max(dp(86),Math.min(dp(tv?190:155),
+                (available-dp(7)*(visible-1)-dp(6))/visible-rankWidth-dp(4)));
             LinearLayout pair=linear(LinearLayout.HORIZONTAL);pair.setGravity(Gravity.TOP);
-            NativeRankView rank=new NativeRankView(this,i+1);pair.addView(rank,new LinearLayout.LayoutParams(rankWidth,NativeDisplay.posterHeight(w-dp(8))));
-            LinearLayout c=posterCard(item,w,false);c.setContentDescription("Posição "+(i+1)+" · "+item.optString("name"));pair.addView(c,new LinearLayout.LayoutParams(w,-2));
+            pair.setClipChildren(true);
+            NativeRankView rank=new NativeRankView(this,i+1);
+            LinearLayout.LayoutParams rankParams=new LinearLayout.LayoutParams(rankWidth,NativeDisplay.posterHeight(w-dp(8)));
+            rankParams.rightMargin=dp(4);
+            pair.addView(rank,rankParams);
+            LinearLayout c=posterCard(item,w,false);c.setClipChildren(true);
+            c.setContentDescription("Posição "+(i+1)+" · "+item.optString("name"));
+            pair.addView(c,new LinearLayout.LayoutParams(w,-2));
             LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-2,-2);p.rightMargin=dp(7);cards.addView(pair,p);
         }
         gap(sections,16);
@@ -602,13 +973,41 @@ public final class NativeMainActivity extends Activity {
     }
     private String art(JSONObject item,boolean wide){String[] keys=wide?new String[]{"backdrop_thumb","backdrop_url","backdrop","thumb","poster_url","logo","poster"}:new String[]{"thumb","poster_url","poster","logo","cover"};for(String k:keys){String src=item.optString(k);if(!NativeImages.allowed(src).isEmpty())return src;}return "";}
     private LinearLayout posterCard(JSONObject item,int w,boolean live){
-        LinearLayout card=linear(live?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);card.setFocusable(true);card.setClickable(true);card.setFocusableInTouchMode(tv);card.setBackground(selectable(false));padding(card,4);
+        LinearLayout card=linear(live?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);card.setFocusable(true);card.setClickable(true);card.setFocusableInTouchMode(tv);card.setBackground(selectable(false));padding(card,live?8:4);
+        if(live)card.setGravity(Gravity.CENTER_VERTICAL);
         ImageView image=live?new ImageView(this):new NativePosterImageView(this);
         image.setScaleType(ImageView.ScaleType.FIT_CENTER);
         image.setBackground(bg(0xff20182f,0,9));image.setClipToOutline(true);image.setContentDescription(null);
-        card.addView(image,new LinearLayout.LayoutParams(live?dp(52):-1,live?dp(52):-2));images.show(image,art(item,false));
-        TextView name=text(item.optString("name","Título indisponível"),tv?15:13,WHITE,true);name.setMaxLines(2);name.setEllipsize(TextUtils.TruncateAt.END);name.setGravity(live?Gravity.CENTER_VERTICAL:Gravity.TOP);name.setIncludeFontPadding(false);
-        if(live){LinearLayout.LayoutParams np=new LinearLayout.LayoutParams(0,-2,1);np.leftMargin=dp(12);card.addView(name,np);}
+        String artwork=art(item,false);
+        if(live||!NativeImages.allowed(artwork).isEmpty()){
+            card.addView(image,new LinearLayout.LayoutParams(live?dp(tv?76:60):-1,live?dp(tv?48:38):-2));
+            images.show(image,artwork);
+        }else{
+            android.widget.FrameLayout frame=new android.widget.FrameLayout(this);
+            frame.setBackground(bg(0xff241a3d,EDGE,9));frame.setClipChildren(true);
+            TextView placeholder=text(item.optString("name","Sem capa"),13,MUTED,true);
+            placeholder.setGravity(Gravity.CENTER);placeholder.setMaxLines(4);
+            placeholder.setEllipsize(TextUtils.TruncateAt.END);placeholder.setPadding(dp(8),dp(8),dp(8),dp(8));
+            android.widget.FrameLayout.LayoutParams pp=new android.widget.FrameLayout.LayoutParams(-1,-1);
+            pp.gravity=Gravity.CENTER;frame.addView(placeholder,pp);
+            card.addView(frame,new LinearLayout.LayoutParams(-1,NativeDisplay.posterHeight(Math.max(1,w-dp(8)))));
+        }
+        String nameValue=item.optString("name","Título indisponível");
+        TextView name=text(nameValue,tv?16:14,WHITE,true);name.setMaxLines(live?1:2);name.setEllipsize(TextUtils.TruncateAt.END);name.setIncludeFontPadding(false);
+        if(live){
+            LinearLayout copy=linear(LinearLayout.VERTICAL);
+            LinearLayout.LayoutParams np=new LinearLayout.LayoutParams(0,-2,1);np.leftMargin=dp(12);
+            copy.addView(name);
+            String secondary=NativeParity.liveSecondaryLabel(nameValue,
+                item.optString("category_name",item.optString("group","")));
+            if(!secondary.isEmpty()){
+                TextView sub=text(secondary,12,MUTED,false);sub.setMaxLines(1);
+                sub.setEllipsize(TextUtils.TruncateAt.END);copy.addView(sub);
+            }
+            card.addView(copy,np);
+            TextView playMark=text("▶",16,PURPLE,true);playMark.setPadding(dp(8),0,dp(2),0);
+            card.addView(playMark);
+        }
         else{name.setMinLines(2);name.setPadding(dp(2),dp(5),dp(2),0);card.addView(name,new LinearLayout.LayoutParams(-1,-2));
             double fraction=NativeParity.progressFraction(item.optDouble("_position",0),item.optDouble("_duration",0));
             if(fraction>0){android.widget.ProgressBar bar=new android.widget.ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
@@ -624,8 +1023,13 @@ public final class NativeMainActivity extends Activity {
         catalogTotal=d.optInt("catalog_total",category.isEmpty()?total:-1);
         mainArea.addView(text(title+(total>=0?"  ·  "+String.format(java.util.Locale.forLanguageTag("pt-BR"),"%,d",total):""),tv?27:23,WHITE,true));
         LinearLayout bar=linear(LinearLayout.HORIZONTAL);
-        bar.addView(button("Categoria: "+categoryName,false,this::categoryDialog),new LinearLayout.LayoutParams(0,dp(49),1));
-        if(!live)bar.addView(button("⌕ Buscar",false,this::searchDialog));
+        String categoryLabel="Categoria: "+categoryName+(total>=0&&category.isEmpty()?"  ·  "+String.format(java.util.Locale.forLanguageTag("pt-BR"),"%,d",total):"");
+        Button categoryButton=button(categoryLabel,false,this::categoryDialog);
+        categoryButton.setSingleLine(true);categoryButton.setEllipsize(TextUtils.TruncateAt.END);
+        bar.addView(categoryButton,new LinearLayout.LayoutParams(0,dp(49),1));
+        Button searchButton=button(query.isEmpty()?"⌕ Buscar":"⌕ "+query,false,this::searchDialog);
+        searchButton.setSingleLine(true);searchButton.setEllipsize(TextUtils.TruncateAt.END);
+        bar.addView(searchButton,new LinearLayout.LayoutParams(dp(tv?220:132),dp(49)));
         mainArea.addView(bar);gap(mainArea,6);
         data=NativeApi.family(NativeApi.array(d,"items"),session!=null&&session.parentalUnlocked());
         warmArt(data);
@@ -655,41 +1059,103 @@ public final class NativeMainActivity extends Activity {
                 if(live){JSONObject row=data.optJSONObject(position);if(row!=null&&row!=livePreviewItem)selectLivePreview(row);}}
             public void onNothingSelected(AdapterView<?> parent){}});
         mainArea.addView(grid,new LinearLayout.LayoutParams(-1,0,1));
+        // Fixed pagination bar in the layout (never floating over content):
+        // Anterior | faixa/total | Próxima, always in the same place.
         LinearLayout pages=linear(LinearLayout.HORIZONTAL);
-        if(after>0)pages.addView(button("← Anterior",false,()->{after=Math.max(0,after-36);load();}));
+        pages.setGravity(Gravity.CENTER_VERTICAL);pages.setBackground(bg(PANEL,EDGE,14));padding(pages,6);
         Object next=d.opt("next");
-        if(next instanceof Number)pages.addView(button("Próxima →",true,()->{after=((Number)next).intValue();load();}));
-        mainArea.addView(pages);
+        boolean hasNext=next instanceof Number;
+        if(!pageStack.isEmpty()||hasNext){
+            boolean canPrev=!pageStack.isEmpty();
+            Button prev=button("← Anterior",false,()->{if(!pageStack.isEmpty()){after=pageStack.remove(pageStack.size()-1);load();}});
+            prev.setEnabled(canPrev);prev.setAlpha(canPrev?1f:0.35f);
+            pages.addView(prev,new LinearLayout.LayoutParams(0,dp(48),1));
+            int from=data.length()==0?0:pageStack.size()*36+1,to=pageStack.size()*36+data.length();
+            String range=String.format(java.util.Locale.forLanguageTag("pt-BR"),"%,d–%,d",from,to)
+                +(total>=0?" de "+String.format(java.util.Locale.forLanguageTag("pt-BR"),"%,d",total):"");
+            TextView rangeView=text(range,13,MUTED,true);rangeView.setGravity(Gravity.CENTER);
+            pages.addView(rangeView,new LinearLayout.LayoutParams(0,-2,1));
+            Button nextButton=button("Próxima →",hasNext,()->{if(hasNext){pageStack.add(after);after=((Number)next).intValue();load();}});
+            nextButton.setEnabled(hasNext);nextButton.setAlpha(hasNext?1f:0.35f);
+            pages.addView(nextButton,new LinearLayout.LayoutParams(0,dp(48),1));
+            gap(mainArea,6);mainArea.addView(pages);
+        }
         if(live&&data.length()>0)selectLivePreview(data.optJSONObject(0));
         if(tv&&grid.getCount()>0){grid.setSelection(0);grid.requestFocus();}
     }
-    /** Live preview: whole channel art + real EPG now/next + progress. */
+    /** Live preview: proportional logo, title once, EPG agora/a seguir
+     *  (2 legible lines) and Assistir in its own row below — no button
+     *  covering the title, nothing floating. EPG is 100% from the list. */
     private View livePreviewPane(){
-        LinearLayout pane=linear(LinearLayout.HORIZONTAL);
-        pane.setBackground(bg(PANEL,EDGE,16));padding(pane,12);pane.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout pane=linear(LinearLayout.VERTICAL);
+        pane.setBackground(bg(PANEL,EDGE,16));padding(pane,12);
+        LinearLayout head=linear(LinearLayout.HORIZONTAL);head.setGravity(Gravity.CENTER_VERTICAL);
         livePreviewArt=new ImageView(this);livePreviewArt.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        livePreviewArt.setBackground(bg(0xff20182f,0,10));
-        pane.addView(livePreviewArt,new LinearLayout.LayoutParams(dp(tv?150:104),dp(tv?96:68)));
+        livePreviewArt.setBackground(bg(0xff20182f,0,10));livePreviewArt.setClipToOutline(true);
+        head.addView(livePreviewArt,new LinearLayout.LayoutParams(dp(tv?110:76),dp(tv?68:48)));
         LinearLayout copy=linear(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(0,-2,1);cp.leftMargin=dp(14);
+        LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(0,-2,1);cp.leftMargin=dp(12);
         livePreviewTitle=text("",tv?22:18,WHITE,true);livePreviewTitle.setMaxLines(1);
         livePreviewTitle.setEllipsize(TextUtils.TruncateAt.END);copy.addView(livePreviewTitle);
+        livePreviewCategory=text("",12,PURPLE,true);livePreviewCategory.setMaxLines(1);
+        livePreviewCategory.setEllipsize(TextUtils.TruncateAt.END);copy.addView(livePreviewCategory);
+        head.addView(copy,cp);pane.addView(head);gap(pane,8);
         livePreviewGuide=text("Consultando programação…",tv?15:13,MUTED,false);
-        livePreviewGuide.setMaxLines(3);livePreviewGuide.setEllipsize(TextUtils.TruncateAt.END);
-        copy.addView(livePreviewGuide);
+        livePreviewGuide.setMaxLines(2);livePreviewGuide.setEllipsize(TextUtils.TruncateAt.END);
+        livePreviewGuide.setLineSpacing(dp(2),1.15f);pane.addView(livePreviewGuide);gap(pane,6);
         livePreviewBar=new android.widget.ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
         livePreviewBar.setMax(1000);livePreviewBar.setProgress(0);
         livePreviewBar.setProgressTintList(android.content.res.ColorStateList.valueOf(PURPLE));
-        copy.addView(livePreviewBar,new LinearLayout.LayoutParams(-1,dp(5)));
-        pane.addView(copy,cp);
+        pane.addView(livePreviewBar,new LinearLayout.LayoutParams(-1,dp(5)));gap(pane,10);
+        LinearLayout actions=linear(LinearLayout.HORIZONTAL);
         livePreviewWatch=button("▶ Assistir",true,()->{if(livePreviewItem!=null)play(livePreviewItem);});
-        pane.addView(livePreviewWatch,new LinearLayout.LayoutParams(dp(tv?150:112),dp(54)));
-        pane.setOnClickListener(v->{if(livePreviewItem!=null)play(livePreviewItem);});
+        actions.addView(livePreviewWatch,new LinearLayout.LayoutParams(0,dp(52),1));
+        Button guide=button("Programação",false,this::liveGuideDialog);
+        LinearLayout.LayoutParams gp=new LinearLayout.LayoutParams(0,dp(52),1);gp.leftMargin=dp(8);
+        actions.addView(guide,gp);pane.addView(actions);
         return pane;
     }
+    /** Hoje/Amanhã from the same list EPG rows already fetched. */
+    private void liveGuideDialog(){
+        if(livePreviewItem==null)return;
+        LinearLayout box=linear(LinearLayout.VERTICAL);padding(box,16);
+        box.addView(text(livePreviewItem.optString("name","Canal"),20,WHITE,true));gap(box,8);
+        long now=System.currentTimeMillis()/1000;
+        int zone=java.util.TimeZone.getDefault().getOffset(now*1000)/1000;
+        java.text.DateFormat clock=new java.text.SimpleDateFormat("HH:mm",java.util.Locale.forLanguageTag("pt-BR"));
+        String[] dayLabels={"Hoje","Amanhã"};
+        boolean any=false;
+        for(int day=0;day<2;day++){
+            StringBuilder lines=new StringBuilder();
+            for(int n=0;n<liveGuideRows.length();n++){JSONObject row=liveGuideRows.optJSONObject(n);if(row==null)continue;
+                long start=row.optLong("start",0),end=row.optLong("end",0);
+                String title=row.optString("title").trim();
+                if(title.isEmpty()||end<=now)continue;
+                if(NativeParity.epgDayOffset(Math.max(start,now),now,zone)!=day)continue;
+                if(start>0)lines.append(clock.format(new java.util.Date(start*1000))).append("  ");
+                if(start<=now&&end>now)lines.append("AGORA · ");
+                lines.append(title).append("\n");
+            }
+            if(lines.length()>0){any=true;
+                box.addView(text(dayLabels[day],15,PURPLE,true));
+                TextView body=text(lines.toString().trim(),14,MUTED,false);
+                body.setLineSpacing(dp(2),1.2f);box.addView(body);gap(box,10);}
+        }
+        if(!any)box.addView(text("A lista não disponibilizou programação para este canal.",14,MUTED,false));
+        ScrollView scroll=new ScrollView(this);scroll.addView(box);
+        new AlertDialog.Builder(this).setView(scroll)
+            .setPositiveButton("Assistir", (d,w)->{if(livePreviewItem!=null)play(livePreviewItem);})
+            .setNegativeButton("Voltar",null).show();
+    }
     private void selectLivePreview(JSONObject item){
-        if(item==null||session==null)return;livePreviewItem=item;
+        if(item==null||session==null)return;livePreviewItem=item;liveGuideRows=new JSONArray();
         if(livePreviewTitle!=null)livePreviewTitle.setText(item.optString("name","Canal"));
+        if(livePreviewCategory!=null){
+            String secondary=NativeParity.liveSecondaryLabel(item.optString("name",""),
+                item.optString("category_name",item.optString("group","")));
+            livePreviewCategory.setText(secondary);
+            livePreviewCategory.setVisibility(secondary.isEmpty()?View.GONE:View.VISIBLE);
+        }
         if(livePreviewArt!=null)images.show(livePreviewArt,art(item,false));
         if(livePreviewGuide!=null)livePreviewGuide.setText("Consultando programação…");
         if(livePreviewBar!=null)livePreviewBar.setProgress(0);
@@ -712,12 +1178,16 @@ public final class NativeMainActivity extends Activity {
                         .append("–").append(clock.format(new java.util.Date(ends[nowIndex]*1000)));
                     fraction=NativeParity.epgProgress(starts[nowIndex],ends[nowIndex],now);
                     JSONObject nextRow=nowIndex+1<rows.length()?rows.optJSONObject(nowIndex+1):null;
-                    if(nextRow!=null&&!nextRow.optString("title").isEmpty())
+                    if(nextRow!=null&&!nextRow.optString("title").isEmpty()){
                         text.append("\nA seguir · ").append(nextRow.optString("title"));
+                        long nextStart=nextRow.optLong("start",0);
+                        if(nextStart>0)text.append("  ").append(clock.format(new java.util.Date(nextStart*1000)));
+                    }
                 }
                 final String shown=text.length()==0?"A lista não disponibilizou programação para este canal.":text.toString();
                 final int progress=(int)Math.round(fraction*1000);
                 main.post(()->{if(livePreviewItem==item&&livePreviewGuide!=null&&!isFinishing()){
+                    liveGuideRows=rows;
                     livePreviewGuide.setText(shown);
                     if(livePreviewBar!=null)livePreviewBar.setProgress(progress);}});
             }catch(Exception e){
@@ -735,39 +1205,156 @@ public final class NativeMainActivity extends Activity {
             for(int index=tab.equals("sport")?0:-1;index<list.length();index++){JSONObject r=index<0?null:list.optJSONObject(index);if(index>=0&&r==null)continue;
                 String name=r==null?"Todos":r.optString("name",r.optString("category_name",r.optString("category","Categoria")));
                 if(!name.toLowerCase(java.util.Locale.ROOT).contains(q))continue;String id=r==null?"":r.optString("id",r.optString("category_id",r.optString("category"))),key=r==null?"":r.optString("cat_key");int count=r==null?catalogTotal:r.optInt("count",r.optInt("total",-1));boolean selected=id.equals(category)&&key.equals(categoryKey);
-                Button b=button(name+(count>=0?"   ·   "+String.format(java.util.Locale.forLanguageTag("pt-BR"),"%,d",count):"")+(selected?"  ✓":""),selected,()->{category=id;categoryKey=key;categoryName=name;after=0;dialog.dismiss();load();});
+                Button b=button(name+(count>=0?"   ·   "+String.format(java.util.Locale.forLanguageTag("pt-BR"),"%,d",count):"")+(selected?"  ✓":""),selected,()->{category=id;categoryKey=key;categoryName=name;after=0;pageStack.clear();dialog.dismiss();load();});
                 b.setGravity(Gravity.CENTER_VERTICAL|Gravity.START);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(5);choices.addView(b,lp);if(tv&&selected)b.requestFocus();
             }
         };search.addTextChangedListener(new android.text.TextWatcher(){public void beforeTextChanged(CharSequence a,int b,int c,int d){}public void onTextChanged(CharSequence a,int b,int before,int count){rebuild.run();}public void afterTextChanged(android.text.Editable e){}});rebuild.run();sheet.addView(button("Fechar",false,dialog::dismiss));dialog.setContentView(sheet);Window win=dialog.getWindow();if(win!=null){win.setBackgroundDrawableResource(android.R.color.transparent);win.setGravity(tv?Gravity.CENTER:Gravity.BOTTOM);win.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE|WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);}dialog.show();if(win!=null)win.setLayout(tv?Math.min(dp(580),getResources().getDisplayMetrics().widthPixels-dp(36)):-1,(int)(getResources().getDisplayMetrics().heightPixels*(tv?.78:.84)));
     }
-    private void searchDialog(){EditText input=new EditText(this);input.setSingleLine(true);input.setText(query);new AlertDialog.Builder(this).setTitle("Buscar título").setView(input).setPositiveButton("Buscar",(d,w)->{query=input.getText().toString().trim();after=0;load();}).setNegativeButton("Cancelar",null).show();}
+    private void searchDialog(){EditText input=new EditText(this);input.setSingleLine(true);input.setText(query);new AlertDialog.Builder(this).setTitle(tab.equals("live")?"Buscar canal":"Buscar título").setView(input).setPositiveButton("Buscar",(d,w)->{query=input.getText().toString().trim();after=0;pageStack.clear();load();}).setNegativeButton("Cancelar",null).show();}
+    /** Premium details screen: large backdrop + large poster, real
+     *  title/meta/synopsis/cast, and a synopsis load that always ends —
+     *  ready, truthfully absent, or retry — never "carregando" forever.
+     *  Runs on its own executor with a watchdog; the old version queued
+     *  behind EPG on a shared single thread and showed a small thumb. */
     private void details(JSONObject item){
         if(item==null||session==null)return;if("live".equals(item.optString("kind"))){openLive(item);return;}
-        final NativeApi.Session s=session;boolean series="series".equals(item.optString("kind"));
+        final NativeApi.Session s=session;final String pid=profile;
+        boolean series="series".equals(item.optString("kind"));
         Dialog dialog=new Dialog(this);dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
-        ScrollView sc=new ScrollView(this);LinearLayout content=linear(LinearLayout.VERTICAL);content.setPadding(dp(20),dp(18),dp(20),dp(18));content.setBackground(bg(PANEL,EDGE,20));sc.addView(content);
-        ImageView artView=new ImageView(this);artView.setScaleType(ImageView.ScaleType.FIT_CENTER);artView.setBackground(bg(BG,0,12));content.addView(artView,new LinearLayout.LayoutParams(-1,dp(tv?220:180)));String artwork=art(item,true);if(NativeImages.allowed(artwork).isEmpty())artView.setVisibility(View.GONE);else images.show(artView,artwork);gap(content,12);
-        content.addView(text(series?"SÉRIE":"FILME",13,PURPLE,true));content.addView(text(item.optString("name"),tv?29:24,WHITE,true));String year=item.optString("year","");if(!year.isEmpty())content.addView(text(year,14,MUTED,false));gap(content,14);
+        ScrollView sc=new ScrollView(this);sc.setFillViewport(true);
+        LinearLayout content=linear(LinearLayout.VERTICAL);content.setClipChildren(true);
+        content.setBackground(bg(PANEL,EDGE,20));sc.addView(content);
+        ImageView backdrop=new ImageView(this);backdrop.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        backdrop.setBackground(bg(BG,0,0));backdrop.setClipToOutline(true);
+        String wide=art(item,true);
+        if(NativeImages.allowed(wide).isEmpty())backdrop.setVisibility(View.GONE);
+        else images.show(backdrop,wide);
+        content.addView(backdrop,new LinearLayout.LayoutParams(-1,dp(tv?300:215)));
+        LinearLayout body=linear(LinearLayout.VERTICAL);body.setPadding(dp(18),dp(14),dp(18),dp(18));
+        content.addView(body);
+        LinearLayout head=linear(LinearLayout.HORIZONTAL);head.setGravity(Gravity.TOP);
+        ImageView poster=new NativePosterImageView(this);poster.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        poster.setBackground(bg(BG,0,12));poster.setClipToOutline(true);
+        String cover=art(item,false);
+        int posterWidth=dp(tv?150:112);
+        if(NativeImages.allowed(cover).isEmpty())poster.setVisibility(View.GONE);
+        else images.show(poster,cover);
+        head.addView(poster,new LinearLayout.LayoutParams(posterWidth,NativeDisplay.posterHeight(posterWidth)));
+        LinearLayout copy=linear(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams copyParams=new LinearLayout.LayoutParams(0,-2,1);
+        copyParams.leftMargin=dp(14);head.addView(copy,copyParams);
+        copy.addView(text(series?"SÉRIE":"FILME",13,PURPLE,true));
+        TextView title=text(item.optString("name",item.optString("seriesName","Título")),tv?32:25,WHITE,true);
+        title.setMaxLines(3);title.setEllipsize(TextUtils.TruncateAt.END);copy.addView(title);
+        TextView meta=text(metaLine(item),14,MUTED,false);
+        if(meta.getText().length()==0)meta.setVisibility(View.GONE);
+        copy.addView(meta);
+        String category=item.optString("category_name");
+        if(!category.trim().isEmpty())copy.addView(text(category.trim(),13,MUTED,false));
+        body.addView(head);gap(body,14);
         long resume=0;try{if(profiles!=null)resume=profiles.resume(s,profile,item);}catch(Exception ignored){}
-        Button watch=button(series?"Ver temporadas":resume>0?"Continuar assistindo":"Assistir",true,()->{dialog.dismiss();if(series)showSeasons(item);else play(item);});content.addView(watch,new LinearLayout.LayoutParams(-1,dp(52)));gap(content,8);
-        LinearLayout actions=linear(LinearLayout.HORIZONTAL);Button fav=button(isFavorite(item)?"Remover favorito":"Favoritar",false,()->{dialog.dismiss();toggleFavorite(item);});if(profiles!=null)actions.addView(fav,new LinearLayout.LayoutParams(0,dp(49),1));actions.addView(button("Voltar",false,dialog::dismiss),new LinearLayout.LayoutParams(0,dp(49),1));content.addView(actions);gap(content,12);
-        TextView synopsis=text("",15,MUTED,false),cast=text("",14,MUTED,false);
-        synopsis.setVisibility(View.GONE);cast.setVisibility(View.GONE);content.addView(synopsis);content.addView(cast);
-        dialog.setContentView(sc);Window win=dialog.getWindow();if(win!=null){win.setBackgroundDrawableResource(android.R.color.transparent);win.setGravity(tv?Gravity.CENTER:Gravity.BOTTOM);}dialog.show();if(win!=null)win.setLayout(tv?Math.min(dp(620),getResources().getDisplayMetrics().widthPixels-dp(36)):-1,-2);if(tv)watch.requestFocus();
-        String kind=item.optString("kind");final String pid=profile;
-        if("movie".equals(kind)||"series".equals(kind)){
-            synopsis.setText("Carregando sinopse…");synopsis.setVisibility(View.VISIBLE);
-            if(guideTask!=null)guideTask.cancel(true);
-            guideTask=guideIo.submit(()->{try{JSONObject info=api.metadata(s,item);main.post(()->{
-                if(session!=s||!pid.equals(profile)||!dialog.isShowing()||isFinishing())return;
-                String plot=info.optString("overview",info.optString("plot",""));if(!plot.isEmpty()){synopsis.setText(plot.substring(0,Math.min(plot.length(),1800)));synopsis.setVisibility(View.VISIBLE);}else synopsis.setVisibility(View.GONE);
-                JSONArray people=NativeApi.array(info,"cast");StringBuilder line=new StringBuilder();for(int n=0;n<Math.min(6,people.length());n++){JSONObject person=people.optJSONObject(n);if(person==null)continue;String name=person.optString("name").trim();if(!name.isEmpty()){if(line.length()>0)line.append(", ");line.append(name,0,Math.min(name.length(),90));}}
-                if(line.length()>0){cast.setText("Elenco: "+line);cast.setVisibility(View.VISIBLE);}
-                String actual=info.optString("backdrop","");if(!NativeImages.allowed(actual).isEmpty()){
-                    artView.setVisibility(View.VISIBLE);images.show(artView,actual);
-                }
-            });}catch(Exception ignored){main.post(()->{if(session==s&&pid.equals(profile)&&dialog.isShowing())synopsis.setVisibility(View.GONE);});}});
+        Button watch=button(series?"▶  Ver temporadas":resume>0?"▶  Continuar assistindo":"▶  Assistir",true,
+            ()->{dialog.dismiss();if(series)showSeasons(item);else play(item);});
+        body.addView(watch,new LinearLayout.LayoutParams(-1,dp(54)));gap(body,8);
+        LinearLayout actions=linear(LinearLayout.HORIZONTAL);
+        if(profiles!=null)actions.addView(button(isFavorite(item)?"Remover favorito":"Favoritar",false,
+            ()->{dialog.dismiss();toggleFavorite(item);}),new LinearLayout.LayoutParams(0,dp(49),1));
+        LinearLayout.LayoutParams backParams=new LinearLayout.LayoutParams(0,dp(49),1);
+        if(profiles!=null)backParams.leftMargin=dp(8);
+        actions.addView(button("Voltar",false,dialog::dismiss),backParams);
+        body.addView(actions);gap(body,14);
+        body.addView(text("SINOPSE",13,PURPLE,true));gap(body,5);
+        String known=NativeParity.detailSynopsis(item.optString("plot"),item.optString("overview"),item.optString("snapshot_plot"));
+        TextView synopsis=text(known.isEmpty()?"Carregando sinopse…":known,15,MUTED,false);
+        synopsis.setLineSpacing(0,1.3f);body.addView(synopsis);gap(body,8);
+        TextView cast=text("",14,MUTED,false);cast.setVisibility(View.GONE);body.addView(cast);
+        Button retry=button("Tentar carregar a sinopse novamente",false,()->{});
+        retry.setVisibility(View.GONE);body.addView(retry,new LinearLayout.LayoutParams(-1,dp(49)));
+        dialog.setContentView(sc);Window win=dialog.getWindow();
+        if(win!=null){win.setBackgroundDrawableResource(android.R.color.transparent);
+            win.setGravity(tv?Gravity.CENTER:Gravity.BOTTOM);}
+        dialog.show();
+        if(win!=null)win.setLayout(tv?Math.min(dp(860),getResources().getDisplayMetrics().widthPixels-dp(36)):-1,
+            (int)(getResources().getDisplayMetrics().heightPixels*(tv?.9:.94)));
+        if(tv)watch.requestFocus();
+        String kind=item.optString("kind");
+        if(!"movie".equals(kind)&&!"series".equals(kind)){
+            if(known.isEmpty())synopsis.setText("Sinopse não disponibilizada nesta lista.");
+            return;
         }
+        final int[] token={0};
+        Runnable[] loadRef=new Runnable[1];
+        loadRef[0]=()->{
+            final int mark=++token[0];final long started=System.currentTimeMillis();
+            retry.setVisibility(View.GONE);
+            if(known.isEmpty())synopsis.setText("Carregando sinopse…");
+            // Watchdog: whatever happens to the request, the loading text
+            // ends and a retry appears.
+            main.postDelayed(()->{
+                if(mark!=token[0]||!dialog.isShowing()||isFinishing())return;
+                if("retry".equals(NativeParity.detailsState(started,System.currentTimeMillis(),false,false))
+                        &&known.isEmpty()){
+                    synopsis.setText("Não foi possível carregar a sinopse agora.");
+                    retry.setVisibility(View.VISIBLE);
+                }
+            },NativeParity.DETAILS_TIMEOUT_MS+250);
+            detailsIo.submit(()->{
+                try{
+                    JSONObject info=api.metadata(s,item);
+                    main.post(()->{
+                        if(mark!=token[0]||session!=s||!pid.equals(profile)||!dialog.isShowing()||isFinishing())return;
+                        token[0]++; // loaded: disarm the watchdog
+                        String plot=NativeParity.detailSynopsis(info.optString("overview"),info.optString("plot"),known);
+                        synopsis.setText(plot.isEmpty()?"Sinopse não disponibilizada nesta lista.":plot);
+                        retry.setVisibility(View.GONE);
+                        String realTitle=info.optString("title",info.optString("name"));
+                        if(!realTitle.trim().isEmpty())title.setText(realTitle.trim());
+                        String realMeta=metaLine(info);
+                        if(!realMeta.isEmpty()){meta.setText(realMeta);meta.setVisibility(View.VISIBLE);}
+                        String people=castLine(info);
+                        if(!people.isEmpty()){cast.setText(people);cast.setVisibility(View.VISIBLE);}
+                        String realBackdrop=info.optString("backdrop");
+                        if(!NativeImages.allowed(realBackdrop).isEmpty()){
+                            backdrop.setVisibility(View.VISIBLE);images.show(backdrop,realBackdrop);}
+                        String realPoster=info.optString("poster");
+                        if(!NativeImages.allowed(realPoster).isEmpty()){
+                            poster.setVisibility(View.VISIBLE);images.show(poster,realPoster);}
+                    });
+                }catch(Exception failure){
+                    main.post(()->{
+                        if(mark!=token[0]||session!=s||!pid.equals(profile)||!dialog.isShowing()||isFinishing())return;
+                        token[0]++;
+                        if(known.isEmpty()){
+                            synopsis.setText("Não foi possível carregar a sinopse agora.");
+                            retry.setVisibility(View.VISIBLE);
+                        }
+                    });
+                }
+            });
+        };
+        retry.setOnClickListener(v->loadRef[0].run());
+        loadRef[0].run();
+    }
+    private String castLine(JSONObject info){
+        StringBuilder line=new StringBuilder();
+        JSONArray people=NativeApi.array(info,"cast");
+        for(int n=0;n<Math.min(8,people.length());n++){
+            JSONObject person=people.optJSONObject(n);
+            String name=person==null?"":person.optString("name").trim();
+            if(name.isEmpty()&&people.optString(n)!=null)name=people.optString(n).trim();
+            if(!name.isEmpty()){if(line.length()>0)line.append(", ");
+                line.append(name,0,Math.min(name.length(),90));}
+        }
+        if(line.length()==0){
+            String flat=info.optString("cast",info.optString("actors")).trim();
+            if(!flat.isEmpty())line.append(flat,0,Math.min(flat.length(),400));
+        }
+        String director=info.optString("director").trim();
+        StringBuilder out=new StringBuilder();
+        if(line.length()>0)out.append("Elenco: ").append(line);
+        if(!director.isEmpty()){if(out.length()>0)out.append("\n");
+            out.append("Direção: ").append(director,0,Math.min(director.length(),120));}
+        return out.toString();
     }
     private void showSeasons(JSONObject item){
         final NativeApi.Session s=session;
@@ -840,10 +1427,15 @@ public final class NativeMainActivity extends Activity {
                     episodesBox.addView(row,new LinearLayout.LayoutParams(-1,-2));gap(episodesBox,7);
                 }
             };
+            java.util.List<Button> chipButtons=new java.util.ArrayList<>();
             boolean first=true;
             for(Integer seasonNumber:seasons.keySet()){
                 final int number=seasonNumber;
-                Button chip=button("Temporada "+number,first,()->renderSeason.run(number));
+                Button chip=button("Temporada "+number,first,()->{
+                    for(int n=0;n<chipButtons.size();n++)
+                        chipButtons.get(n).setBackground(selectable(("Temporada "+number).equals(chipButtons.get(n).getText().toString())));
+                    renderSeason.run(number);});
+                chipButtons.add(chip);
                 LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,dp(48));lp.rightMargin=dp(8);
                 chips.addView(chip,lp);first=false;
             }
@@ -870,8 +1462,8 @@ public final class NativeMainActivity extends Activity {
     private void play(JSONObject item){if(session==null||busy)return;final NativeApi.Session s=session;final String pid=profile;
         request(()->api.authorize(s,item),url->{Intent i=new Intent(this,NativePlayerActivity.class);i.putExtra("url",url);i.putExtra("title",item.optString("name"));boolean live="live".equals(item.optString("kind"));i.putExtra("live",live);
             i.putExtra("category",item.optString("category_name",item.optString("group",categoryName)));
-            if(live){int index=-1;for(int n=0;n<data.length();n++)if(data.optJSONObject(n)==item){index=n;break;}
-                NativeLiveSession.install(api,s,index>=0?data:new JSONArray().put(item),Math.max(0,index));}long resume=0;try{if(profiles!=null&&!live)resume=profiles.resume(s,pid,item);}catch(Exception ignored){}i.putExtra("resume_ms",resume);
+            {int index=-1;if(live)for(int n=0;n<data.length();n++)if(data.optJSONObject(n)==item){index=n;break;}
+                NativeLiveSession.install(api,s,index>=0?data:new JSONArray().put(item),Math.max(0,index),pid);}long resume=0;try{if(profiles!=null&&!live)resume=profiles.resume(s,pid,item);}catch(Exception ignored){}i.putExtra("resume_ms",resume);
             playing=item;playingSession=s;playingProfile=pid;lastProgress=0;
             if(!live)i.putExtra("progress_receiver",new PlaybackReceiver(this,s,pid,item));
             startActivityForResult(i,77);});}
@@ -888,7 +1480,7 @@ public final class NativeMainActivity extends Activity {
     @Override public void onConfigurationChanged(Configuration config){super.onConfigurationChanged(config);tv=isTv();if(session!=null){generation++;busy=false;showShell();load();}else showActivation(store.paused()?"Sessão local encerrada.":"Verifique a ativação.");}
     @Override public void onBackPressed(){
         if(collectionOpen){collectionOpen=false;showShell();load();return;}
-        if(session!=null&&!query.isEmpty()){query="";after=0;showShell();load();return;}
+        if(session!=null&&!query.isEmpty()){query="";after=0;pageStack.clear();showShell();load();return;}
         if(session!=null&&!tab.equals("home")){switchTab("home");return;}new AlertDialog.Builder(this).setMessage("Deseja sair do WhoVision?").setPositiveButton("Sair",(d,w)->finish()).setNegativeButton("Continuar",null).show();}
-    @Override protected void onDestroy(){generation++;session=null;refreshingPlaylist=false;main.removeCallbacks(presenceTick);main.removeCallbacks(revalidateTick);main.removeCallbacks(activationPoll);io.shutdownNow();guideIo.shutdownNow();if(images!=null)images.close();super.onDestroy();}
+    @Override protected void onDestroy(){generation++;session=null;refreshingPlaylist=false;main.removeCallbacks(presenceTick);main.removeCallbacks(revalidateTick);main.removeCallbacks(activationPoll);io.shutdownNow();guideIo.shutdownNow();detailsIo.shutdownNow();homeIo.shutdownNow();catalogIo.shutdownNow();if(images!=null)images.close();super.onDestroy();}
 }

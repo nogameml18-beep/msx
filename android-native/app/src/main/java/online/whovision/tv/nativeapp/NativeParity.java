@@ -157,11 +157,167 @@ final class NativeParity {
         return new ArrayList<>(seen);
     }
 
+    // ---- Player OSD / PiP / zapping ----
+    /**
+     * Loading-chip hysteresis: show only after 700ms of continuous
+     * buffering (short live rebuffers never flash CARREGANDO over the
+     * AO VIVO badge) and keep it at least 900ms once shown.
+     */
+    static boolean loadingVisible(boolean buffering, long bufferingMs,
+                                  boolean shown, long shownMs) {
+        if (shown) return buffering || shownMs < 900;
+        return buffering && bufferingMs >= 700;
+    }
+
+    /** PiP aspect ratio from the real video size, clamped to Android's
+     *  allowed 0.42..2.39 range; 16:9 when the size is unknown. */
+    static double pipAspect(int width, int height) {
+        if (width <= 0 || height <= 0) return 16.0 / 9.0;
+        double ratio = (double) width / (double) height;
+        return Math.max(0.42, Math.min(2.39, ratio));
+    }
+
+    /** An authorized stream URL may be reused (previous-channel zap,
+     *  player re-init) only while it is still fresh. */
+    static boolean authorizedFresh(long authorizedAtMs, long nowMs, long ttlMs) {
+        return authorizedAtMs > 0 && nowMs >= authorizedAtMs
+            && nowMs - authorizedAtMs < ttlMs;
+    }
+
     // ---- Home composition ----
-    /** Home is only Top 10 Filmes + Top 10 Séries (+ real Continue). */
+    /** Home: real Hero + Top 10 Filmes + Top 10 Séries (+ real Continue).
+     *  Live channels and extra shelves never enter the Home. */
     static boolean homeSectionAllowed(String section, boolean hasRealProgress) {
+        if ("hero".equals(section)) return true;
         if ("top10_movie".equals(section) || "top10_series".equals(section)) return true;
         if ("continue".equals(section)) return hasRealProgress;
         return false;
+    }
+
+    /** catalog/home fast path: a cold/refreshing payload is a promise, not
+     *  an empty catalogue. The web client drops its cache and retries in
+     *  this state; the native client must do the same instead of caching
+     *  an empty Top 10 Séries rail for minutes. */
+    static boolean homeNeedsRetry(boolean refreshing, String cache, int rankedCount) {
+        if ("cold".equals(cache)) return true;
+        return refreshing && rankedCount == 0;
+    }
+
+    /** Continue watching only with a real cover and a real title; a bare
+     *  profile reference (kind+seq/id, no name/art) must never render as
+     *  a black empty card. */
+    static boolean continueCardVisible(String name, String allowedArt) {
+        return name != null && !name.trim().isEmpty()
+            && allowedArt != null && !allowedArt.isEmpty();
+    }
+
+    // ---- Bottom/top navigation (Futebol must never be cut) ----
+    /** Width available to each of the 5 nav items, in dp, after the root
+     *  padding (14+14) and the per-item margins (2+2 each). */
+    static int navItemWidthDp(int widthDp) {
+        return Math.max(0, (widthDp - 28) / 5 - 4);
+    }
+    /** Mobile stacks icon over label: "⚽  Futebol" on one line needs
+     *  ~78dp at 12sp but a 360dp phone gives each item only ~62dp, so the
+     *  old single-line button ellipsised Futebol. Stacked, the label alone
+     *  ("Futebol"/"Ao vivo", 7 chars) fits from 320dp up. TV keeps the
+     *  horizontal icon+label because each item is far wider. */
+    static boolean navStacked(int widthDp, boolean tv) { return !tv; }
+    static int navLabelSp(int widthDp, boolean tv) {
+        if (tv) return 16;
+        return widthDp < 340 ? 10 : 11;
+    }
+    /** Conservative label width estimate (0.62em average glyph + padding). */
+    static boolean navLabelFits(int widthDp, boolean tv) {
+        String longest = "Futebol";
+        int labelSp = navLabelSp(widthDp, tv);
+        double needed = longest.length() * labelSp * 0.62 + 4;
+        if (!navStacked(widthDp, tv)) needed += 22; // icon + gap on TV
+        return needed <= navItemWidthDp(widthDp);
+    }
+
+    // ---- Details synopsis: never an infinite "carregando" ----
+    static final long DETAILS_TIMEOUT_MS = 9000L;
+    /** loading | ready | retry — after the timeout the UI must offer a
+     *  retry instead of spinning forever (a queued/stuck request on a
+     *  shared single-thread executor used to do exactly that). */
+    static String detailsState(long startedMs, long nowMs, boolean loaded, boolean failed) {
+        if (loaded) return "ready";
+        if (failed || nowMs - startedMs >= DETAILS_TIMEOUT_MS) return "retry";
+        return "loading";
+    }
+    /** First real synopsis among the known fields; empty when the list
+     *  simply has none (the UI then says so, never invents one). */
+    static String detailSynopsis(String... candidates) {
+        if (candidates != null) for (String c : candidates) {
+            if (c != null && !c.trim().isEmpty()) {
+                String t = c.trim();
+                return t.length() > 1800 ? t.substring(0, 1800) : t;
+            }
+        }
+        return "";
+    }
+
+    // ---- Catalog loading: never infinite, cause + retry ----
+    // A catalog request gets one automatic retry on a transient failure
+    // (network/timeout/429/5xx); after that the screen must show the real
+    // cause with a retry button instead of spinning forever. The watchdog
+    // in the Activity bounds the total wait even if bytes trickle in
+    // (the socket read timeout alone only bounds inactivity).
+    static final long CATALOG_WATCHDOG_MS = 20000L;
+    static final long CATALOG_STALE_MS = 60000L;
+
+    static boolean catalogShouldRetry(int attempt, int httpStatus, boolean ioFailure) {
+        if (attempt >= 1) return false;
+        return ioFailure || httpStatus == 408 || httpStatus == 429 || httpStatus >= 500;
+    }
+
+    /** Stage + real cause for a failed catalog load; never generic. */
+    static String catalogFailure(String familyLabel, int httpStatus, String serverMessage,
+                                 boolean timedOut) {
+        String stage = "Etapa: catálogo de " + familyLabel + ". ";
+        if (timedOut) return stage + "O servidor demorou mais de "
+            + (CATALOG_WATCHDOG_MS / 1000) + "s para responder (tempo esgotado). "
+            + "Confira a conexão e toque em Tentar novamente.";
+        String msg = serverMessage == null ? "" : serverMessage.trim();
+        if (httpStatus == 429) return stage
+            + "Muitas consultas agora (HTTP 429). Aguarde alguns segundos e tente novamente.";
+        if (httpStatus == 409) return stage
+            + (msg.isEmpty() ? "A lista foi alterada no servidor." : msg)
+            + " Toque em Tentar novamente para abrir o catálogo atual.";
+        if (httpStatus >= 500) return stage + "O servidor falhou ao montar o catálogo (HTTP "
+            + httpStatus + ")" + (msg.isEmpty() ? "" : ": " + msg)
+            + ". Toque em Tentar novamente.";
+        if (httpStatus > 0) return stage + "Consulta recusada (HTTP " + httpStatus + ")"
+            + (msg.isEmpty() ? "" : ": " + msg) + ". Toque em Tentar novamente.";
+        return stage + "Sem resposta do servidor (rede indisponível ou conexão interrompida). "
+            + "Confira a internet e toque em Tentar novamente.";
+    }
+
+    /** Cached page is shown instantly; refresh in background once stale. */
+    static boolean catalogStale(long cachedAtMs, long nowMs) {
+        return cachedAtMs <= 0 || nowMs - cachedAtMs > CATALOG_STALE_MS;
+    }
+
+    // ---- Live card / preview: title once, no duplicate small label ----
+    /** Secondary label only when it adds information (category != name). */
+    static String liveSecondaryLabel(String name, String category) {
+        String n = name == null ? "" : name.trim();
+        String c = category == null ? "" : category.trim();
+        if (c.isEmpty()) return "";
+        String foldN = java.text.Normalizer.normalize(n, java.text.Normalizer.Form.NFD)
+            .replaceAll("\\p{M}", "").toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "");
+        String foldC = java.text.Normalizer.normalize(c, java.text.Normalizer.Form.NFD)
+            .replaceAll("\\p{M}", "").toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "");
+        return foldC.equals(foldN) ? "" : c;
+    }
+
+    /** 0 = today, 1 = tomorrow, -1 = other day, in the device zone. */
+    static int epgDayOffset(long startSec, long nowSec, int zoneOffsetSec) {
+        if (startSec <= 0) return -1;
+        long day = Math.floorDiv(startSec + zoneOffsetSec, 86400L);
+        long today = Math.floorDiv(nowSec + zoneOffsetSec, 86400L);
+        long diff = day - today;
+        return diff == 0 ? 0 : diff == 1 ? 1 : -1;
     }
 }
