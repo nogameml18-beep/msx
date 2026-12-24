@@ -33,19 +33,25 @@ adb shell getprop ro.build.version.sdk
 for screen in home films categories details series live sports player; do
   adb shell rm -f "/data/local/tmp/wv-native-ui-$screen.png"
 done
+case "${WV_TEST_SUITE:-all}" in
+  journey) extra=(-Pandroid.testInstrumentationRunnerArguments.class=online.whovision.tv.nativeapp.NativeUiSmokeTest); screens=(home films categories details series live sports);;
+  player) extra=(-Pandroid.testInstrumentationRunnerArguments.class=online.whovision.tv.nativeapp.NativePlayerSmokeTest); screens=(player);;
+  all) extra=(); screens=(home films categories details series live sports player);;
+  *) exit 2;;
+esac
 set +e
-./android-tv/android/gradlew -p android-native --no-daemon --stacktrace -Pandroid.testInstrumentationRunnerArguments.wvExpectedShape="${WV_TEST_SHAPE:-phone}" :app:connectedDebugAndroidTest
+./android-tv/android/gradlew -p android-native --no-daemon --stacktrace -Pandroid.testInstrumentationRunnerArguments.wvExpectedShape="${WV_TEST_SHAPE:-phone}" "${extra[@]}" :app:connectedDebugAndroidTest
 result=$?
 set -e
 mkdir -p android-native/app/build/native-ui-screenshots
 missing=0
-for screen in home films categories details series live sports player; do
+for screen in "${screens[@]}"; do
   destination="android-native/app/build/native-ui-screenshots/$screen.png"
   if ! adb pull "/data/local/tmp/wv-native-ui-$screen.png" "$destination" >/dev/null 2>&1 || ! python3 -c 'import sys; assert open(sys.argv[1],"rb").read(8)==b"\x89PNG\r\n\x1a\n"' "$destination"; then
     rm -f "$destination"
     missing=$((missing+1))
   fi
-  adb shell rm -f "/data/local/tmp/wv-native-ui-$screen.png"
+  adb shell rm -f "/data/local/tmp/wv-native-ui-$screen.png" || true
 done
 if [[ "$result" -eq 0 && "$missing" -ne 0 ]]; then
   echo "Native UI test passed, but $missing expected PNG captures are missing."

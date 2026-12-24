@@ -23,11 +23,18 @@ jobs:
       max-parallel: 2
       matrix:
         include:
-          - name: Mobile API 35
+          - name: Mobile API 35 journey
             api: 35
             target: google_apis
             arch: x86_64
             shape: phone
+            suite: journey
+          - name: Mobile API 35 playback
+            api: 35
+            target: google_apis
+            arch: x86_64
+            shape: phone
+            suite: player
           - name: Tablet API 35
             api: 35
             target: google_apis
@@ -66,6 +73,7 @@ jobs:
         uses: reactivecircus/android-emulator-runner@v2
         env:
           WV_TEST_SHAPE: ${{ matrix.shape }}
+          WV_TEST_SUITE: ${{ matrix.suite || 'all' }}
         with:
           api-level: ${{ matrix.api }}
           target: ${{ matrix.target }}
@@ -79,7 +87,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: native-ui-${{ matrix.api }}-${{ matrix.shape }}
+          name: native-ui-${{ matrix.api }}-${{ matrix.shape }}-${{ matrix.suite || 'all' }}
           path: |
             android-native/app/build/reports/androidTests/
             android-native/app/build/outputs/androidTest-results/

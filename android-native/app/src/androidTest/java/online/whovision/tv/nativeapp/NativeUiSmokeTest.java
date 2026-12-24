@@ -40,6 +40,7 @@ public final class NativeUiSmokeTest {
     private NativeMainActivity activity;
     private final AtomicReference<Throwable> failure=new AtomicReference<>();
     private volatile String chosenCategory="";
+    private volatile String lastFixtureRoute="";
 
     @Before public void setup() {
         instrumentation=InstrumentationRegistry.getInstrumentation();
@@ -69,6 +70,7 @@ public final class NativeUiSmokeTest {
         return a;
     }
     private JSONObject fixture(String path,JSONObject b,String bearer) throws Exception {
+        lastFixtureRoute=path;
         if(path.equals("/api/android/device/session")){
             assertNotNull(b);assertEquals("open",b.optString("action"));
             return NativeApi.json("token",TOKEN,"mac",b.getString("native_mac"),"code","ABCDEF1234");
@@ -114,10 +116,44 @@ public final class NativeUiSmokeTest {
         } catch(java.io.IOException e){throw new AssertionError("Screenshot capture failed",e);}
     }
 
+    private boolean remoteDevice(){return "tv".equals(InstrumentationRegistry.getArguments().getString("wvExpectedShape",""))||target.getPackageManager().hasSystemFeature("android.software.leanback");}
     private void clickText(String value) {
         UiObject2 object=ui.wait(Until.findObject(By.text(value)),12000);
         assertNotNull("UI element not visible: "+value,object);
         object.click();
+    }
+    private void focusRemoteButton(String label,boolean prefix){
+        // Use accessibility focus only to establish the test's starting
+        // control; selection is a real remote CENTER key, never a tap.
+        android.view.accessibility.AccessibilityNodeInfo root=instrumentation.getUiAutomation().getRootInActiveWindow();
+        assertNotNull("Active window",root);
+        boolean focused=false;
+        try{
+            for(android.view.accessibility.AccessibilityNodeInfo node:root.findAccessibilityNodeInfosByText(label)){
+                try{String name=node.getText()==null?"":node.getText().toString();if(
+                    (prefix?name.startsWith(label):name.equals(label))&&node.isFocusable()&&node.isEnabled()){
+                    focused=node.isFocused()||node.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_FOCUS);
+                    if(focused)break;
+                }}finally{node.recycle();}
+            }
+        }finally{root.recycle();}
+        assertTrue("Remote control must focus "+label,focused);
+        assertFocusedRemoteControl(label,prefix);
+    }
+    private void assertFocusedRemoteControl(String label,boolean prefix){
+        assertTrue("Expected real focused control "+label,ui.wait(Until.hasObject(
+            prefix?By.textStartsWith(label).focused(true):By.text(label).focused(true)),4000));
+    }
+    private void activateRemoteButton(String label,boolean prefix){
+        focusRemoteButton(label,prefix);
+        assertTrue("Remote CENTER "+label,ui.pressDPadCenter());
+        instrumentation.waitForIdleSync();
+    }
+    private void activateTab(String label){
+        if(!remoteDevice()){clickText(label);return;}
+        // The actual Activity's nav receives remote events. Other reset
+        // points establish focus without invoking click or changing tab.
+        activateRemoteButton(label,false);
     }
     private GridView findGrid(View v) {
         assertFalse("WebView must never render native UI",v instanceof WebView);
@@ -142,7 +178,7 @@ public final class NativeUiSmokeTest {
             if(ready[0])return;
             android.os.SystemClock.sleep(75);
         }while(android.os.SystemClock.elapsedRealtime()<deadline);
-        assertTrue("Native grid must actually mount after "+stage,ready[0]);
+        assertTrue("Native grid must actually mount after "+stage+"; last fixture route="+lastFixtureRoute,ready[0]);
     }
     private void assertGrid() {
         awaitGrid("navigation");
@@ -181,11 +217,16 @@ public final class NativeUiSmokeTest {
         assertTrue("Home rail not rendered",ui.wait(Until.hasObject(By.text("TOP 10 FILMES")),12000));
         if("tv".equals(expectedShape))assertTrue("TV profile must render in landscape",ui.getDisplayWidth()>ui.getDisplayHeight());
         screenshot("home");
-        clickText("Filmes");
+        if(remoteDevice()){
+            focusRemoteButton("Início",false);
+            assertTrue(ui.pressDPadRight()); assertFocusedRemoteControl("Ao vivo",false);
+            assertTrue(ui.pressDPadRight()); assertFocusedRemoteControl("Filmes",false);
+            assertTrue("Open Filmes with real remote CENTER",ui.pressDPadCenter());
+        }else clickText("Filmes");
         assertTrue("Film grid not rendered",ui.wait(Until.hasObject(By.text("Filme de teste 1")),12000));
         assertGrid();
         screenshot("films");
-        if(target.getPackageManager().hasSystemFeature("android.software.leanback")){
+        if(remoteDevice()){
             instrumentation.runOnMainSync(()->{
                 GridView g=findGrid(activity.getWindow().getDecorView());
                 g.requestFocus();g.setSelection(0);
@@ -209,25 +250,28 @@ public final class NativeUiSmokeTest {
             assertTrue("Grid should remain reachable after D-pad detail back",ui.wait(Until.hasObject(By.textStartsWith("Categoria:")),12000));
         }
         UiObject2 category=ui.wait(Until.findObject(By.textStartsWith("Categoria:")),12000);
-        assertNotNull("Native category trigger absent",category);category.click();
+        assertNotNull("Native category trigger absent",category);if(remoteDevice())activateRemoteButton("Categoria:",true);else category.click();
         UiObject2 action=ui.wait(Until.findObject(By.textStartsWith("Ação")),12000);
-        assertNotNull("Native category list absent",action);screenshot("categories");action.click();
+        assertNotNull("Native category list absent",action);screenshot("categories");if(remoteDevice())activateRemoteButton("Ação",true);else action.click();
         assertTrue("Film grid unavailable after category",ui.wait(Until.hasObject(By.text("Filme de teste 1")),12000));
         long categoryDeadline=android.os.SystemClock.elapsedRealtime()+12000;
         while(!"ação|test".equals(chosenCategory)&&android.os.SystemClock.elapsedRealtime()<categoryDeadline)android.os.SystemClock.sleep(75);
         assertEquals("ação|test",chosenCategory);
         assertGrid();
-        clickText("Filme de teste 1");
+        if(remoteDevice()){
+            instrumentation.runOnMainSync(()->{GridView g=findGrid(activity.getWindow().getDecorView());assertNotNull(g);g.requestFocus();g.setSelection(0);});
+            assertTrue(ui.pressDPadCenter());
+        }else clickText("Filme de teste 1");
         assertTrue("Native details action absent",ui.wait(Until.hasObject(By.text("Assistir")),12000));
         screenshot("details");ui.pressBack();
-        clickText("Séries");
+        activateTab("Séries");
         assertTrue("Series grid not rendered",ui.wait(Until.hasObject(By.text("Série de teste 1")),12000));
         assertGrid();
         screenshot("series");
-        clickText("Ao vivo");
+        activateTab("Ao vivo");
         assertTrue("Live grid not rendered",ui.wait(Until.hasObject(By.text("Canal de teste 1")),12000));
         screenshot("live");
-        clickText("Futebol");
+        activateTab("Futebol");
         assertTrue("Sports catalog not rendered",ui.wait(Until.hasObject(By.text("Canal esportivo de teste")),12000));
         screenshot("sports");
         // Controlled fixture: no real account, no real stream.
