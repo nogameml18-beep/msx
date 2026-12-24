@@ -252,7 +252,7 @@ class AndroidCloudUiTests(unittest.TestCase):
         page,url=self.page(390,844,native_mac=FIXED_MAC)
         forbidden=[]
         page.on('request',lambda req:forbidden.append(req.url)
-                if '/api/device/register' in req.url or '/api/device/provider/connect' in req.url or
+                if '/api/device/register' in req.url or
                    '/api/android/device/approval' in req.url else None)
         with page.expect_response(lambda r:'/api/android/device/session' in r.url and
             r.request.post_data_json.get('action')=='open') as denied:
@@ -264,7 +264,7 @@ class AndroidCloudUiTests(unittest.TestCase):
         form.get_by_label('Usuário',exact=True).fill('alice')
         form.get_by_label('Senha',exact=True).fill('fixture')
         form.get_by_role('button',name='Entrar',exact=True).click()
-        expect(form.get_by_role('status')).to_contain_text('Acesso ainda não está ativo para este MAC')
+        expect(form.get_by_role('status')).to_contain_text('Este MAC ainda não está cadastrado no painel')
         expect(form.get_by_label('Senha',exact=True)).to_have_value('')
         expect(page.locator('#catalog')).to_be_hidden()
         self.assertEqual(forbidden,[])

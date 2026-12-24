@@ -62,23 +62,31 @@ class SsrfCapaTests(unittest.TestCase):
 
 
 class CredencialDnsTests(unittest.TestCase):
-    def test_credencial_vai_para_um_unico_dns(self):
+    def test_credencial_so_nos_dns_do_escopo_em_ordem(self):
+        # request['urls'] já é o escopo autorizado (DNS ativas da revenda
+        # dona do aparelho, ou o único DNS digitado e cadastrado). O login
+        # por código tenta essas DNS em ordem e para na que aceita; DNS de
+        # outra revenda/estranha nunca entra na lista (ver
+        # test_urgente_login.test_code_of_other_reseller_never_receives_credentials).
         calls = []
 
         @contextlib.contextmanager
         def opener(url):
             calls.append(url)
-            yield io.BytesIO(b'{"user_info":{"auth":0}}')
+            auth = 1 if 'segundo' in url else 0
+            yield io.BytesIO(json.dumps(
+                {'user_info': {'auth': auth, 'status': 'Active'}}).encode())
 
         request = {'auth': {'username': 'fixture-user', 'password': 'fixture-pass'},
                    'output': 'm3u8',
                    'urls': ['http://primeiro.example.invalid',
                             'http://segundo.example.invalid',
                             'http://terceiro.example.invalid']}
-        with self.assertRaises(ValueError):
-            resolve(request, opener)
-        self.assertEqual(len(calls), 1, calls)
+        source, matched = resolve(request, opener)
+        self.assertEqual(matched, 'http://segundo.example.invalid')
+        self.assertEqual(len(calls), 2, calls)
         self.assertIn('primeiro.example.invalid', calls[0])
+        self.assertIn('segundo.example.invalid', calls[1])
 
 
 def credits_db():

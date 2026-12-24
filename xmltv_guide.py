@@ -1,4 +1,5 @@
 """Bounded real XMLTV guide lookup; no generated programming or public source URLs."""
+import codecs
 import hashlib
 from contextlib import closing
 import os
@@ -20,10 +21,11 @@ MAX_XML_BYTES = 128 * 1024 * 1024
 MAX_PROGRAMMES = 4096
 MAX_CHANNELS = 100_000
 MAX_TEXT = 4000
+_SURROGATE=re.compile('[\udc80-\udcff]')
 FEED_INDEX_BYTES=48*1024*1024
 FEED_INDEX_COUNT=MAX_FEEDS
 FEED_FRESH_SECONDS=1800
-FEED_STALE_SECONDS=7200
+FEED_STALE_SECONDS=24*3600  # ultimo guia real sobrevive a falha/restart
 
 
 def normalized_name(value):
@@ -369,6 +371,29 @@ def parse_stream(stream, tvg_id, names, *, start, end, max_bytes=MAX_XML_BYTES, 
     inflater=zlib.decompressobj(31) if first.startswith(b'\x1f\x8b') else None
     total=wire=0
     data=first
+    # Provedor BR entrega XMLTV latin-1/cp1252 sem declarar encoding:
+    # expat (default UTF-8) derrubava o feed inteiro. Sem declaracao
+    # de encoding/BOM, bytes invalidos em UTF-8 viram cp1252; UTF-8
+    # valido (inclusive partido entre chunks) passa exato. Com
+    # encoding declarado, quem decodifica e o expat.
+    _transcode={'decided':False,'active':False,
+                'decoder':codecs.getincrementaldecoder('utf-8')('surrogateescape')}
+    def feed_parser(chunk,final=False):
+        if not _transcode['decided'] and chunk:
+            _transcode['decided']=True
+            head=chunk[:256]
+            declared=(head.startswith((codecs.BOM_UTF8,codecs.BOM_UTF16_LE,
+                                       codecs.BOM_UTF16_BE))
+                      or (head.lstrip()[:5]==b'<?xml'
+                          and b'encoding' in head.split(b'?>')[0].lower()))
+            _transcode['active']=not declared
+        if not _transcode['active']:
+            parser.Parse(chunk,final);return
+        text=_transcode['decoder'].decode(chunk,final)
+        if _SURROGATE.search(text):
+            text=''.join(bytes([ord(c)-0xDC00]).decode('cp1252','replace')
+                         if 0xDC80<=ord(c)<=0xDCFF else c for c in text)
+        parser.Parse(text.encode('utf-8'),final)
     try:
         while data:
             wire+=len(data)
@@ -378,16 +403,16 @@ def parse_stream(stream, tvg_id, names, *, start, end, max_bytes=MAX_XML_BYTES, 
                     expanded=inflater.decompress(data,min(65536,max_bytes-total+1))
                     total+=len(expanded)
                     if total>max_bytes:raise ValueError('Limite do XMLTV atingido')
-                    parser.Parse(expanded,False)
+                    feed_parser(expanded)
                     if inflater.unused_data:raise ValueError('XMLTV comprimido inválido')
                     data=inflater.unconsumed_tail
             else:
                 total+=len(data)
                 if total>max_bytes:raise ValueError('Limite do XMLTV atingido')
-                parser.Parse(data,False)
+                feed_parser(data)
             data=read(32768)
         if inflater and not inflater.eof:raise ValueError('XMLTV comprimido incompleto')
-        parser.Parse(b'',True)
+        feed_parser(b'',True)
     except (expat.ExpatError,zlib.error):raise ValueError('XMLTV inválido') from None
     if not root:raise ValueError('XMLTV inválido')
     # An exact ID declared without programmes in the window must not
@@ -583,21 +608,68 @@ class FeedIndex:
 
 
 
+def fetch_cause(error):
+    """Causa enumerada e segura do fetch EPG (sem URL/credencial/texto).
+
+    dns/tls/http_status/timeout/429/too_large/parse/ssrf/busy/
+    connection/unknown — o log distingue o que o reason generico
+    fetch_error escondia (busy do host, timeout de geracao do
+    xmltv.php, 403 de UA, redirect barrado, latin-1/HTML 200...).
+    """
+    import socket as _socket
+    import ssl as _ssl
+    status=getattr(error,'status',None)
+    if type(status) is not int or not 100<=status<=599:status=None
+    code=getattr(error,'code',None)
+    diagnostic=getattr(error,'diagnostic',None)
+    if status==429 or code in ('rate_limited','upstream_429'):
+        return '429',429
+    if diagnostic=='host_busy' or code=='temporary':
+        return 'busy',status
+    if code=='dns' or isinstance(error,_socket.gaierror):
+        return 'dns',status
+    if code in ('ssl','tls') or isinstance(error,_ssl.SSLError):
+        return 'tls',status
+    if code=='timeout' or isinstance(error,TimeoutError):
+        return 'timeout',status
+    if code in ('redirect_blocked','invalid_source'):
+        return 'ssrf',status
+    if getattr(error,'limit',None) is not None:
+        return 'too_large',status
+    if status is not None:
+        return 'http_status',status
+    if code=='connection' or isinstance(error,ConnectionError):
+        return 'connection',status
+    if isinstance(error,ValueError):
+        text=str(error)
+        if text.startswith('Limite') or 'limite' in text[:40].lower():
+            return 'too_large',status
+        return 'parse',status
+    if isinstance(error,OSError):
+        return 'connection',status
+    return 'unknown',status
+
+
 class XmltvGuide:
     """Fetch once per authorized feed/window; fast indexed lookup for zapping.
     Single-flight per feed; bounded temporary indexes and per-channel fallback.
 
-    Falha transitoria de fetch (cooldown do host, rede, XML invalido)
-    nunca vira no_match nem envenena o feed: o reason distingue
-    fetch_cooldown/fetch_error/fetch_busy de no_match/no_source/
-    cached_only_empty, e o proximo pedido revalida a fonte da lista.
+    Falha transitoria de fetch nunca vira no_match nem envenena o
+    feed: reason distingue fetch_cooldown/fetch_error/fetch_busy de
+    no_match/no_source/cached_only_empty, cause enumera a causa
+    (dns/tls/http_status/timeout/429/too_large/parse/ssrf/busy/
+    connection) sem URL/credencial, busy/cooldown nao bloqueiam o
+    retry, erro real bloqueia so com backoff curto (3s,6s,...60s) e
+    o ultimo guia real continua servido enquanto o refresh falha.
+    Warm/prefetch usa background_opener (fila do host, timeout de
+    guia) em vez de disputar como foreground e morrer busy.
     """
-    def __init__(self, opener):
-        self.opener=opener; self.lock=threading.Lock();self.cache=OrderedDict()
+    def __init__(self, opener, background_opener=None):
+        self.opener=opener
+        self.background_opener=background_opener
+        self.lock=threading.Lock();self.cache=OrderedDict()
         self.feeds=OrderedDict();self.slots=threading.BoundedSemaphore(2);self.pending={};self.revoked_flights=set();self.weight=0
-        # scope -> (expiry, reason, block_retry). Cooldown nao bloqueia
-        # retry (o transporte nem bate no provedor durante o cooldown);
-        # erro de fetch bloqueia so por segundos contra martelada.
+        # scope -> (retain_until, reason, block_until, cause, attempts, status)
         self.failures={}
 
     def _prune(self,now):
@@ -605,8 +677,8 @@ class XmltvGuide:
             if expiry<=now and (not index or expiry+FEED_STALE_SECONDS<=now):
                 self.feeds.pop(key)
                 if index:index.close()
-        for key,(expiry,_,_) in list(self.failures.items()):
-            if expiry<=now:self.failures.pop(key)
+        for key,failure in list(self.failures.items()):
+            if failure[0]<=now:self.failures.pop(key)
 
     def close(self):
         with self.lock:
@@ -643,79 +715,106 @@ class XmltvGuide:
     def _reason(rows):
         return 'ok' if rows else 'no_match'
 
+    @staticmethod
+    def _failure_view(failure,now):
+        """(reason,cause,status) visivel agora; bloqueio vencido volta
+        a cached_only_empty com a causa retida p/ diagnostico."""
+        if failure is None:return 'cached_only_empty','',0
+        reason='fetch_error' if failure[2]>now else 'cached_only_empty'
+        if failure[1]=='fetch_cooldown':
+            # Cooldown retido: grade mostra fetch_cooldown/429, nao
+            # vazio generico, ate o transporte liberar o host.
+            reason='fetch_cooldown'
+        return reason,failure[3],failure[5] or 0
+
     def _lookup(self,owner,revision,feed,tvg_id,names,start,end,*,cached_only=False,refresh=False,hint=''):
         scope=(owner,revision,hashlib.sha256(feed.encode()).digest(),start,end)
         key=(*scope,tvg_id,tuple(names),hint)
+        stale_index=None
         with self.lock:
             now=time.monotonic();self._prune(now)
             entry=self.feeds.get(scope)
-            if entry and entry[1] and (not refresh or entry[0]>now):
-                self.feeds.move_to_end(scope)
-                rows,rank=entry[1].lookup(tvg_id,names,hint)
-                return rows,rank,self._reason(rows)
+            if entry and entry[1]:
+                stale_index=entry[1]
+                if not refresh or entry[0]>now:
+                    self.feeds.move_to_end(scope)
+                    rows,rank=entry[1].lookup(tvg_id,names,hint)
+                    return rows,rank,self._reason(rows),'',0
             if refresh and entry and entry[1] is None and entry[0]>now:
-                return [],0,'no_match'
+                return [],0,'no_match','',0
             cached=self.cache.get(key)
             if not refresh and cached and cached[0]>now:
                 self.cache.move_to_end(key)
                 rows,rank=cached[1]
-                return rows,rank,self._reason(rows)
+                return rows,rank,self._reason(rows),'',0
             failure=self.failures.get(scope)
             # Grade (cached_only) durante o voo do preview/warm espera o
             # mesmo single-flight em vez de perder e ficar indisponivel.
             wait=self.pending.get(scope) or self.pending.get(key)
             if cached_only:
                 if wait is None:
-                    return [],0,(failure[1] if failure else 'cached_only_empty')
+                    reason,cause,status=self._failure_view(failure,now)
+                    return [],0,reason,cause,status
                 leader=False
             else:
-                if failure and failure[2] and not refresh:
-                    return [],0,failure[1]
+                if failure and failure[2]>now and not refresh:
+                    return [],0,failure[1],failure[3],failure[5] or 0
                 # Sentinel None = feed maior que o indice: fallback por
                 # canal, limitado, sem reconstruir o indice a cada vez.
                 build=entry is None or bool(refresh and entry and entry[1] and entry[0]<=now) or bool(refresh and entry and entry[1] is None and entry[0]<=now)
                 flight=scope if build else key
                 wait=self.pending.get(flight)
                 if wait is None:
-                    if not self.slots.acquire(False):return [],0,'fetch_busy'
+                    if not self.slots.acquire(False):
+                        return [],0,'fetch_busy','busy',0
                     wait=self.pending[flight]=threading.Event();leader=True
                 else:leader=False
         if not leader:
-            if not wait.wait(18):return [],0,'fetch_busy'
+            if not wait.wait(20):
+                return [],0,'fetch_busy','busy',0
             with self.lock:
                 entry=self.feeds.get(scope)
                 if entry and entry[1]:
                     rows,rank=entry[1].lookup(tvg_id,names,hint)
-                    return rows,rank,self._reason(rows)
+                    return rows,rank,self._reason(rows),'',0
                 cached=self.cache.get(key)
                 if cached and cached[0]>time.monotonic():
                     rows,rank=cached[1]
-                    return rows,rank,self._reason(rows)
+                    return rows,rank,self._reason(rows),'',0
                 failure=self.failures.get(scope)
                 oversized=entry and entry[1] is None
             if cached_only:
-                return [],0,(failure[1] if failure else 'cached_only_empty')
+                reason,cause,status=self._failure_view(
+                    failure,time.monotonic())
+                return [],0,reason,cause,status
             # A feed larger than the bounded index can still answer each
             # authorized channel. Don't mistake another channel's result
             # for a permanent absence.
             if oversized:
                 return self._lookup(owner,revision,feed,tvg_id,names,start,end,hint=hint)
-            return [],0,(failure[1] if failure else 'fetch_error')
+            if failure:
+                return [],0,failure[1],failure[3],failure[5] or 0
+            return [],0,'fetch_error','unknown',0
         rows=[];rank=0;index=None;complete=False;reason='fetch_error'
+        cause='unknown';status=0
+        opener=(self.background_opener
+                if refresh and self.background_opener else self.opener)
         try:
             if build and shutil.disk_usage(tempfile.gettempdir()).free>=256*1024*1024:
                 try:index=FeedIndex()
                 except (OSError,sqlite3.Error):index=None
-            with self.opener(feed) as stream:
-                rows,rank=parse_stream(stream,tvg_id,names,start=start,end=end,with_match=True,sink=index,hint=hint)
+            with opener(feed) as stream:
+                rows,rank=parse_stream(stream,tvg_id,names,start=start,end=end,with_match=True,sink=index,hint=hint,max_bytes=MAX_XML_BYTES)
             if index:
                 index=index.finish()
                 if index:rows,rank=index.lookup(tvg_id,names,hint)
-            complete=True;reason=self._reason(rows)
+            complete=True;reason=self._reason(rows);cause=''
         except Exception as error:
             rows=[];rank=0
             if index:index.close();index=None
-            if getattr(error,'code',None)=='rate_limited' or getattr(error,'status',None)==429:
+            cause,status=fetch_cause(error)
+            status=status or 0
+            if cause=='429':
                 reason='fetch_cooldown'
             elif isinstance(error,(ValueError,OSError,RuntimeError,sqlite3.Error)):
                 reason='fetch_error'
@@ -740,15 +839,36 @@ class XmltvGuide:
                             if old:old.close()
                     self._remember_channel(key,rows,rank)
                 else:
-                    # Sem veneno de 45s: guarda so o reason (cooldown
-                    # nao bloqueia o proximo pedido; erro bloqueia por
-                    # segundos) e preserva o ultimo guia real, se houver.
-                    block=reason!='fetch_cooldown'
-                    self.failures[scope]=(time.monotonic()+(30 if block else 10),reason,block)
+                    # Backoff curto e crescente; busy/429 nao bloqueiam
+                    # (o transporte nem bate no provedor no cooldown, e
+                    # busy e fila local). Ultimo guia real preservado:
+                    # feeds[scope] nao e tocado na falha.
+                    now=time.monotonic()
+                    previous=self.failures.get(scope)
+                    attempts=(previous[4]+1) if previous else 1
+                    if cause in ('busy','429'):
+                        block_until=now
+                        retain=now+(30 if cause=='429' else 10)
+                    else:
+                        block_until=now+min(60,3*2**(attempts-1))
+                        retain=block_until+180
+                    self.failures[scope]=(retain,reason,block_until,
+                                          cause,attempts,status)
                     while len(self.failures)>256:
                         self.failures.pop(next(iter(self.failures)))
                 self.pending.pop(flight).set()
-        return ([],0,'fetch_error') if stale else (rows,rank,reason)
+        if stale:
+            return [],0,'fetch_error','unknown',0
+        if not complete and stale_index is not None:
+            # Refresh falhou: serve o ultimo guia real em vez de zerar
+            # grade/preview/fullscreen/drawer (mesma fonte p/ todos).
+            try:
+                rows,rank=stale_index.lookup(tvg_id,names,hint)
+            except Exception:
+                rows,rank=[],0
+            if rows:
+                return rows,rank,'ok',cause,status
+        return rows,rank,reason,cause,status
 
     def discard_revision(self,owner,revision):
         """Discard precisely the retired revision; never touch a newer list."""
@@ -771,7 +891,7 @@ class XmltvGuide:
         for feed in list(dict.fromkeys(feeds))[:MAX_FEEDS]:
             if not valid():break
             # Empty identity indexes the complete feed, not a guessed channel.
-            _,_,reason=self._lookup(owner,revision,feed,'',(),start,end,refresh=True)
+            _,_,reason,_,_=self._lookup(owner,revision,feed,'',(),start,end,refresh=True)
             if reason.startswith('fetch_'):answered=False
             if not valid():
                 self.discard_revision(owner,revision)
@@ -780,26 +900,28 @@ class XmltvGuide:
 
     def get(self,owner,revision,feeds,tvg_id,names,start,end,*,cached_only=False,diagnostics=None,hint=''):
         # diagnostics (optional dict) receives only safe match metadata:
-        # feed count, tvg-id presence and rank. Never a feed URL.
-        fallback=[];fallback_rank=0;reasons=[]
+        # feed count, tvg-id presence, rank, reason/cause/status
+        # enumerados. Never a feed URL or credential.
+        fallback=[];fallback_rank=0;reasons=[];causes=[]
         for feed in feeds[:MAX_FEEDS]:
-            rows,rank,reason=self._lookup(owner,revision,feed,tvg_id,names,start,end,cached_only=cached_only,hint=hint)
-            reasons.append(reason)
+            rows,rank,reason,cause,status=self._lookup(
+                owner,revision,feed,tvg_id,names,start,end,
+                cached_only=cached_only,hint=hint)
+            reasons.append(reason);causes.append((cause,status))
             if rank>fallback_rank and rows:
                 fallback,fallback_rank=rows,rank
                 if rank>=1.5:break
         if diagnostics is not None:
-            # reason enumerado e seguro (sem URL/credencial): separa
-            # fetch (cooldown/erro/ocupado), cache, sem fonte, sem
-            # match e ok no log do servidor.
             if not feeds:reason='no_source'
             elif fallback:reason='ok'
             else:
                 reason=next((r for r in ('fetch_cooldown','fetch_error',
                     'fetch_busy','cached_only_empty') if r in reasons),
                     'no_match')
+            cause,status=next(((c,st) for c,st in causes if c),('',0))
             diagnostics.update(feeds=len(feeds[:MAX_FEEDS]),
                 tvg_id=bool(isinstance(tvg_id,str) and tvg_id.strip()),
                 rank=fallback_rank,rows=len(fallback),reason=reason,
+                cause=cause,status=status or 0,
                 cached_only=bool(cached_only))
         return [dict(row) for row in fallback]

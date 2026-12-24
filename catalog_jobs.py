@@ -27,7 +27,7 @@ import android_device_cloud as android_cloud
 from catalog_store import (CatalogStore, CatalogIntegrityError, CatalogReuseUnavailable, catalog_storage_error,
                            playlist_revision_hash, channel_group, clean_provider_text, m3u_epg_sources,
                            xtream_xmltv_source)
-from catalog_limits import CatalogStoragePressure, budget, log_limit
+from catalog_limits import CatalogLimitError, CatalogStoragePressure, budget, log_limit
 from xtream_index import copy_index, discard_unpublished
 from xtream_direct import XtreamDirect, source_from_m3u
 from xtream_sync import (CatalogSyncError, ProviderCatalogHTTP, SyncRateLimit, SyncTransport, SyncHostBusy,
@@ -67,13 +67,18 @@ PANEL_FAILURE_MESSAGES = {
     'ssl':'Falha no certificado TLS do provedor',
     'redirect_blocked':'Redirecionamento inseguro ou não autorizado',
     'connection':'Não foi possível conectar ao provedor',
-    'unauthorized':'Credenciais inválidas ou conta inativa',
+    'unauthorized':'Usuário ou senha recusados pelo provedor',
+    'account_inactive':'Conta vencida ou inativa no provedor',
+    'provider_unavailable':'Nenhum servidor do provedor respondeu',
     'temporary':'Provedor temporariamente indisponível',
     'superseded':'Substituída por uma lista mais recente',
     'api_unsupported':'API Xtream não disponível para esta lista',
     'invalid_source':'Credencial ou URL M3U inválida',
     'incomplete':'Download da lista incompleto',
     'catalog_capacity':'A lista excedeu o limite do catálogo',
+    'empty_catalog':'Lista vazia: o provedor não retornou itens; confira o plano/bouquet e use Reimportar',
+    'unsupported_encoding':'Provedor respondeu em codificação não suportada; use Reimportar ou troque o DNS',
+    'catalog_shrink':'Provedor retornou catálogo muito menor que o atual; anterior preservado, use Reimportar',
 }
 
 
@@ -89,16 +94,31 @@ def is_catalog_storage_pressure(error):
             or (isinstance(error,ValueError) and str(error)=='Espaço de armazenamento insuficiente para importar'))
 
 
+_LOG_CAUSES=frozenset(PANEL_FAILURE_MESSAGES)|{
+    'import_failed','m3u_stream_preferred','xtream_items','xtream_requests',
+    'xtream_response_bytes','xtream_record_bytes','xtream_categories',
+    'xtream_category_bytes','xtream_staged_bytes','xtream_buffered_bytes',
+    'xtream_wire_bytes','xtream_bytes','m3u_items','m3u_bytes','m3u_line_bytes',
+    'm3u_wire_bytes','response_seconds'}
+
 def log_import_failure(stage, error, code=None):
     # Never log exception text, arguments, URLs, device ids or response bodies.
+    # Só enums internos: estágio, código do painel, causa enumerada, HTTP e
+    # tipo da exceção — suficiente para diagnosticar sem vazar a lista.
     stage=getattr(error,'stage',stage)
     if stage not in ('validate','fetch','parse','staging'):stage='fetch'
     status=getattr(error,'status',None)
     if type(status) is not int or not 100<=status<=599:status=None
-    safe_code=code or getattr(error,'diagnostic',None) or getattr(error,'code',None)
-    safe_code=safe_code if safe_code in PANEL_FAILURE_MESSAGES or safe_code=='import_failed' else 'import_failed'
+    cause=getattr(error,'diagnostic',None) or getattr(error,'limit',None) or code
+    safe_code=next((c for c in (code,getattr(error,'diagnostic',None),getattr(error,'code',None))
+                    if c in PANEL_FAILURE_MESSAGES),None)
+    if safe_code is None:
+        safe_code=('catalog_capacity' if isinstance(cause,str) and cause.endswith(('_bytes','_items','_requests','_categories'))
+                   else 'incomplete' if cause=='m3u_stream_preferred' else 'import_failed')
+    if cause not in _LOG_CAUSES:cause=safe_code
     print(json.dumps(dict(event='catalog_import_failure',level='warning',stage=stage,
-                          code=safe_code,http_status=status,exception=type(error).__name__),
+                          code=safe_code,cause=cause,http_status=status,
+                          exception=type(error).__name__),
                      separators=(',',':')),file=sys.stderr,flush=True)
 
 
@@ -184,11 +204,19 @@ class TimedReader:
         self.received+=len(data)
         if not data and self.expected is not None and self.received!=self.expected:raise ValueError('Transferência HTTP incompleta')
         return data
+    def read(self,limit):
+        if (now:=time.monotonic())>self.deadline:
+            log_limit('response_seconds',now-self.deadline+self.seconds,self.seconds,'seconds',stage='download')
+            raise ValueError('Tempo limite de importação atingido')
+        data=self.response.read(limit)
+        self.received+=len(data)
+        if not data and self.expected is not None and self.received!=self.expected:raise ValueError('Transferência HTTP incompleta')
+        return data
 
 @contextlib.contextmanager
 def open_catalog(url, *, timeout=None, seconds=None, on_status=None, follow_m3u_redirects=False,
-                 accept_compression=False, sync_redirect_pause=0, allow_public_redirects=False,
-                 redirect_guard=None):
+                 accept_compression=None, sync_redirect_pause=0, allow_public_redirects=False,
+                 redirect_guard=None, user_agent=None):
     if timeout is None:timeout=catalog_timeout()
     if seconds is None:seconds=budget('SYNC_SECONDS')
     deadline=time.monotonic()+seconds
@@ -197,7 +225,7 @@ def open_catalog(url, *, timeout=None, seconds=None, on_status=None, follow_m3u_
     start_path=None
     redirects=contextlib.ExitStack()
     seen_hosts=set()
-    accept_compression=accept_compression or follow_m3u_redirects
+    if accept_compression is None:accept_compression=follow_m3u_redirects
     try:
         for hop in range(5):
             u,port=validate_url(url)
@@ -209,21 +237,52 @@ def open_catalog(url, *, timeout=None, seconds=None, on_status=None, follow_m3u_
                 raise ValueError('Tempo limite de importação atingido')
             addresses=socket.getaddrinfo(u.hostname,port,type=socket.SOCK_STREAM)
             def public_address(raw):
-                ip=ipaddress.ip_address(raw)
+                try:ip=ipaddress.ip_address(raw)
+                except ValueError:return False
                 return ip.is_global and not (ip.is_multicast or ip.is_reserved or
                     ip.is_unspecified or ip.is_loopback or ip.is_link_local or
                     ip.version==6 and (ip.ipv4_mapped or ip.sixtofour or ip.teredo or
                         ip in ipaddress.ip_network('64:ff9b::/96') or
                         ip in ipaddress.ip_network('64:ff9b:1::/48')))
-            if not addresses or any(not public_address(a[4][0]) for a in addresses):
+            # SSRF: so enderecos publicos sao discados (IP pinado +
+            # Host/SNI do nome). Registro privado/ULA misturado no DNS
+            # de host legitimo da lista nao derruba o fetch, e nenhum
+            # endereco nao-publico e tocado; sem nenhum publico, barra.
+            candidates=[]
+            for address in addresses:
+                ip=address[4][0]
+                if ip not in candidates and public_address(ip):
+                    candidates.append(ip)
+            if not candidates:
                 raise CatalogFetchError('redirect_blocked' if hop else 'invalid_source')
-            ip=addresses[0][4][0]
             dial=min(timeout,remaining)
-            conn=(http.client.HTTPSConnection(u.hostname,port,timeout=dial,context=ssl.create_default_context())
-                  if u.scheme=='https' else http.client.HTTPConnection(u.hostname,port,timeout=dial))
-            conn._create_connection=lambda address,timeout=None,source_address=None: socket.create_connection((ip,port),timeout,source_address)
-            conn.request('GET',(u.path or '/')+('?' + u.query if u.query else ''),headers={'Accept':'*/*','User-Agent':catalog_user_agent(),'Accept-Encoding':'gzip, deflate' if accept_compression else 'identity'})
-            response=conn.getresponse()
+            response=None;last_error=None
+            for ip in candidates[:4]:
+                remaining=deadline-time.monotonic()
+                if remaining<=0:break
+                conn=(http.client.HTTPSConnection(u.hostname,port,timeout=dial,context=ssl.create_default_context())
+                      if u.scheme=='https' else http.client.HTTPConnection(u.hostname,port,timeout=dial))
+                try:
+                    # Connect curto por endereco (primeiro morto/AAAA sem
+                    # rota nao consome o timeout inteiro); depois o
+                    # socket volta ao timeout de leitura do chamador.
+                    # IP pinado; Host/SNI seguem o nome cadastrado.
+                    connect_timeout=min(dial,5,remaining)
+                    conn._create_connection=lambda address,timeout=None,source_address=None: socket.create_connection((ip,port),connect_timeout,source_address)
+                    conn.connect()
+                    if getattr(conn,'sock',None) is not None:
+                        conn.sock.settimeout(dial)
+                    conn.request('GET',(u.path or '/')+('?' + u.query if u.query else ''),headers={'Accept':'*/*','User-Agent':user_agent or catalog_user_agent(),'Accept-Encoding':'gzip, deflate' if accept_compression else 'identity'})
+                    response=conn.getresponse()
+                    break
+                except (OSError,http.client.HTTPException) as error:
+                    last_error=error
+                    conn.close();conn=None
+                    if isinstance(error,socket.gaierror):raise
+                    continue
+            if response is None:
+                if last_error is not None:raise last_error
+                raise TemporaryCatalogError('Tempo limite de importação atingido',408)
             if (follow_m3u_redirects or allow_public_redirects) and response.status in (301,302,303,307,308):
                 location=response.getheader('Location')
                 if (hop==4 or not isinstance(location,str) or not location or len(location)>4000 or
@@ -234,9 +293,18 @@ def open_catalog(url, *, timeout=None, seconds=None, on_status=None, follow_m3u_
                 except ValueError:raise CatalogFetchError('redirect_blocked',response.status) from None
                 # Only a user-supplied playlist can opt into public redirects.
                 # Location is used as supplied; never copy auth query parameters.
-                cross=(destination.scheme,destination.hostname.rstrip('.').lower(),target_port)!=(
+                same_host=(destination.hostname.rstrip('.').lower()
+                           ==u.hostname.rstrip('.').lower())
+                # Upgrade http->https do MESMO host da lista (painel
+                # sem porta explicita atras de proxy) nao e cross-host:
+                # credencial continua no host cadastrado. Downgrade
+                # https->http e cross-host sem opt-in seguem barrados.
+                upgrade=same_host and u.scheme=='http' and destination.scheme=='https'
+                cross=not upgrade and (destination.scheme,destination.hostname.rstrip('.').lower(),target_port)!=(
                        u.scheme,u.hostname.rstrip('.').lower(),port)
                 if cross and (not allow_public_redirects or u.scheme=='https' and destination.scheme!='https'):
+                    raise CatalogFetchError('redirect_blocked',response.status)
+                if u.scheme=='https' and destination.scheme!='https':
                     raise CatalogFetchError('redirect_blocked',response.status)
                 if destination.hostname not in seen_hosts and redirect_guard:
                     redirects.enter_context(redirect_guard(target))
@@ -262,7 +330,8 @@ def open_catalog(url, *, timeout=None, seconds=None, on_status=None, follow_m3u_
                     error.catalog_host=SyncTransport._scope(url)
                     raise error
                 raise CatalogHTTPStatus(response.status)
-            encoding=response.getheader('Content-Encoding','identity').strip().lower()
+            encoding=response.getheader('Content-Encoding','identity').strip().lower().split(';')[0].strip()
+            if encoding=='x-gzip':encoding='gzip'
             remaining=deadline-time.monotonic()
             if remaining<=0:
                 log_limit('response_seconds',seconds-remaining,seconds,'seconds',stage='download')
@@ -278,10 +347,14 @@ def open_catalog(url, *, timeout=None, seconds=None, on_status=None, follow_m3u_
                     seconds=remaining,stage='xtream' if xtream else 'm3u')
                 reader.source_url=url
                 yield reader
-            else:raise ValueError('Codificação de catálogo não suportada')
+            else:
+                error=ValueError('Codificação de catálogo não suportada')
+                error.code='unsupported_encoding'
+                raise error
             return
     except TimeoutError as error:
         failure=TemporaryCatalogError('Tempo limite de importação atingido',408)
+        failure.code='timeout'
         log_import_failure('fetch',error,'timeout')
         raise failure from None
     except (OSError,http.client.HTTPException) as error:
@@ -297,6 +370,8 @@ def open_catalog(url, *, timeout=None, seconds=None, on_status=None, follow_m3u_
     finally:
         if conn:conn.close()
         redirects.close()
+
+open_catalog.supports_redirect_guard=True
 
 class ImportProgressReader:
     """Observe bounded reads without keeping extra copy of the catalogue."""
@@ -432,13 +507,18 @@ class CatalogJobs:
         self.artwork_invalidate=None
         self.migration_allowed=None
         self.opener=opener
-        self.xmltv=XmltvGuide(self._open_xmltv)
+        self.xmltv=XmltvGuide(self._open_xmltv,
+            background_opener=lambda url:self._open_xmltv(url,background=True))
         self._guide_lock=threading.Lock();self._guide_pending={};self._guide_retry=OrderedDict()
-        self._guide_warm_lock=threading.Lock();self._guide_warming={};self._guide_warm_recent=OrderedDict()
+        self._guide_warm_lock=threading.Lock();self._guide_warming={};self._guide_warm_recent=OrderedDict();self._guide_warm_attempts=OrderedDict()
         self.direct=XtreamDirect(opener,account_opener=(lambda url:open_catalog(url,timeout=4,seconds=6))
                                  if opener is open_catalog else opener)
         self.direct.xmltv=self.xmltv
-        self.direct.guide_opener=lambda url:self._open_xmltv(url,allow_public_redirects=False)
+        # get_short_epg/get_simple_data_table: JSON pequeno, mas o
+        # painel pode demorar p/ gerar; timeout maior que 6s sem
+        # prender a thread como o xmltv.php inteiro.
+        self.direct.guide_opener=lambda url:self._open_xmltv(
+            url,allow_public_redirects=False,timeout=12,seconds=30)
         self.direct.xmltv_sources=self._direct_guide_feeds
         self.complete_xtream=complete_xtream
         if complete_xtream:self.direct.catalog_opener=self._open_xtream_catalog_page
@@ -585,16 +665,52 @@ class CatalogJobs:
                 self._compact_deleted.set()
         self._protect_existing_sources()
     @contextlib.contextmanager
-    def _open_xmltv(self,url,*,allow_public_redirects=True):
+    def _open_xmltv(self,url,*,allow_public_redirects=True,background=False,
+                    timeout=None,seconds=None):
         # The guide URL is private configuration captured from the registered
         # list; validate DNS and port and share provider cooldown/host pacing.
+        # xmltv.php e gerado pelo painel e pode ter dezenas de MB:
+        # timeout=6/seconds=18 matava a geracao/download (fetch_error
+        # perpetuo na grade cached_only). Warm entra na fila do host
+        # (background) em vez de morrer SyncHostBusy disputando com a
+        # sincronizacao da lista na mesma credencial.
         validate_url(url)
-        if self.opener is open_catalog:
-            transport=SyncTransport(self.store.connect,self.opener,max_wait=10)
-            with transport.open(url,route='m3u',background=False,timeout=6,seconds=18,follow_m3u_redirects=True,allow_public_redirects=allow_public_redirects) as stream:
-                yield stream
-        else:
+        if self.opener is not open_catalog:
             with self.opener(url) as stream:yield stream
+            return
+        if timeout is None:timeout=20
+        if seconds is None:seconds=90 if background else 60
+        # 403/406 de UA (VLC barrado no feed) e Content-Encoding nao
+        # suportada (br) ganham UM retry antes de qualquer byte ser
+        # entregue ao parser: UA de app IPTV / identity.
+        attempts=[(catalog_user_agent(),True),
+                  ('okhttp/4.9.3',True),
+                  (catalog_user_agent(),False)]
+        for index,(user_agent,compression) in enumerate(attempts):
+            transport=SyncTransport(self.store.connect,self.opener,
+                                    max_wait=30 if background else 10)
+            delivered=False
+            try:
+                with transport.open(url,route='m3u',background=background,
+                        timeout=timeout,seconds=seconds,
+                        follow_m3u_redirects=True,
+                        allow_public_redirects=allow_public_redirects,
+                        user_agent=user_agent,
+                        accept_compression=compression) as stream:
+                    delivered=True
+                    yield stream
+                return
+            except Exception as error:
+                if delivered:raise
+                status=getattr(error,'status',None)
+                if index==0 and status in (403,406):
+                    continue
+                if (index<2 and getattr(error,'code',None)
+                        =='unsupported_encoding'):
+                    # Pula direto p/ identity (ultima tentativa).
+                    attempts[1]=attempts[2]
+                    continue
+                raise
 
     def _recover_guide_sources(self,owner,revision,storage,*,revalidate_empty=False):
         """Repair only the missing header metadata of an active legacy revision.
@@ -771,9 +887,22 @@ class CatalogJobs:
                 finally:
                     with self._guide_warm_lock:
                         self._guide_warming.pop(key,None)
-                        # Falha de fetch (cooldown/erro) revalida logo;
-                        # warm ok nao repete por 60s.
-                        self._guide_warm_recent[key]=time.monotonic()+(60 if answered else 10)
+                        # Falha revalida com backoff (10s,30s,60s,
+                        # teto 180s) sem perpetuar vazio nem martelar
+                        # o provedor; warm ok nao repete por 60s e
+                        # zera as tentativas. A grade cached_only e o
+                        # preview continuam disparando o warm.
+                        if answered:
+                            self._guide_warm_attempts.pop(key,None)
+                            delay=60
+                        else:
+                            tries=self._guide_warm_attempts.get(key,0)+1
+                            self._guide_warm_attempts[key]=tries
+                            self._guide_warm_attempts.move_to_end(key)
+                            while len(self._guide_warm_attempts)>128:
+                                self._guide_warm_attempts.popitem(last=False)
+                            delay=min(180,10*3**(tries-1))
+                        self._guide_warm_recent[key]=time.monotonic()+delay
                         self._guide_warm_recent.move_to_end(key)
                         while len(self._guide_warm_recent)>128:self._guide_warm_recent.popitem(last=False)
             worker=threading.Thread(target=work,name='wv-guide-warm',daemon=True)
@@ -836,12 +965,13 @@ class CatalogJobs:
         # Band/SBT sem guia nao ficar invisivel no Railway.
         _log=_LOG.info if rows else _LOG.warning
         _log('epg_match channel=%r feeds=%s tvg_id=%r rank=%s rows=%s '
-             'reason=%s cached_only=%s',
+             'reason=%s cause=%s status=%s cached_only=%s',
              str(names[0] if names else '')[:60],
              diagnostics.get('feeds',0),(tvg_id or '')[:80],
              diagnostics.get('rank',0),len(rows),
              diagnostics.get('reason','no_source' if not sources else '?'),
-             bool(cached_only))
+             diagnostics.get('cause','') or '-',
+             diagnostics.get('status',0),bool(cached_only))
         if day:return day_schedule(rows,now,zone,day_count)
         return [labels(row,zone) for row in rows if row['end']>now][:8]
 
@@ -1657,9 +1787,10 @@ class CatalogJobs:
             # checked again against the current scoped DNS list by the worker.
             urls=[scoped_dns_origin(origin_hint,urls)]
         if not urls:raise ValueError('Provedor sem DNS disponível')
-        # One DNS only (first enabled, or the hinted origin): never spray the
-        # customer's credential across every registered server.
-        urls=urls[:1]
+        # Código do provedor: tenta as DNS ativas da revenda dona do aparelho
+        # (escopo de scoped_provider_urls), em ordem, até uma aceitar. DNS
+        # digitada: origin_hint já reduziu a lista àquela única origem
+        # cadastrada. Nunca entra DNS de outra revenda ou estranha.
         auth,output=credentials(user,password,output)
         request={'type':'provider','group':group,'auth':auth,'output':output,'urls':urls}
         if detached:
@@ -1878,9 +2009,12 @@ class CatalogJobs:
     @staticmethod
     def _import_error_code(error):
         if is_catalog_storage_pressure(error):return 'storage'
+        if isinstance(error,CatalogLimitError):return 'catalog_capacity'
         if isinstance(error,CatalogSyncError) and error.code=='capacity':return 'catalog_capacity'
         diagnostic=getattr(error,'diagnostic',None)
         if diagnostic in PANEL_FAILURE_MESSAGES:return diagnostic
+        code=getattr(error,'code',None)
+        if code in PANEL_FAILURE_MESSAGES:return code
         if isinstance(error,CatalogFetchError):return error.code
         status=getattr(error,'status',None)
         if type(status) is not int:status=getattr(error,'status_code',None)
@@ -1900,6 +2034,19 @@ class CatalogJobs:
             if msg=='Tempo limite de importação atingido':return 'timeout'
             if msg in ('Limite do catálogo excedido','Catálogo excede o limite integral de entradas'):
                 return 'catalog_capacity'
+            if msg=='Catálogo vazio ou inválido':return 'empty_catalog'
+            if msg=='Codificação de catálogo não suportada':return 'unsupported_encoding'
+            if msg in ('Colisão de metadados','Resposta Xtream inválida','Categorias Xtream inválidas',
+                       'Categorias Xtream indisponíveis','Conteúdos Xtream indisponíveis',
+                       'Identificador inválido na resposta do provedor'):
+                return 'incomplete'
+            if msg in ('Origem inválida','Provedor indisponível','DNS inválido',
+                       'Autorização do provedor alterada','Lista alterada'):
+                return 'invalid_source'
+        if isinstance(error,(UnicodeError,TypeError,AttributeError,KeyError,IndexError,RecursionError)):
+            # Resposta do provedor com forma inesperada: motivo enumerado e
+            # acionável no painel; o tipo exato vai só para o log seguro.
+            return 'incomplete'
         return 'import_failed'
 
     @staticmethod
@@ -1921,6 +2068,9 @@ class CatalogJobs:
                           (job,owner)).fetchone() if job else self._latest_job(db,owner))
             if not r:return None
             result=dict(r)
+            if result['state']=='failed':
+                row=db.execute('SELECT code FROM catalog_import_errors WHERE job=?',(r['id'],)).fetchone()
+                result['error_code']=row['code'] if row else 'import_failed'
             with self._storage_lock:
                 volatile=self._volatile_storage.get(r['id'])
             if volatile and result['state'] in ('queued','running'):
@@ -2053,8 +2203,11 @@ class CatalogJobs:
         if delay is None:
             wait=db.execute('SELECT cooldown_until FROM catalog_import_wait WHERE job=?',(job['id'],)).fetchone()
             delay=max(0,math.ceil(wait[0]-time.time())) if wait else 0
-        return {'state':'failed','failure_reason':PANEL_FAILURE_MESSAGES.get(failure[0] if failure else None,
-                    'Falha interna na importação; consulte os logs do servidor'),'retry_after_seconds':delay,
+        code=failure[0] if failure else None
+        return {'state':'failed','failure_code':code if code in PANEL_FAILURE_MESSAGES else 'import_failed',
+                'failure_reason':PANEL_FAILURE_MESSAGES.get(code,
+                    'Falha na importação; catálogo anterior preservado, use Reimportar'),
+                'retry_after_seconds':delay,
                 'retry_job_id':job['id'] if source else None}
 
     def retry_panel_import(self,db,device,owner,job,*,authorize_source):
@@ -2377,6 +2530,7 @@ class CatalogJobs:
                             kwargs.setdefault('on_status',provider_status)
                             kwargs.setdefault('timeout',catalog_timeout())
                             kwargs.setdefault('seconds',budget('SYNC_SECONDS'))
+                            kwargs.setdefault('follow_m3u_redirects',True)
                         return open_catalog(url,accept_compression=True,allow_public_redirects=public_redirects,
                                             sync_redirect_pause=sync_request_gap(),**kwargs)
                     source_opener.supports_redirect_guard=True
@@ -2528,7 +2682,7 @@ class CatalogJobs:
                             if self._shrink_rejected(previous_counts,staged.counts):
                                 raise CatalogSyncError('incomplete',diagnostic='catalog_shrink',stage='parse')
                         except CatalogSyncError as limited:
-                            if not explicit_m3u or not (isinstance(limited,SyncRateLimit) and limited.allow_m3u or limited.code=='incomplete' or getattr(limited,'diagnostic',None) in ('api_unsupported','m3u_stream_preferred','catalog_shrink')):raise
+                            if not explicit_m3u or not (isinstance(limited,SyncRateLimit) and limited.allow_m3u or limited.code=='incomplete' or getattr(limited,'diagnostic',None) in ('api_unsupported','m3u_stream_preferred','catalog_shrink','redirect_blocked') or limited.code=='capacity' and getattr(limited,'diagnostic',None) in ('xtream_response_bytes','xtream_record_bytes','xtream_buffered_bytes','xtream_wire_bytes','xtream_bytes')):raise
                             if getattr(limited,'diagnostic',None)!='m3u_stream_preferred':
                                 log_import_failure('fetch',limited,getattr(limited,'diagnostic',None) or 'upstream_429')
                             else:_LOG.info('catalog_sync route=m3u strategy=single_stream_expensive_categories')
@@ -2681,7 +2835,8 @@ class CatalogJobs:
                     self._record_storage_failure(job,previous_revision,failed_stage,reason,retry_request,error)
                     return True
                 # Never persist raw exceptions, source URLs or credentials in public status.
-                message='Falha na importação. Confira catálogo, limites, conexão e espaço.'
+                message=PANEL_FAILURE_MESSAGES.get(reason,
+                    'Falha na importação; catálogo anterior preservado, use Reimportar')
                 if isinstance(error,CatalogIntegrityError):message=str(error)
                 elif isinstance(error,ValueError) and str(error)=='Transferência HTTP incompleta':message='Transferência HTTP incompleta; catálogo anterior preservado.'
                 with self.store.connect() as db:

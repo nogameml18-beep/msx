@@ -28,7 +28,12 @@ def base_url(value):
             raise ValueError('Use um domínio público')
     else:
         if not public_ip(address):raise ValueError('Endereço privado não permitido')
-    return u.scheme+'://'+u.netloc.lower()
+    # Porta padrão explícita e omitida são o mesmo DNS (http://host:80 ==
+    # http://host); sem normalizar, o login direto digitado pelo cliente
+    # não casava com o DNS cadastrado sem porta.
+    authority='['+host+']' if ':' in host else host
+    if port and port!=(443 if u.scheme=='https' else 80):authority+=':'+str(port)
+    return u.scheme+'://'+authority
 
 def public_ip(address):
     """Globally routable, excluding translation forms embedding private IPv4."""
@@ -57,10 +62,16 @@ def scoped_dns_origin(value, enabled):
             candidates=set()
     except ValueError:
         candidates=set()
-    matched=candidates.intersection(enabled)
+    # Compara normalizado dos dois lados: DNS cadastrado antes desta
+    # normalização pode guardar a porta padrão explícita.
+    matched={url for url in enabled if _normalized(url) in candidates}
     if len(matched)!=1:
         raise PermissionError('Provedor não autorizado')
     return next(iter(matched))
+
+def _normalized(url):
+    try:return base_url(url)
+    except ValueError:return url
 
 class ProviderRegistry:
     def __init__(self,store):
@@ -199,19 +210,37 @@ class ProviderRegistry:
         auth,output=credentials(user,password,output)
         urls=[s['url'] for s in config['servers'] if s['enabled']]
         if not urls:raise ValueError('Provedor sem DNS disponível')
-        # Credentials go to exactly one DNS: the first enabled in panel order.
-        # Spraying them across every registered DNS leaks the customer's
-        # account to any other server on the list.
-        return {'type':'provider','auth':auth,'output':output,'urls':urls[:1]}
+        # Todas as DNS ativas DESTE provedor, na ordem do painel: o código
+        # digitado pelo cliente identifica este provedor, e resolve() para
+        # no primeiro DNS que aceita. DNS de outra revenda nunca entra aqui.
+        return {'type':'provider','auth':auth,'output':output,'urls':urls}
+
+class ProviderLoginError(ValueError):
+    """Causa verdadeira do login recusado, sem vazar detalhe do provedor."""
+    MESSAGES={
+        'unauthorized':'Usuário ou senha recusados pelo provedor. Confira as credenciais da sua lista.',
+        'account_inactive':'Sua conta no provedor está vencida ou inativa. Fale com quem vendeu a lista.',
+        'provider_unavailable':'Nenhum servidor do provedor respondeu agora. Tente novamente em instantes.',
+    }
+    def __init__(self,code):
+        self.code=code
+        super().__init__(self.MESSAGES[code])
 
 def resolve(request,opener,*,stop_on=None):
     """Use only registered origins; check Xtream user_info before building M3U.
 
-    Only the first URL is ever contacted, even for jobs queued before this
-    rule: the credential must not be tried against every registered DNS.
+    Tenta as DNS ativas do escopo já autorizado (código da revenda dona do
+    aparelho, ou o único DNS digitado e cadastrado), em ordem, parando no
+    primeiro que aceita. Credencial nunca vai para DNS fora desse escopo:
+    quem monta request['urls'] é o servidor, a partir do cadastro da
+    revenda, e o worker refiltra pelas DNS ainda ativas antes de chamar.
     """
     auth=request['auth']
-    for base in list(request['urls'])[:1]:
+    rejected=inactive=unavailable=False
+    seen=set()
+    for base in list(request['urls'])[:20]:
+        if base in seen:continue
+        seen.add(base)
         try:
             with opener(base+'/player_api.php?'+urlencode(auth)) as stream:
                 chunks=[];size=0
@@ -222,12 +251,20 @@ def resolve(request,opener,*,stop_on=None):
                     if size>262144:raise ValueError('Resposta inválida')
                     chunks.append(part)
                 info=json.loads(b''.join(chunks)).get('user_info',{})
-                if str(info.get('auth'))!='1' or str(info.get('status','')).lower()!='active':continue
+                if not isinstance(info,dict):raise ValueError('Resposta inválida')
+                if str(info.get('auth'))!='1':
+                    rejected=True;continue
+                if str(info.get('status','')).lower()!='active':
+                    inactive=True;continue
             return base+'/get.php?'+urlencode(dict(auth,type='m3u_plus',output=request['output'])),base
         except Exception as error:
             # A rate-limited sync must not try alternate registered DNS to
             # avoid a Retry-After window. Other callers retain their policy.
             if stop_on is not None and stop_on(error):raise
+            if getattr(error,'status',None)==401:rejected=True
+            else:unavailable=True
             # Never log remote messages or private query strings.
             continue
-    raise ValueError('Nenhum DNS habilitado aceitou as credenciais')
+    if inactive:raise ProviderLoginError('account_inactive')
+    if rejected and not unavailable:raise ProviderLoginError('unauthorized')
+    raise ProviderLoginError('provider_unavailable')

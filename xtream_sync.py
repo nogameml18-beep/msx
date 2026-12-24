@@ -91,7 +91,7 @@ class SyncRateLimit(CatalogSyncError):
 
 class SyncHostBusy(CatalogSyncError):
     def __init__(self):
-        super().__init__('temporary', 1)
+        super().__init__('temporary', 1, diagnostic='host_busy')
 
 
 class _SyncHost:
@@ -389,8 +389,26 @@ def _expected(row):
         value=row.get(key)
         if type(value) in (str,int) and re.fullmatch(r'[0-9]{1,8}',str(value)):
             observed.add(int(value))
-    if len(observed)>1:raise CatalogSyncError('incomplete')
+    # Contagens declaradas conflitantes (stream_count vs channel_count) não
+    # são prova de catálogo incompleto: viram "desconhecido" e a leitura
+    # por categoria (autoritativa) confere as linhas reais.
+    if len(observed)>1:return None
     return next(iter(observed),None)
+
+
+def _clean_text(value):
+    """Texto real do provedor sem surrogates solitários (quebram pack/preview)."""
+    if not isinstance(value,str):return None
+    return ''.join(c for c in value if not 0xD800<=ord(c)<=0xDFFF)
+
+
+def _category_name(value):
+    if isinstance(value,(int,float)) and not isinstance(value,bool):
+        value=str(int(value)) if isinstance(value,float) and value.is_integer() else str(value)
+    if isinstance(value,list):
+        value=next((v for v in value if isinstance(v,str) and v.strip()),None)
+    name=_clean_text(value)
+    return name.strip() if name and name.strip() else None
 
 
 def _categories(kind,raw,previous,byte_limit):
@@ -403,13 +421,17 @@ def _categories(kind,raw,previous,byte_limit):
         if not isinstance(entry,dict):continue
         try:ident=category_identifier(kind,entry.get('category_id'))
         except ValueError:continue
-        name=entry.get('category_name')
-        if not isinstance(name,str) or not name.strip():continue
+        # Sem nome utilizável, a categoria real (id válido) entra no balde
+        # genérico já usado pelo M3U, em vez de descartar todos os itens.
+        name=_category_name(entry.get('category_name')) or 'Sem categoria'
         expected=_expected(entry)
         item=dict(category_id=ident,category_name=name)
         if expected is not None:item['stream_count']=expected
         if ident in found:
-            if found[ident]!=item:raise CatalogSyncError('incomplete')
+            if found[ident]!=item:
+                # Duplicada divergente: mantém a primeira e retira a
+                # expectativa de contagem; o escopo confere as linhas.
+                found[ident].pop('stream_count',None)
             continue
         found[ident]=item
         size+=len(pack(item))
@@ -436,47 +458,93 @@ def _explicit_categories(kind,row,names,adult_ids):
     return claimed or None
 
 
+_BACKDROP_FIELDS=('backdrop_path','backdrop','backdrops')
+_COVER_FIELDS=('stream_icon','cover','cover_big','movie_image','poster','logo')
+
+
+def _scalar(value):
+    """Campo opcional só entra escalar finito; dict/list/bool/null são
+    descartados (o item publica sem o campo, nunca com dado inventado)."""
+    if isinstance(value,bool) or value is None:return None
+    if isinstance(value,str):return _clean_text(value)
+    if isinstance(value,int):return value
+    if isinstance(value,float) and math.isfinite(value):return value
+    return None
+
+
 def _normalized(kind,row,names,adults,category):
     claimed=_explicit_categories(kind,row,names,adults)
     if claimed is None:
         # A scoped endpoint may ignore its filter. Discard unrelated rows only.
-        if category is not None:
+        if category is not None and isinstance(row,dict):
             values=[row.get('category_id')]+(row['category_ids'] if isinstance(row.get('category_ids'),list) else [])
-            if values[0] not in (None,'') and all(str(x).strip()!=category for x in values):
+            def id_text(v):
+                if isinstance(v,float) and v.is_integer():v=int(v)
+                return str(v).strip()
+            if values[0] not in (None,'') and all(id_text(x)!=category for x in values):
                 return
         raise InvalidArray()
     if category is not None and category not in claimed:return
     id_key=KINDS[kind][2]
-    ident=str(row.get(id_key,''))
-    if not SAFE_ID.fullmatch(ident) or not isinstance(row.get('name'),str) or not row['name'].strip():
+    try:ident=category_identifier(kind,row.get(id_key))
+    except ValueError:raise InvalidArray() from None
+    name=row.get('name')
+    if isinstance(name,(int,float)) and not isinstance(name,bool) and math.isfinite(name):
+        name=str(int(name)) if isinstance(name,float) and name.is_integer() else str(name)
+    name=_clean_text(name)
+    if not name or not name.strip():
         raise InvalidArray()
-    if kind=='movie' and not SAFE_EXT.fullmatch(str(row.get('container_extension') or 'mp4')):
+    extension=row.get('container_extension')
+    if isinstance(extension,list):
+        extension=next((v for v in extension if isinstance(v,str) and v.strip()),None)
+    if kind=='movie' and not SAFE_EXT.fullmatch(str(extension or 'mp4')):
         raise InvalidArray()
     fields=('name','title','original_title','stream_icon','cover','cover_big','movie_image','poster','logo','num','channel_number',
             'added','last_modified','year','releaseDate','releasedate','rating','rating_5based','genre',
             'duration','plot','backdrop_path','backdrop','backdrops','seasons_count','season_count','seasons',
             'container_extension','tmdb_id','cast','actors','director','resolution','width','height',
             'video_codec','audio_codec')
-    core={key:row[key] for key in fields if key in row}
+    core={'name':name}
+    for key in fields:
+        if key=='name' or key not in row:continue
+        value=row[key]
+        if key in _BACKDROP_FIELDS:
+            # Backdrop em lista de URLs é forma real do Xtream; mantém só
+            # strings reais, no máximo 6, como o consumo de capas espera.
+            if isinstance(value,str):value=[value]
+            if isinstance(value,list):
+                urls=[_clean_text(v) for v in value if isinstance(v,str) and v.strip()][:6]
+                if urls:core[key]=urls
+            continue
+        if key in _COVER_FIELDS and isinstance(value,list):
+            value=next((v for v in value if isinstance(v,str) and v.strip()),None)
+        if key=='container_extension':value=extension
+        value=_scalar(value)
+        if value is not None and value!='':core[key]=value
     if kind=='live':
         # Snapshot preserva a identidade EPG da lista: sem
         # epg_channel_id/tvg_name o fallback XMLTV enfraquece e o
         # canal so casa por nome generico.
         for key in ('epg_channel_id','tvg_name','tvg_id'):
             value=row.get(key)
-            if isinstance(value,(str,int)) and str(value).strip():
-                core[key]=str(value).strip()[:512]
+            if isinstance(value,list):
+                value=next((v for v in value if isinstance(v,(str,int)) and str(v).strip()),None)
+            if isinstance(value,(str,int)) and not isinstance(value,bool) and str(value).strip():
+                core[key]=_clean_text(str(value).strip())[:512]
     if adult_metadata(row):core['is_adult']=True
     if kind!='live':
         # Preserve the same optional native playback hints, not arbitrary
         # nested provider fields or any playback authorization.
         def track_hints(value):
-            return {k:value[k] for k in ('codec_name','width','height') if k in value} if isinstance(value,dict) else {}
+            if not isinstance(value,dict):return {}
+            return {k:v for k in ('codec_name','width','height')
+                    if (v:=_scalar(value.get(k))) is not None}
         for track in ('video','audio'):
             if row.get(track):core[track]=track_hints(row[track])
         info=row.get('info')
         if isinstance(info,dict):
-            core['info']={key:info[key] for key in ('width','height','resolution') if key in info}
+            core['info']={k:v for k in ('width','height','resolution')
+                          if (v:=_scalar(info.get(k))) is not None}
             for track in ('video','audio'):
                 if info.get(track):core['info'][track]=track_hints(info[track])
     core[id_key]=ident
@@ -519,7 +587,8 @@ class XtreamPreparer:
         def source(url):
             remaining=deadline-self.clock()
             if remaining<=0:raise CatalogSyncError('temporary')
-            with open_catalog(url,timeout=min(catalog_timeout(),remaining),seconds=remaining,on_status=report) as stream:
+            with open_catalog(url,timeout=min(catalog_timeout(),remaining),seconds=remaining,on_status=report,
+                              accept_compression=True,follow_m3u_redirects=True) as stream:
                 yield stream
         return source
 
@@ -537,8 +606,8 @@ class XtreamPreparer:
             except BaseException:
                 stage.close()
                 raise
-        except CatalogLimitError:
-            raise CatalogSyncError('capacity') from None
+        except CatalogLimitError as error:
+            raise CatalogSyncError('capacity',diagnostic=error.limit) from None
         except (InvalidArray,UnicodeError):
             raise CatalogSyncError('incomplete',stage='parse') from None
         finally:self.slot.release()
@@ -677,7 +746,12 @@ class XtreamPreparer:
             auth=query()
             user=auth.get('user_info') if isinstance(auth,dict) else None
             if not isinstance(user,dict):raise CatalogSyncError('incomplete',diagnostic='api_unsupported',stage='parse')
-            if str(user.get('auth'))!='1' or str(user.get('status','')).lower()!='active':
+            auth=user.get('auth')
+            authorized=auth is True or str(auth).strip().lower() in ('1','true')
+            status=user.get('status')
+            # Status ausente com auth válido é forma real de painel; status
+            # presente precisa ser Active (expirado/banido não autoriza).
+            if not authorized or (status is not None and str(status).strip().lower()!='active'):
                 raise CatalogSyncError('unauthorized')
         for kind in (('movie','series','live') if prioritize_home else tuple(KINDS)):
             category_action,item_action,id_key=KINDS[kind]
@@ -713,25 +787,38 @@ class XtreamPreparer:
                         continue
                     for key,ident,row in normalized:
                         if preview_progress and not preview_done and visibility[key]==1 and not adult_metadata(row) and len(seen_preview)<40 and ident not in seen_preview:
-                            accepted=preview_progress(kind,row['name'],categories[key]['category_name'],
-                                             row.get('stream_icon') or row.get('cover'))
+                            # Preview é vitrine, nunca pode derrubar a importação.
+                            try:
+                                accepted=preview_progress(kind,row['name'],categories[key]['category_name'],
+                                                 row.get('stream_icon') or row.get('cover'))
+                            except Exception:
+                                accepted=False;preview_done=True
                             if accepted is not False:seen_preview.add(ident)
                             if accepted=='full':preview_done=True
-                        payload=pack(row)
-                        batch.append((key,ident,index_fields(row),2 if visibility[key] and (adult_metadata(row) or any(k in adults for k in row.get('category_ids',[]))) else visibility[key],payload))
+                        try:
+                            payload=pack(row)
+                            sort_fields=index_fields(row)
+                        except (TypeError,ValueError,UnicodeError,OverflowError,RecursionError):
+                            skipped['total']+=1
+                            if category is not None:
+                                skipped['by_cat'][category]=skipped['by_cat'].get(category,0)+1
+                            continue
+                        batch.append((key,ident,sort_fields,2 if visibility[key] and (adult_metadata(row) or any(k in adults for k in row.get('category_ids',[]))) else visibility[key],payload))
                         batch_bytes+=len(payload)
                         if len(batch)>=BATCH or batch_bytes>=BATCH_BYTES:
-                            stage.write(kind,sizes,batch)
+                            skipped['total']+=stage.write(kind,sizes,batch) or 0
                             if batch_progress:batch_progress(stage.total)
                             check_time(self.clock())
                             batch=[];batch_bytes=0
                 if batch:
-                    stage.write(kind,sizes,batch)
+                    skipped['total']+=stage.write(kind,sizes,batch) or 0
                     if batch_progress:batch_progress(stage.total)
 
             if not categories:
                 def empty(rows):
-                    if next(rows,None) is not None:raise InvalidArray()
+                    # None é sentinela de registro descartado, não ausência:
+                    # qualquer linha (válida ou descartada) nega o vazio.
+                    for _row in rows:raise InvalidArray()
                 query(item_action,consume=empty)
             else:
                 verified=False
