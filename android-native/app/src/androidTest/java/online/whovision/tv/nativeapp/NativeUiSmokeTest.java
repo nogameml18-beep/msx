@@ -235,7 +235,18 @@ public final class NativeUiSmokeTest {
         assertTrue(ui.wait(Until.hasObject(By.text("Quem está assistindo?")),24000));screenshot("profile");
         clickText("Principal");
         assertTrue("Real subscription expiry notice",ui.wait(Until.hasObject(By.text("Validade da assinatura")),12000));clickText("Entendi");
-        assertTrue("Home rail not rendered",ui.wait(Until.hasObject(By.text("TOP 10 FILMES")),12000));
+        boolean railVisible=ui.wait(Until.hasObject(By.text("TOP 10 FILMES")),5000);
+        if(!railVisible&&!remoteDevice()){
+            // The requested taller hero can place the first rail below the fold
+            // on short phones; verify it is reachable by actual vertical scrolling.
+            assertTrue("Premium hero must be rendered",ui.wait(Until.hasObject(By.descStartsWith("Assistir")),12000));
+            screenshot("home");
+            int w=ui.getDisplayWidth(),h=ui.getDisplayHeight();
+            assertTrue(ui.swipe(w/2,h*76/100,w/2,h*32/100,25));
+            railVisible=ui.wait(Until.hasObject(By.text("TOP 10 FILMES")),8000);
+            assertTrue(ui.swipe(w/2,h*32/100,w/2,h*76/100,28));
+        }
+        assertTrue("Home rail not rendered or reachable below the feature",railVisible);
         if("tv".equals(expectedShape))assertTrue("TV profile must render in landscape",ui.getDisplayWidth()>ui.getDisplayHeight());
         assertTrue("Hero action with real fixture artwork",ui.wait(Until.hasObject(By.descStartsWith("Assistir")),12000));
         screenshot("home");
