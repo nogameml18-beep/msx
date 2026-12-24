@@ -14218,7 +14218,7 @@ if(typeof window!=='undefined'&&window.addEventListener){
  window.addEventListener('pageshow',function(e){if(e.persisted){vodReturn='';checkVod(function(){})}})
 }
 '''+'function Handler(){',1)
-    .replace("x.timeout=path==='catalog/summary'", "x.timeout=path==='msx/native-handoff/consume'?5000:path==='catalog/summary'",1)
+    .replace("x.timeout=gateStatus||", "x.timeout=path==='msx/native-handoff/consume'?5000:gateStatus||",1)
     .replace('this.ready=resumeNativeExitPoll','this.ready=vodReady',1)
     .replace('this.handleRequest=queueRequest','this.handleRequest=vodRequest',1)
     .replace('if(!nativePollEnabled)return;','if(!nativePollEnabled||wvModernHost())return;',1)
@@ -14228,7 +14228,9 @@ if(typeof window!=='undefined'&&window.addEventListener){
   // No old native home, search, activation or details are returned to modern hosts.
   // Old request IDs resolve to one retry action, without a relaunch/back loop.
   if(id!=='launch'&&id!=='launchRetry'&&id!=='launchAfterExit'){cb(wvHostShell());return}
-  sync(function(e){cb(wvHostShell());if(!e)launchTV(id!=='launch')});
+  // Acknowledge the request before registration/status can time out on the host.
+  cb(wvHostShell());
+  sync(function(e){if(!e)launchTV(id!=='launch');pumpRequests()});
   return
  }refreshScreen=id==='refreshList' ''',1))
 
