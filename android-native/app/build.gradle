@@ -17,8 +17,8 @@ android {
         // Preview only. Confirm store versions and migration before release.
         // Bump versionCode on every preview handed to a device: same/lower
         // versionCode + a different debug key = "App não instalado".
-        versionCode 20
-        versionName '2.0.7-web-parity-preview'
+        versionCode 21
+        versionName '2.0.8-native-preview'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
 
@@ -48,12 +48,12 @@ android {
     buildTypes {
         debug {
             // Isolated installation: never overwrite installed stable APK.
-            // '.nativepreview3': the first preview was signed with an
+            // '.nativepreview4': the first preview was signed with an
             // ephemeral debug key, so no new build can update it in place;
             // a fresh package installs alongside it without uninstalling.
-            applicationIdSuffix '.nativepreview3'
+            applicationIdSuffix '.nativepreview4'
             versionNameSuffix '-debug'
-            resValue 'string', 'app_name', 'WhoVision Native (paridade Web)'
+            resValue 'string', 'app_name', 'WhoVision Native (prévia)'
             if (signingConfigs.preview.storeFile.exists()) {
                 signingConfig signingConfigs.preview
             }
@@ -65,6 +65,7 @@ android {
     }
 }
 dependencies {
+    implementation 'androidx.core:core:1.15.0'
     def media3Version = '1.8.0'
     implementation "androidx.media3:media3-exoplayer:${media3Version}"
     implementation "androidx.media3:media3-exoplayer-hls:${media3Version}"

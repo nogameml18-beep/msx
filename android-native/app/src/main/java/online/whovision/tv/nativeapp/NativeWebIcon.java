@@ -41,6 +41,7 @@ final class NativeWebIcon extends Drawable {
             case "star":case "star_on":{float[] pts=new float[20];for(int i=0;i<10;i++){double a=-Math.PI/2+i*Math.PI/5;float r=i%2==0?10:4.5f;pts[2*i]=12+r*(float)Math.cos(a);pts[2*i+1]=12+r*(float)Math.sin(a);}if(kind.endsWith("_on"))p.setStyle(Paint.Style.FILL);polygon(c,pts);break;}
             case "bookmark":case "bookmark_on":if(kind.endsWith("_on"))p.setStyle(Paint.Style.FILL);polygon(c,6,3,18,3,18,21,12,16,6,21);break;
             case "expand":path(c,9,3,3,3,3,9);path(c,15,3,21,3,21,9);path(c,3,15,3,21,9,21);path(c,15,21,21,21,21,15);break;
+            case "edit":path(c,4,16,15,5,19,9,8,20,4,20,4,16);line(c,13,7,17,11);break;
             case "close":line(c,6,6,18,18);line(c,6,18,18,6);break;
             case "down":path(c,5,9,12,16,19,9);break;
             case "check":path(c,4,12,10,18,21,6);break;

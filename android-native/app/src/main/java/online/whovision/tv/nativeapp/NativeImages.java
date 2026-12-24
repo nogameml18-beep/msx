@@ -183,6 +183,22 @@ final class NativeImages {
         }
     }
 
+    /** Prepare a bounded set of visible covers; return only successful loads before the wait budget. */
+    int warmInitial(java.util.List<String> candidates,long budgetMs){
+        Scope scope=active;if(scope==null||closed)return 0;
+        java.util.LinkedHashSet<String> urls=new java.util.LinkedHashSet<>();
+        if(candidates!=null)for(String candidate:candidates){String src=allowed(candidate);if(!src.isEmpty()&&urls.size()<28)urls.add(src);}
+        java.util.concurrent.CountDownLatch done=new java.util.concurrent.CountDownLatch(urls.size());
+        java.util.concurrent.atomic.AtomicInteger success=new java.util.concurrent.atomic.AtomicInteger();
+        for(String src:urls){
+            String key=hash(scope.hash+"|"+src);if(ram.get(key)!=null){success.incrementAndGet();done.countDown();continue;}
+            if(BuildConfig.DEBUG&&testArtwork!=null&&src.contains("/wv_fixture_")){Bitmap b=testArtwork.draw(src);if(b!=null&&scope==active){ram.put(key,b);success.incrementAndGet();}done.countDown();continue;}
+            try{io.execute(()->{try{if(scope!=active)return;Bitmap b=load(key,src,scope);if(b!=null&&scope==active){ram.put(key,b);success.incrementAndGet();}}finally{done.countDown();}});}catch(java.util.concurrent.RejectedExecutionException ignored){done.countDown();}
+        }
+        try{done.await(Math.max(1,budgetMs),java.util.concurrent.TimeUnit.MILLISECONDS);}catch(InterruptedException interrupted){Thread.currentThread().interrupt();}
+        return success.get();
+    }
+
     private Bitmap load(String key, String src, Scope scope) {
         File f = new File(cache, key);
         byte[] data = null;

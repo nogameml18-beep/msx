@@ -61,8 +61,8 @@ final class NativeApi {
         } finally {c.disconnect();}
     }
     static final class Session {
-        final String token, revision, mode, code, playlist;
-        final long expires;
+        final String token, revision, mode, code, playlist, playlistStatus, listExpiry;
+        final long expires, itemsCount;
         // Parental unlock grant: memory only, revision-bound on the server,
         // never persisted or logged. Expires with the server TTL.
         private volatile String parentalGrant="";private volatile long parentalGrantUntil=0;
@@ -79,7 +79,7 @@ final class NativeApi {
             if(!BEARER.matcher(token).matches())throw new ApiError(401,"invalid");if(!"active".equals(status.optString("status")))throw new ApiError(403,status.optString("status","blocked")).withPlaylist(status);
             if(!status.optBoolean("catalog_v3") || status.optBoolean("playlist_detached") || status.optString("revision").isEmpty())throw new ApiError(409,"waiting").withPlaylist(status);
             String m=status.optString("catalog_mode");if(!m.equals("xtream")&&!m.equals("m3u"))throw new IOException("Catálogo incompatível");
-            this.token=token;this.revision=status.optString("revision");this.mode=m;this.code=status.optString("code");this.playlist=status.optString("playlist_id");this.expires=status.optLong("expires");
+            this.token=token;this.revision=status.optString("revision");this.mode=m;this.code=status.optString("code");this.playlist=status.optString("playlist_id");this.expires=status.optLong("expires");this.playlistStatus=status.optString("playlist_status","");this.itemsCount=status.optLong("items_count",0);this.listExpiry=status.optString("playlist_exp_date","");
         }
     }
     Session status(String mac,String token)throws Exception {return status(mac,token,true);}

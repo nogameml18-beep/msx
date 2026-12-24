@@ -89,7 +89,7 @@ public final class NativeUiSmokeTest {
         }
         if(path.equals("/api/device/status")){
             assertEquals(TOKEN,b.optString("token"));
-            return NativeApi.json("status","active","catalog_v3",true,"revision",REV,"catalog_mode","m3u","code","ABCDEF1234","expires",4102444800L);
+            return NativeApi.json("status","active","catalog_v3",true,"revision",REV,"catalog_mode","m3u","code","ABCDEF1234","expires",System.currentTimeMillis()/1000+2*86400L,"playlist_status","ready_complete","items_count",14,"playlist_exp_date",String.valueOf(System.currentTimeMillis()/1000+3*86400L));
         }
         if(path.startsWith("/api/device/profile-cloud")){
             assertEquals(TOKEN,bearer);
@@ -228,8 +228,9 @@ public final class NativeUiSmokeTest {
     @Test public void authorizedNativeJourney() {
         // On startup the actual cloud profile dialog appears from fixture.
         String expectedShape=InstrumentationRegistry.getArguments().getString("wvExpectedShape","");
-        assertTrue(ui.wait(Until.hasObject(By.text("Quem vai assistir?")),12000));screenshot("profile");
+        assertTrue(ui.wait(Until.hasObject(By.text("Quem está assistindo?")),24000));screenshot("profile");
         clickText("Principal");
+        assertTrue("Real subscription expiry notice",ui.wait(Until.hasObject(By.text("Validade da assinatura")),12000));clickText("Entendi");
         assertTrue("Home rail not rendered",ui.wait(Until.hasObject(By.text("TOP 10 FILMES")),12000));
         if("tv".equals(expectedShape))assertTrue("TV profile must render in landscape",ui.getDisplayWidth()>ui.getDisplayHeight());
         assertTrue("Hero action with real fixture artwork",ui.wait(Until.hasObject(By.descStartsWith("Assistir")),12000));

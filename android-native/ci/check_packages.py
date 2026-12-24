@@ -32,8 +32,8 @@ def check_manifest(path, package, debug=False):
     need(sdk.get(ANDROID + 'targetSdkVersion') == '36', f'{path}: target SDK mismatch')
     permissions = {e.get(ANDROID + 'name') for e in root if e.tag.startswith('uses-permission')}
     need('android.permission.INTERNET' in permissions, f'{path}: Internet missing')
-    for forbidden in ('android.permission.REQUEST_INSTALL_PACKAGES',
-                      'android.permission.INSTALL_PACKAGES',
+    need(('android.permission.REQUEST_INSTALL_PACKAGES' in permissions) == debug, f'{path}: installer permission only for isolated sideload preview')
+    for forbidden in ('android.permission.INSTALL_PACKAGES',
                       'android.permission.WRITE_EXTERNAL_STORAGE'):
         need(forbidden not in permissions, f'{path}: forbidden permission {forbidden}')
     features = {e.get(ANDROID + 'name'):e.get(ANDROID + 'required')
@@ -78,7 +78,7 @@ def main():
     p.add_argument('--release-manifest', required=True)
     p.add_argument('--bundle-manifest', required=True)
     args = p.parse_args()
-    check_manifest(args.debug_manifest, 'online.whovision.tv.nativepreview3', debug=True)
+    check_manifest(args.debug_manifest, 'online.whovision.tv.nativepreview4', debug=True)
     check_manifest(args.release_manifest, 'online.whovision.tv')
     check_manifest(args.bundle_manifest, 'online.whovision.tv')
     check_archive(args.apk)
