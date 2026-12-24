@@ -251,6 +251,20 @@ def _hash(value):
 
 
 def migrate(db):
+    # Keep the full upgrade, including the cross-table trigger, atomic
+    # even if the caller has not started a SQLite transaction yet.
+    db.execute('SAVEPOINT wv_player_presence_migration')
+    try:
+        _migrate_player_presence(db)
+    except Exception:
+        db.execute('ROLLBACK TO wv_player_presence_migration')
+        db.execute('RELEASE wv_player_presence_migration')
+        raise
+    else:
+        db.execute('RELEASE wv_player_presence_migration')
+
+
+def _migrate_player_presence(db):
     db.execute("""CREATE TABLE IF NOT EXISTS player_presence(
         device TEXT PRIMARY KEY,
         binding TEXT NOT NULL,
@@ -280,6 +294,9 @@ def migrate(db):
     if 'sub_id' not in columns:
         # Principal e cada sub-dispositivo têm presença própria:
         # reconstrói com PK (device, sub_id), sub_id='' é o principal.
+        # The original legacy table remains canonical. Rebuild any
+        # orphan staging table from the intact original after a failed upgrade.
+        db.execute('DROP TABLE IF EXISTS player_presence_new')
         db.execute('''CREATE TABLE player_presence_new(
             device TEXT NOT NULL, sub_id TEXT NOT NULL DEFAULT '',
             binding TEXT NOT NULL, session_hash TEXT NOT NULL,
@@ -302,6 +319,10 @@ def migrate(db):
                 category,restricted,position_seconds,duration_seconds,
                 started_at,watching_seconds,last_heartbeat_at
             FROM player_presence''')
+        # The trigger belongs to devices, not player_presence. SQLite
+        # validates it during ALTER TABLE RENAME and rejects a dangling
+        # reference unless the trigger is removed before the table swap.
+        db.execute('DROP TRIGGER IF EXISTS wv_player_presence_device_removed')
         db.execute('DROP TABLE player_presence')
         db.execute('ALTER TABLE player_presence_new RENAME TO player_presence')
     db.execute("""CREATE INDEX IF NOT EXISTS player_presence_recent
