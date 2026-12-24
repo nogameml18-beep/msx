@@ -26,8 +26,9 @@ final class NativeWebLayout {
         return Math.max(96,Math.min(width*9/16,Math.max(96,availableHeight-306)));
     }
     static int mobileHeroHeight(int width,int height){
-        int ideal=Math.round(width*1.16f);
-        return Math.max(290,Math.min(Math.min(560,ideal),Math.max(290,height-170)));
+        if(width>height&&height>0)return Math.max(270,Math.min(330,height-95));
+        int ideal=Math.round(width*1.38f);
+        return Math.max(290,Math.min(Math.min(620,ideal),Math.max(290,height-145)));
     }
     static boolean playableInitialLabel(String name){
         String n=name==null?"":name.trim().replaceFirst("^[^a-zA-Z0-9À-ÿ]+(?=[a-zA-ZÀ-ÿ])","");

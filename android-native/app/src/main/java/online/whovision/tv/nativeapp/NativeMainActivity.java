@@ -118,7 +118,7 @@ public final class NativeMainActivity extends Activity {
     private final String[] tabIcons={"home","live","movie","series","sport"};
     // IDs estáveis p/ cadeia D-pad header/nav <-> hero (TV).
     private final int heroWatchId=View.generateViewId(),heroInfoId=View.generateViewId(),heroHeartId=View.generateViewId();
-    private final int[] heroDotIds=new int[8];private int activeNavId=View.NO_ID;
+    private final int[] heroDotIds=new int[12];private int activeNavId=View.NO_ID;
     {for(int i=0;i<heroDotIds.length;i++)heroDotIds[i]=View.generateViewId();}
     private TextView clockView,titleClockView;
     private final Runnable clockTick=new Runnable(){public void run(){
@@ -1714,7 +1714,7 @@ public final class NativeMainActivity extends Activity {
     }
     /** Hero carousel sources, in order: Top 1 Filme, Top 1 Série,
      *  then real hero_candidates, then the rest of both Top 10 rails
-     *  interleaved. Deduped, capped at 8, only titles with a real name
+     *  interleaved. Deduped, capped at 12, only titles with a real name
      *  and real backdrop/poster art. Badge rank is the real Top 10
      *  position (0 = candidate outside the Top 10). */
     private void buildHeroItems(JSONObject[] payload,JSONArray movies,JSONArray series){
@@ -1735,7 +1735,7 @@ public final class NativeMainActivity extends Activity {
                 ordered.add(item);ranks.add(rank);}}
         for(int i=1;i<10;i++)for(int n=0;n<2;n++)
             if(i<rails[n].length()){ordered.add(rails[n].optJSONObject(i));ranks.add(i+1);}
-        for(int i=0;i<ordered.size()&&heroItems.size()<8;i++){
+        for(int i=0;i<ordered.size()&&heroItems.size()<heroDotIds.length;i++){
             JSONObject item=ordered.get(i);if(item==null)continue;
             if(item.optString("name").trim().isEmpty()
                     ||NativeImages.allowed(art(item,true)).isEmpty())continue;
@@ -1798,15 +1798,21 @@ public final class NativeMainActivity extends Activity {
         // a poster-only fallback without stretching or wrong proportions.
         backdrop.setScaleType(backdropArt.isEmpty()?ImageView.ScaleType.FIT_CENTER:ImageView.ScaleType.CENTER_CROP);
         artParams=new android.widget.FrameLayout.LayoutParams(-1,heroHeight);
-        showArt(backdrop,item,true,null);
+        // Fill the feature without distorting art. Landscape television retains
+        // the complete portrait fallback over its own dimmed cinematic background.
+        ImageView extension=new ImageView(this);extension.setScaleType(ImageView.ScaleType.CENTER_CROP);extension.setAlpha(.34f);extension.setVisibility(View.GONE);
+        hero.addView(extension,new android.widget.FrameLayout.LayoutParams(-1,-1));
         artParams.gravity=Gravity.TOP|Gravity.CENTER_HORIZONTAL;
         hero.addView(backdrop,artParams);
+        showArt(backdrop,item,true,()->{android.graphics.drawable.Drawable d=backdrop.getDrawable();if(d==null)return;boolean portrait=d.getIntrinsicWidth()<=d.getIntrinsicHeight()*1.08f;
+            if(tv&&portrait){backdrop.setScaleType(ImageView.ScaleType.FIT_CENTER);if(d instanceof android.graphics.drawable.BitmapDrawable){extension.setImageBitmap(((android.graphics.drawable.BitmapDrawable)d).getBitmap());extension.setVisibility(View.VISIBLE);}}
+            else{backdrop.setScaleType(ImageView.ScaleType.CENTER_CROP);extension.setVisibility(View.GONE);}});
         View scrim=new View(this);
         scrim.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-            new int[]{0xad070910,0x00070910,0x1f070910,0xde070910,BG}));
+            new int[]{0xcc070910,0x00070910,0x14070910,0xe6070910,BG}));
         hero.addView(scrim,new android.widget.FrameLayout.LayoutParams(-1,-1));
         LinearLayout copy=linear(LinearLayout.VERTICAL);
-        int sidePad=tv?42:18;
+        int sidePad=tv?42:20;
         // Topo livre para o overlay logo/busca/avatar (+nav na TV).
         copy.setPadding(dp(sidePad),dp(tv?132:58),dp(sidePad),dp(12));
         copy.addView(new View(this),new LinearLayout.LayoutParams(1,0,1));

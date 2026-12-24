@@ -22,6 +22,8 @@ public final class NativeWebLayoutTest {
         assertEquals("Todos",NativeWebLayout.categoryName(""));
         assertTrue(NativeWebLayout.liveStageHeight(350,640,false)<=350*9/16);
         assertTrue(NativeWebLayout.mobileHeroHeight(320,640)<=470);
+        assertTrue("Tall handset gets an extended cinema feature",NativeWebLayout.mobileHeroHeight(390,844)>=500);
+        assertTrue("Short landscape remains navigable",NativeWebLayout.mobileHeroHeight(844,390)<=330);
         assertFalse(NativeWebLayout.playableInitialLabel("⚠ Aviso do provedor"));
         assertFalse(NativeWebLayout.playableInitialLabel("Filmes e Séries atualizados"));
         assertTrue(NativeWebLayout.playableInitialLabel("Globo Bahia"));
