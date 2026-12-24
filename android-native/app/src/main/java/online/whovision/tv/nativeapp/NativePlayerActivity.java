@@ -116,6 +116,7 @@ public final class NativePlayerActivity extends Activity {
     private String fixtureMedia;
     private boolean vodRetryUsed,vodReloading,vodRejected;
     private long vodRetryNotBefore;
+    private String vodTerminalDetail="";private int vodTerminalHttp;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private FrameLayout stage;private GestureDetector playerGestures;
@@ -1236,7 +1237,7 @@ public final class NativePlayerActivity extends Activity {
             return;
         }
         progressDetached=true;
-        vodRetryUsed=false;vodReloading=false;vodRejected=false;vodRetryNotBefore=0;
+        vodRetryUsed=false;vodReloading=false;vodRejected=false;vodRetryNotBefore=0;vodTerminalDetail="";vodTerminalHttp=0;
         saved=0;failed=false;openingStarted=SystemClock.elapsedRealtime();openingShown=false;marathonHandled=false;telemetry.reset(openingStarted,"ExoPlayer","VOD");
         if(errorCard!=null)errorCard.setVisibility(View.GONE);
         cacheAuthorized(holder.index,url);
@@ -1622,10 +1623,11 @@ public final class NativePlayerActivity extends Activity {
             if(vodReloading)return;
             if(vodRejected||SystemClock.elapsedRealtime()<vodRetryNotBefore){Toast.makeText(this,vodRejected?"A fonte recusou o acesso. Volte ao catálogo para confirmar a lista.":"Aguarde o limite temporário da fonte antes de tentar novamente.",Toast.LENGTH_LONG).show();return;}
             if(!automatic)vodRetryUsed=false;
+            vodTerminalDetail="";vodTerminalHttp=0;
         }
         engineEpoch++;final int reloadMark=++zapGeneration;recovering=false;failed=false;
         if(errorCard!=null)errorCard.setVisibility(View.GONE);
-        final long position=live?0:Math.max(0,player.getCurrentPosition());
+        final long position=live?0:Math.max(0,player.getMediaItemCount()==0?saved:player.getCurrentPosition());
         if(liveHolder==null||liveHolder.current()==null||fixtureMedia!=null){
             player.prepare();player.play();showOsd();return;
         }
@@ -1961,7 +1963,7 @@ public final class NativePlayerActivity extends Activity {
         }return 30000L;
     }
     private void terminalVod(String detail,int status,long delay){
-        vodReloading=false;failed=true;vodRejected=status==401||status==403||status==406||status==409;
+        vodReloading=false;failed=true;vodTerminalDetail=detail;vodTerminalHttp=status;vodRejected=status==401||status==403||status==406||status==409;
         if(status==429)vodRetryNotBefore=SystemClock.elapsedRealtime()+delay;
         if(loadingChip!=null)loadingChip.setVisibility(View.GONE);
         if(playerPresence!=null)playerPresence.stop();
@@ -2083,6 +2085,17 @@ public final class NativePlayerActivity extends Activity {
                 if(playing)pokeOsd();else{showOsd();}
             }
         });
+        // A terminal refusal or throttle persists over Activity Stop/Start;
+        // do not silently reopen the previously rejected source.
+        if(!live&&!vodTerminalDetail.isEmpty()){
+            terminalVod(vodTerminalDetail,vodTerminalHttp,Math.max(0L,vodRetryNotBefore-SystemClock.elapsedRealtime()));
+            return;
+        }
+        // On process-local restart while a previous grant was invalidated,
+        // request a new valid grant before the old Intent URI can be prepared.
+        if(!live&&initializedOnce&&liveHolder!=null&&fixtureMedia==null&&freshAuthorized(liveHolder.index)==null){
+            reload();return;
+        }
         String startUrl=fixtureMedia;
         if(startUrl==null&&liveHolder!=null)startUrl=freshAuthorized(liveHolder.index);
         if(startUrl==null)startUrl=getIntent().getStringExtra("url");
@@ -2155,7 +2168,7 @@ public final class NativePlayerActivity extends Activity {
     private void observePlayerPresence(){
         if(playerPresence==null||player==null||liveHolder==null)return;
         boolean pip=Build.VERSION.SDK_INT>=26&&isInPictureInPictureMode();
-        if((!foreground&&!pip)||failed||recovering){playerPresence.stop();return;}
+        if((!foreground&&!pip)||failed||recovering||vodReloading){playerPresence.stop();return;}
         String state;
         if(alternate!=null){if(alternateState==null||alternateState.state==NativeAlternateLiveEngine.State.ERROR||alternateState.state==NativeAlternateLiveEngine.State.ENDED||alternateState.state==NativeAlternateLiveEngine.State.CLOSED){playerPresence.stop();return;}
             state=actuallyPlaying()?"playing":alternateState.state==NativeAlternateLiveEngine.State.PAUSED?"paused":"buffering";
@@ -2165,6 +2178,7 @@ public final class NativePlayerActivity extends Activity {
     }
     private void release() {
         handler.removeCallbacks(checkpoint);engineEpoch++;recovering=false;closeAlternate(()->{});
+        if(!live){zapGeneration++;episodeGeneration++;vodReloading=false;}
         if(playerPresence!=null)playerPresence.stop();
         if (player != null) {
             publishProgress();
