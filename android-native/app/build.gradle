@@ -23,6 +23,7 @@ android {
         // Preview only. Confirm store versions and migration before release.
         versionCode 10
         versionName '2.0.0-native-preview'
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
 
     sourceSets {
@@ -58,4 +59,7 @@ dependencies {
     implementation "androidx.media3:media3-ui:${media3Version}"
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20240303'
+    androidTestImplementation 'androidx.test:runner:1.6.2'
+    androidTestImplementation 'androidx.test.ext:junit:1.2.1'
+    androidTestImplementation 'androidx.test.uiautomator:uiautomator:2.3.0'
 }

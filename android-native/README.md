@@ -14,7 +14,7 @@ instalação em aparelho de cliente ocorre automaticamente.
 
 ## Funcionalidades da prévia
 
-Tela nativa de vínculo por MAC, catálogo real autenticado com categorias, páginas, capas, Top 10 e reprodução Media3 HTTPS; layout automático por tamanho e tipo de aparelho. A fase 2 inclui seleção de perfis e presença, favoritos sincronizados, checkpoint de VOD/retomada, programação real nos canais, folha de categorias nativa e temporadas. Ainda não há paridade integral: futebol, recuperação de conta, PIN/controle parental completo (a prévia exclui conteúdo restrito), fontes HTTP, detalhes enriquecidos e homologação continuam pendentes. O identificador do pacote debug é separado e precisa de vínculo próprio para usar uma lista autorizada.
+Tela nativa de vínculo por MAC, catálogo autenticado com categorias, páginas, capas, Top 10 e reprodução Media3 HTTPS; layout automático por tamanho e tipo de aparelho. A fase 3 acrescenta gestão real de perfis, presença, favoritos e progresso na nuvem (PUT), recuperação por código, seleção e atualização de listas autorizadas, configuração de PIN no servidor (o catálogo desta prévia continua filtrado, sem liberar conteúdo restrito), busca global, sinopse/elenco reais, temporadas, guia de programação e aba Futebol/Esportes com categorias reais da lista. Não são inventados eventos nem horários. Continuam pendentes homologação em aparelhos físicos e a paridade de funções avançadas, incluindo desbloqueio parental nativo, algumas fontes/formatos legados e acesso ao catálogo em situações de ativação pendente. O identificador do pacote debug é separado e precisa de vínculo próprio para usar uma lista autorizada.
 
 ## Compilar
 
@@ -44,6 +44,20 @@ versionCode usado em cada loja e aumente-o se necessário antes de publicar.
 A resolução de dependências e a mesclagem de manifest devem passar com
 minSdk 22 — **não** contornar a exigência de SDK mínimo de dependências com
 `tools:overrideLibrary`.
+
+## Homologação automatizada da interface
+
+O workflow separado `Android native emulator UI` utiliza emuladores reais
+do Android SDK: smartphone API 35, tablet API 35, Android TV API 22 (imagem
+TV, x86) e Android TV API 36 (imagem TV, x86_64). São testes instrumentados
+da Activity nativa, incluindo Home, catálogo, categorias, detalhes, séries,
+Ao vivo, Futebol, proporção de grade, foco D-pad e ausência de WebView.
+A sessão é uma fixture sintética injetada localmente exclusivamente no build
+debug; nenhuma credencial, sessão ou catálogo real é usado. São preservadas
+capturas da interface e relatórios do Android Test Runner quando disponíveis.
+A execução de emulador não substitui testes físicos Fire OS, Android TV,
+Google TV, Roku, especialmente decodificadores, Wi-Fi e controle remoto.
+
 
 ## Compatibilidade: Android / Google TV / Fire OS
 

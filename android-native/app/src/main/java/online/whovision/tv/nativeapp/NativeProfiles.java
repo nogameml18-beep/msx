@@ -9,16 +9,17 @@ final class NativeProfiles {
     final String account;
     final JSONArray records;
     final Map<String,String> names=new LinkedHashMap<>();
+    final Map<String,Integer> avatars=new LinkedHashMap<>();
     NativeProfiles(JSONObject response)throws IOException {
         account=response.optString("account");
         if(!account.matches("[a-f0-9]{32}"))throw new IOException("Conta inválida");
         records=NativeApi.array(response,"records");
-        names.put("principal","Principal");
+        names.put("principal","Principal");avatars.put("principal",0);
         for(int i=0;i<records.length();i++){JSONObject r=records.optJSONObject(i);if(r==null||!"profile".equals(r.optString("kind")))continue;
             String id=r.optString("profile");JSONObject value=r.optJSONObject("value");
             if(!id.matches("[a-z0-9_-]{1,60}"))continue;
-            if(value==null){if(!id.equals("principal"))names.remove(id);continue;}
-            String name=value.optString("name");if(!name.isEmpty()&&name.length()<=24)names.put(id,name);
+            if(value==null){if(!id.equals("principal")){names.remove(id);avatars.remove(id);}continue;}
+            String name=value.optString("name");if(!name.isEmpty()&&name.length()<=24){names.put(id,name);avatars.put(id,Math.max(0,Math.min(31,value.optInt("avatar",0))));}
         }
     }
     static JSONObject ref(NativeApi.Session s,JSONObject item)throws IOException {
@@ -48,6 +49,18 @@ final class NativeProfiles {
         if(!names.containsKey(profile))throw new IOException("Perfil indisponível");
         JSONObject r=matching(s,type,profile,item);
         JSONObject op=NativeApi.json("kind",type,"profile",profile,"key",r==null?"":r.optString("key"),"value",value,"base_updated_at",r==null?JSONObject.NULL:r.optLong("updated_at"),"item",ref(s,item));
+        return NativeApi.json("version",s.revision,"account",account,"changes",new JSONArray().put(op));
+    }
+    JSONObject profileChange(NativeApi.Session s,String id,String name,int avatar,boolean delete)throws IOException{
+        if(id==null||!id.matches("[a-z0-9_-]{1,60}")||delete&&("principal".equals(id)||!names.containsKey(id)))throw new IOException("Perfil inválido");
+        String cleaned=name==null?"":name.trim();
+        if(!delete&&(cleaned.isEmpty()||cleaned.length()>24||avatar<0||avatar>31))throw new IOException("Nome ou avatar inválido");
+        if(!delete&&!names.containsKey(id)&&names.size()>=5)throw new IOException("Limite de cinco perfis");
+        JSONObject old=null;
+        for(int i=0;i<records.length();i++){JSONObject row=records.optJSONObject(i);if(row!=null&&"profile".equals(row.optString("kind"))&&id.equals(row.optString("profile"))){old=row;break;}}
+        if(!names.containsKey(id)&&old!=null)throw new IOException("Identificador de perfil já usado");
+        JSONObject op=NativeApi.json("kind","profile","profile",id,"key","","value",delete?JSONObject.NULL:NativeApi.json("name",cleaned,"avatar",avatar),
+            "base_updated_at",old==null?JSONObject.NULL:old.optLong("updated_at"));
         return NativeApi.json("version",s.revision,"account",account,"changes",new JSONArray().put(op));
     }
     static void requireNoConflict(JSONObject response)throws IOException{
