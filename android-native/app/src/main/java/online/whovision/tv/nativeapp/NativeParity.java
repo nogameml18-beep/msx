@@ -211,40 +211,94 @@ final class NativeParity {
             && allowedArt != null && !allowedArt.isEmpty();
     }
 
-    // ---- Navigation: 6 destinations, never a cut label ----
-    /** Início/Ao vivo/Filmes/Séries/Minha lista/Futebol. Decision (H2):
-     *  the reference bottom bar keeps its 5 destinations in order and
-     *  Minha lista joins as a real tab in a horizontally scrollable
-     *  strip on mobile (fixed-width items, active item scrolled into
-     *  view) instead of hiding inside avatar/settings; on TV the same
-     *  6 sit on top with an explicit D-pad left/right chain. Six equal
-     *  columns would give ~53dp per item at 360dp and cut "Minha
-     *  lista"/"Futebol", so mobile items keep a fixed readable width
-     *  and the strip scrolls. */
+    // ---- Navigation: 6 destinations, all visible, never a cut label ----
+    /** Início/Ao vivo/Filmes/Séries/Minha lista/Futebol (Frente A,
+     *  layout do zero): os 6 destinos ficam SEMPRE visíveis, sem faixa
+     *  rolável que esconde Futebol/Minha lista fora da tela. Mobile:
+     *  barra inferior fixa com 6 colunas iguais (ícone sobre rótulo);
+     *  "Minha lista" quebra em duas linhas ("Minha"/"lista") em vez de
+     *  cortar, e a área do rótulo tem altura fixa para os ícones
+     *  alinharem. TV: mesma fileira no topo, ícone+rótulo numa linha,
+     *  cadeia D-pad esquerda/direita explícita. Geometria: root com
+     *  14dp de cada lado + container da nav com 2dp de cada lado, sem
+     *  margens entre itens (o pill ativo é o único fundo). */
     static final int NAV_COUNT = 6;
     static int navItemWidthDp(int widthDp, boolean tv) {
-        if (tv) return Math.max(0, (widthDp - 28) / NAV_COUNT - 4);
-        return widthDp >= 700 ? 92 : 78;
+        return Math.max(0, (widthDp - 28 - 4) / NAV_COUNT);
     }
     /** Mobile stacks icon over label; TV keeps icon+label on one line
      *  because each top item is far wider. */
     static boolean navStacked(int widthDp, boolean tv) { return !tv; }
     static int navLabelSp(int widthDp, boolean tv) {
         if (tv) return 15;
-        return widthDp >= 700 ? 11 : 10;
+        return widthDp >= 700 ? 12 : widthDp >= 380 ? 11 : 10;
     }
-    /** Conservative label width estimate (0.62em average glyph + padding)
-     *  for the longest label, "Minha lista". */
+    /** Display label: only "Minha lista" wraps (mobile), never cuts. */
+    static String navDisplayLabel(String label, boolean tv) {
+        if (!tv && "Minha lista".equals(label)) return "Minha\nlista";
+        return label == null ? "" : label;
+    }
+    /** Conservative fit check for the longest single word on mobile
+     *  ("Futebol", 7 glyphs; "Minha"/"lista" have 5) and the longest
+     *  full label on TV ("Minha lista" + icon). 0.62em average glyph
+     *  for bold Roboto + padding. */
     static boolean navLabelFits(int widthDp, boolean tv) {
-        String longest = "Minha lista";
         int labelSp = navLabelSp(widthDp, tv);
-        double needed = longest.length() * labelSp * 0.62 + 4;
-        if (!navStacked(widthDp, tv)) needed += 22; // icon + gap on TV
+        double needed = (tv ? "Minha lista".length() : "Futebol".length())
+            * labelSp * 0.62 + 4;
+        if (tv) needed += 22; // icon + gap on the same line
         return needed <= navItemWidthDp(widthDp, tv);
     }
-    /** True when the mobile strip must scroll to show every destination. */
-    static boolean navScrollable(int widthDp, boolean tv) {
-        return !tv && NAV_COUNT * (navItemWidthDp(widthDp, false) + 4) > widthDp - 28;
+    /** The nav never scrolls: every destination is on screen. */
+    static boolean navScrollable(int widthDp, boolean tv) { return false; }
+    /** All 6 items fit the inner width with a real touch target. */
+    static boolean navAllVisible(int widthDp, boolean tv) {
+        return NAV_COUNT * navItemWidthDp(widthDp, tv) <= widthDp - 28
+            && navItemWidthDp(widthDp, tv) >= 44;
+    }
+
+    // ---- Header geometry: logo + relógio + busca + config + avatar ----
+    /** Logo size that leaves room for clock + 3 icon buttons at 320dp
+     *  (the old 22sp logo ellipsized against a 58dp clock + 3x46dp). */
+    static int headerLogoSp(int widthDp, boolean tv) {
+        if (tv) return 32;
+        return widthDp < 350 ? 19 : widthDp < 430 ? 21 : 25;
+    }
+    static int headerButtonDp(int widthDp, boolean tv) {
+        if (tv) return 56;
+        return widthDp < 350 ? 38 : 42;
+    }
+    static int headerClockWidthDp(int widthDp, boolean tv) {
+        if (tv) return 190;
+        return widthDp < 350 ? 42 : 48;
+    }
+    /** Conservative header fit: logo estimate (9 glyphs, 0.62em) +
+     *  clock + 3 buttons + 3 gaps of 6dp inside the 28dp root padding. */
+    static boolean headerFits(int widthDp, boolean tv) {
+        double logo = 9 * headerLogoSp(widthDp, tv) * 0.62;
+        double total = logo + headerClockWidthDp(widthDp, tv)
+            + 3.0 * headerButtonDp(widthDp, tv) + 18;
+        return total <= widthDp - 28;
+    }
+
+    // ---- Hero geometry: full-bleed, arte inteira, copy sem sobreposição ----
+    /** Hero height: portrait phone ~1.08x width (backdrop 16:9 inteiro
+     *  sobre o degradê da marca, título/ações na faixa inferior);
+     *  landscape/TV bounded by screen height so the first rail peeks
+     *  below the fold instead of the hero eating the whole screen. */
+    static int heroHeightDp(int widthDp, int heightDp, boolean tv) {
+        if (tv) {
+            int byHeight = heightDp > 0 ? (int) Math.round(heightDp * 0.66) : 400;
+            return Math.max(300, Math.min(430, byHeight));
+        }
+        if (heightDp > 0 && widthDp > heightDp) { // celular deitado
+            return Math.max(290, Math.min(400, (int) Math.round(heightDp * 0.82)));
+        }
+        int byWidth = (int) Math.round(widthDp * 1.08);
+        int capped = Math.max(340, Math.min(470, byWidth));
+        if (heightDp > 0) capped = Math.min(capped,
+            Math.max(330, (int) Math.round(heightDp * 0.60)));
+        return capped;
     }
 
     // ---- Details synopsis: never an infinite "carregando" ----

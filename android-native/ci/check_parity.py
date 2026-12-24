@@ -68,8 +68,9 @@ check("homeNeedsRetry" in main and "fetchHomeKind" in main,
       "Home retry em refreshing/cache=cold, Filmes e Series isolados")
 check("continueCardVisible" in main and "enrichContinue" in main,
       "Continuar so com capa/titulo reais (nunca card preto vazio)")
-check("navStacked" in main and "navLabelFits" in parity,
-      "nav inferior icone+rotulo empilhado, Futebol inteiro em 360/390")
+check("navStacked" in main and "navLabelFits" in parity
+      and "navAllVisible" in parity and "navDisplayLabel" in main,
+      "nav 6 destinos sempre visiveis sem rolagem, Minha lista em 2 linhas")
 check("DETAILS_TIMEOUT_MS" in main and "Tentar carregar a sinopse" in main
       and "detailsIo" in main,
       "detalhes premium com timeout+retry, sem carregando infinito")
@@ -121,11 +122,12 @@ check("liveSecondaryLabel" in main and "liveGuideDialog" in main
       and "addGuideSections" in main and "epgDayLabel" in parity
       and "Hoje" in parity and "Amanhã" in parity,
       "Ao Vivo titulo uma vez e programacao agrupada por dia da lista")
-# H2: nav 6 destinos (referencia 5 + Minha lista aba real), faixa
-# rolavel no mobile, topo D-pad na TV, busca/config/avatar separados
+# Frente A: nav 6 destinos sempre visiveis (sem faixa rolavel),
+# barra inferior fixa mobile / topo D-pad TV, header sem corte
 check('"mylist"' in main and '"Minha lista"' in main and "NAV_COUNT = 6" in parity
-      and "navScrollable" in parity,
-      "nav 6 destinos com Minha lista aba real, faixa rolavel mobile")
+      and "navAllVisible" in parity and "headerFits" in parity
+      and "heroHeightDp" in main,
+      "nav 6 destinos visiveis, header logo/relogio/busca/config/avatar sem corte")
 check("globalSearchDialog" in main and "Configurações" in main
       and "Trocar perfil" in main and "clockTick" in main and "clockLabel" in main,
       "header logo+relogio/data+busca+config+avatar")

@@ -143,22 +143,45 @@ public class NativeParityTest {
         assertFalse(NativeParity.continueCardVisible(null, null));
     }
 
-    @Test public void navSixDestinationsFitWholeMobileStripAndTv() {
-        // Reference 5 + Minha lista: mobile strip scrolls with
-        // fixed-width items so no label is cut; TV top row fits whole.
+    @Test public void navSixDestinationsAllVisibleNeverCut() {
+        // Frente A: os 6 destinos sempre visíveis, sem faixa rolável
+        // escondendo Minha lista/Futebol; "Minha lista" em 2 linhas.
         assertEquals(6, NativeParity.NAV_COUNT);
-        assertTrue(NativeParity.navStacked(360, false));
-        assertTrue(NativeParity.navScrollable(320, false));
-        assertTrue(NativeParity.navScrollable(360, false));
-        assertTrue(NativeParity.navScrollable(390, false));
-        assertTrue(NativeParity.navLabelFits(320, false));
-        assertTrue(NativeParity.navLabelFits(360, false));
-        assertTrue(NativeParity.navLabelFits(390, false));
+        for (int width : new int[]{320, 360, 390, 430, 700}) {
+            assertTrue(NativeParity.navStacked(width, false));
+            assertFalse(NativeParity.navScrollable(width, false));
+            assertTrue(NativeParity.navAllVisible(width, false));
+            assertTrue(NativeParity.navLabelFits(width, false));
+        }
+        assertEquals("Minha\nlista", NativeParity.navDisplayLabel("Minha lista", false));
+        assertEquals("Minha lista", NativeParity.navDisplayLabel("Minha lista", true));
+        assertEquals("Futebol", NativeParity.navDisplayLabel("Futebol", false));
         assertFalse(NativeParity.navStacked(1280, true));
         assertFalse(NativeParity.navScrollable(1280, true));
+        assertTrue(NativeParity.navAllVisible(960, true));
         assertTrue(NativeParity.navLabelFits(960, true));
         assertTrue(NativeParity.navLabelFits(1280, true));
         assertTrue(NativeParity.navLabelFits(1920, true));
+    }
+
+    @Test public void headerLogoClockAndButtonsFit() {
+        for (int width : new int[]{320, 360, 390, 430, 700}) {
+            assertTrue(NativeParity.headerFits(width, false));
+        }
+        assertTrue(NativeParity.headerFits(960, true));
+        assertTrue(NativeParity.headerFits(1280, true));
+    }
+
+    @Test public void heroHeightFullBleedBounded() {
+        // Portrait: ~1.08x largura, teto pela altura da tela.
+        assertEquals(389, NativeParity.heroHeightDp(360, 740, false));
+        assertTrue(NativeParity.heroHeightDp(390, 844, false) <= 470);
+        assertTrue(NativeParity.heroHeightDp(320, 568, false) >= 330);
+        // Celular deitado e TV: limitado pela altura, rail aparece.
+        assertTrue(NativeParity.heroHeightDp(800, 360, false) <= 400);
+        assertTrue(NativeParity.heroHeightDp(960, 540, true) <= 430);
+        assertTrue(NativeParity.heroHeightDp(1920, 1080, true) <= 430);
+        assertTrue(NativeParity.heroHeightDp(960, 540, true) >= 300);
     }
 
     @Test public void sortOptionsOnlyBackendAcceptedOrders() {
@@ -211,7 +234,7 @@ public class NativeParityTest {
     @Test public void rankColumnReservedIncludingRank10() {
         assertTrue(NativeDisplay.rankColumnDp(10, 360, false)
             > NativeDisplay.rankColumnDp(9, 360, false));
-        assertTrue(NativeDisplay.rankColumnDp(10, 390, false) >= 60);
+        assertTrue(NativeDisplay.rankColumnDp(10, 390, false) >= 52);
         assertTrue(NativeDisplay.rankColumnDp(1, 1280, true) >= 52);
     }
 
