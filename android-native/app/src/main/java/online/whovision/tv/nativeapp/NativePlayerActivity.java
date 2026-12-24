@@ -42,6 +42,17 @@ import androidx.media3.datasource.ResolvingDataSource;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
 import androidx.media3.common.MimeTypes;
+import androidx.media3.common.Format;
+import androidx.media3.common.Tracks;
+import androidx.media3.ui.AspectRatioFrameLayout;
+import android.app.AlertDialog;
+import android.app.PictureInPictureParams;
+import android.util.Rational;
+import android.widget.ScrollView;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.ui.PlayerView;
 import androidx.media3.ui.DefaultTimeBar;
@@ -62,10 +73,22 @@ public final class NativePlayerActivity extends Activity {
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private PlayerView view;
-    private LinearLayout playerHeader,errorCard;
-    private TextView playerState;
-    private Button retryButton;
+    private LinearLayout playerHeader,errorCard,osdBar,guidePanel;
+    private View panelScrim;
+    private TextView playerState,programTitle,titleView,categoryView;
+    private android.widget.ProgressBar programBar;
+    private Button retryButton,fillButton;
     private ExoPlayer player;
+    private DefaultTrackSelector trackSelector;
+    private NativeLiveSession.Holder liveHolder;
+    private final ExecutorService io=Executors.newSingleThreadExecutor();
+    private boolean fillScreen,zapping;
+    private long programStart,programEnd;
+    private final Runnable programTick=new Runnable(){public void run(){
+        if(programBar!=null&&programEnd>programStart&&programStart>0)
+            programBar.setProgress((int)Math.round(
+                NativeParity.epgProgress(programStart,programEnd,System.currentTimeMillis()/1000)*1000));
+        handler.postDelayed(this,30000);}};
     private ResultReceiver progressReceiver;
     private long saved, lastDuration, lastSeekAt, lastSentAt, lastSentPosition = -1, lastSentDuration;
     private int interceptedDpadKey = KeyEvent.KEYCODE_UNKNOWN;
@@ -92,6 +115,7 @@ public final class NativePlayerActivity extends Activity {
             return;
         }
         live = getIntent().getBooleanExtra("live", false);
+        if(live)liveHolder=NativeLiveSession.get();
         tv = isTv();
         saved = live ? 0 : Math.max(0L, getIntent().getLongExtra("resume_ms", 0L));
         if (state != null) {
@@ -119,6 +143,8 @@ public final class NativePlayerActivity extends Activity {
         setContentView(buildPremiumPlayer());
         styleMediaControls();
         hideBars();
+        refreshProgram();
+        handler.postDelayed(programTick,30000);
     }
 
     private int dp(float n){return Math.round(n*getResources().getDisplayMetrics().density);}
@@ -166,17 +192,29 @@ public final class NativePlayerActivity extends Activity {
         titleBox.setPadding(dp(16),0,dp(10),0);
         TextView brand=label("WhoVision",tv?18:14,0xffcdafff,true);
         titleBox.addView(brand);
-        String name=getIntent().getStringExtra("title");TextView title=label(name==null||name.trim().isEmpty()?(live?"Canal ao vivo":"Reprodução"):name,tv?25:19,Color.WHITE,true);
-        title.setMaxLines(1);title.setEllipsize(TextUtils.TruncateAt.END);titleBox.addView(title);
+        String name=getIntent().getStringExtra("title");titleView=label(name==null||name.trim().isEmpty()?(live?"Canal ao vivo":"Reprodução"):name,tv?25:19,Color.WHITE,true);
+        titleView.setMaxLines(1);titleView.setEllipsize(TextUtils.TruncateAt.END);titleBox.addView(titleView);
+        String category=getIntent().getStringExtra("category");
+        categoryView=label(category==null?"":category,tv?14:12,0xffcfcae5,false);
+        categoryView.setMaxLines(1);categoryView.setEllipsize(TextUtils.TruncateAt.END);
+        titleBox.addView(categoryView);
         top.addView(titleBox,new LinearLayout.LayoutParams(0,-2,1));
+        fillButton=circularTop("⛶","Inteira",this::toggleFill);
+        top.addView(fillButton,new LinearLayout.LayoutParams(dp(56),dp(56)));
+        if(pipSupported())top.addView(circularTop("▣","PiP",this::enterPip),
+            new LinearLayout.LayoutParams(dp(56),dp(56)));
         playerState=label(live?"● AO VIVO":"CINEMA",tv?13:11,Color.WHITE,true);
         playerState.setPadding(dp(11),dp(7),dp(11),dp(7));playerState.setBackground(shape(live?0xffa21d3b:0xff36235c,14,0));
         top.addView(playerState,new LinearLayout.LayoutParams(-2,-2));playerHeader.addView(top);
         stage.addView(playerHeader,new FrameLayout.LayoutParams(-1,-2,Gravity.TOP));
+        buildOsd(stage);
         // The overlay follows Media3 controller visibility and does not
         // intercept touch/remote navigation when the controller is hidden.
         view.setControllerVisibilityListener((PlayerView.ControllerVisibilityListener) visibility->{
-            if(playerHeader!=null)playerHeader.setVisibility(visibility==View.VISIBLE?View.VISIBLE:View.GONE);
+            int shown=visibility==View.VISIBLE?View.VISIBLE:View.GONE;
+            if(playerHeader!=null)playerHeader.setVisibility(shown);
+            if(osdBar!=null&&guidePanel!=null&&guidePanel.getVisibility()!=View.VISIBLE)
+                osdBar.setVisibility(shown);
         });
         errorCard=new LinearLayout(this);errorCard.setOrientation(LinearLayout.VERTICAL);errorCard.setGravity(Gravity.CENTER);
         errorCard.setPadding(dp(22),dp(20),dp(22),dp(20));errorCard.setBackground(shape(0xf2191428,18,0xff5a467a));
@@ -192,6 +230,267 @@ public final class NativePlayerActivity extends Activity {
         stage.addView(errorCard,ep);errorCard.setVisibility(View.GONE);
         return stage;
     }
+
+    private GradientDrawable circle(boolean primary){
+        GradientDrawable d=new GradientDrawable();d.setShape(GradientDrawable.OVAL);
+        d.setColor(primary?0xff7951df:0xcc241f38);d.setStroke(dp(1),0xffae89f8);return d;
+    }
+    private Button circularTop(String symbol,String description,Runnable run){
+        Button b=new Button(this);b.setText(symbol);b.setTextColor(Color.WHITE);
+        b.setTextSize(20);b.setAllCaps(false);b.setBackground(circle(false));
+        b.setContentDescription(description);b.setOnClickListener(v->run.run());return b;
+    }
+    private View circular(String symbol,String text,Runnable run){
+        LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER);
+        Button b=new Button(this);b.setText(symbol);b.setTextColor(Color.WHITE);
+        b.setTextSize(tv?22:19);b.setAllCaps(false);b.setBackground(circle(false));
+        b.setContentDescription(text);b.setOnClickListener(v->run.run());
+        box.addView(b,new LinearLayout.LayoutParams(dp(tv?62:54),dp(tv?62:54)));
+        TextView caption=label(text,11,Color.WHITE,true);caption.setGravity(Gravity.CENTER);
+        box.addView(caption);
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(dp(tv?86:72),-2);
+        box.setLayoutParams(lp);return box;
+    }
+    private boolean pipSupported(){
+        return Build.VERSION.SDK_INT>=26&&getPackageManager()
+            .hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE);
+    }
+    private void enterPip(){
+        if(!pipSupported()){Toast.makeText(this,"PiP não disponível neste aparelho",Toast.LENGTH_SHORT).show();return;}
+        try{
+            PictureInPictureParams params=new PictureInPictureParams.Builder()
+                .setAspectRatio(new Rational(16,9)).build();
+            enterPictureInPictureMode(params);
+        }catch(Exception e){Toast.makeText(this,"Não foi possível abrir o PiP",Toast.LENGTH_SHORT).show();}
+    }
+    @Override public void onPictureInPictureModeChanged(boolean inPip,Configuration config){
+        super.onPictureInPictureModeChanged(inPip,config);
+        int shown=inPip?View.GONE:View.VISIBLE;
+        if(playerHeader!=null)playerHeader.setVisibility(shown);
+        if(osdBar!=null)osdBar.setVisibility(shown);
+        if(inPip)closePanels();
+    }
+    private void toggleFill(){
+        fillScreen=!fillScreen;
+        view.setResizeMode(fillScreen?AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            :AspectRatioFrameLayout.RESIZE_MODE_FIT);
+        if(fillButton!=null)fillButton.setContentDescription(fillScreen?"Preencher":"Inteira");
+        Toast.makeText(this,fillScreen?"Preencher a tela":"Tela inteira (sem corte)",Toast.LENGTH_SHORT).show();
+        view.showController();
+    }
+    private void buildOsd(FrameLayout stage){
+        osdBar=new LinearLayout(this);osdBar.setOrientation(LinearLayout.VERTICAL);
+        osdBar.setPadding(dp(tv?28:16),dp(10),dp(tv?28:16),dp(tv?54:48));
+        GradientDrawable shade=new GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP,
+            new int[]{0xf0080710,0xb00b0711,0x000b0711});
+        osdBar.setBackground(shade);
+        if(live){
+            programTitle=label("Consultando programação…",tv?17:14,Color.WHITE,true);
+            programTitle.setMaxLines(1);programTitle.setEllipsize(TextUtils.TruncateAt.END);
+            osdBar.addView(programTitle);
+            programBar=new android.widget.ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
+            programBar.setMax(1000);programBar.setProgress(0);
+            programBar.setProgressTintList(android.content.res.ColorStateList.valueOf(0xffa77bf8));
+            osdBar.addView(programBar,new LinearLayout.LayoutParams(-1,dp(5)));
+        }
+        LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER);
+        row.addView(circular("⏯","Pausar",this::togglePlay));
+        if(!live){
+            row.addView(circular("⏪","Voltar 10s",()->seek(false,0)));
+            row.addView(circular("⏩","Avançar 10s",()->seek(true,0)));
+        }
+        row.addView(circular("⛶","Inteira",this::toggleFill));
+        if(pipSupported())row.addView(circular("▣","PiP",this::enterPip));
+        row.addView(circular("⚙","Qualidade",this::qualityDialog));
+        if(live&&liveHolder!=null){
+            row.addView(circular("☰","Guia",this::toggleGuide));
+            row.addView(circular("▤","Programação",this::programDialog));
+            row.addView(circular("‹","Canal −",()->zap(-1)));
+            row.addView(circular("›","Canal +",()->zap(1)));
+        }
+        osdBar.addView(row);
+        stage.addView(osdBar,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
+        // Scrim: tapping the playing screen closes any floating panel,
+        // same pattern as the live button. Only present while a panel is open.
+        panelScrim=new View(this);panelScrim.setVisibility(View.GONE);
+        panelScrim.setOnClickListener(v->closePanels());
+        stage.addView(panelScrim,new FrameLayout.LayoutParams(-1,-1));
+        guidePanel=new LinearLayout(this);guidePanel.setOrientation(LinearLayout.VERTICAL);
+        guidePanel.setBackground(shape(0xf2191428,18,0xff5a467a));
+        guidePanel.setPadding(dp(14),dp(12),dp(14),dp(12));
+        guidePanel.setVisibility(View.GONE);
+        int guideWidth=Math.min(dp(tv?380:320),
+            getResources().getDisplayMetrics().widthPixels-dp(32));
+        FrameLayout.LayoutParams gp=new FrameLayout.LayoutParams(guideWidth,-1,Gravity.END);
+        gp.topMargin=dp(10);gp.bottomMargin=dp(10);gp.rightMargin=dp(10);
+        stage.addView(guidePanel,gp);
+    }
+    private void closePanels(){
+        if(guidePanel!=null)guidePanel.setVisibility(View.GONE);
+        if(panelScrim!=null)panelScrim.setVisibility(View.GONE);
+        if(osdBar!=null)osdBar.setVisibility(View.VISIBLE);
+    }
+    private void toggleGuide(){
+        if(guidePanel==null||liveHolder==null)return;
+        if(guidePanel.getVisibility()==View.VISIBLE){closePanels();return;}
+        guidePanel.removeAllViews();
+        guidePanel.addView(label("Guia de canais",tv?20:17,Color.WHITE,true));
+        ScrollView scroll=new ScrollView(this);
+        LinearLayout list=new LinearLayout(this);list.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(list);guidePanel.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        JSONArray channels=liveHolder.channels;
+        for(int i=0;i<channels.length();i++){
+            JSONObject channel=channels.optJSONObject(i);if(channel==null)continue;
+            final int index=i;boolean watching=i==liveHolder.index;
+            LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);row.setFocusable(true);row.setClickable(true);
+            row.setFocusableInTouchMode(tv);row.setBackground(controlBackground(watching));
+            row.setPadding(dp(12),dp(10),dp(12),dp(10));
+            TextView name=label(channel.optString("name","Canal"),tv?16:14,Color.WHITE,watching);
+            name.setMaxLines(1);name.setEllipsize(TextUtils.TruncateAt.END);
+            row.addView(name,new LinearLayout.LayoutParams(0,-2,1));
+            if(watching){
+                TextView badge=label("ASSISTINDO",10,Color.WHITE,true);
+                badge.setPadding(dp(7),dp(3),dp(7),dp(3));badge.setBackground(shape(0xffa21d3b,8,0));
+                row.addView(badge);
+            }
+            row.setContentDescription(channel.optString("name","Canal")+(watching?" · assistindo":""));
+            row.setOnClickListener(v->{closePanels();zapTo(index);});
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(6);
+            list.addView(row,lp);
+        }
+        guidePanel.addView(action("Fechar guia",false,this::closePanels),
+            new LinearLayout.LayoutParams(-1,dp(48)));
+        panelScrim.setVisibility(View.VISIBLE);
+        guidePanel.setVisibility(View.VISIBLE);
+        if(osdBar!=null)osdBar.setVisibility(View.GONE);
+    }
+    private void zap(int delta){
+        if(liveHolder==null)return;
+        int next=NativeParity.zap(liveHolder.index,liveHolder.channels.length(),delta);
+        if(next>=0)zapTo(next);
+    }
+    private void zapTo(int index){
+        if(liveHolder==null||player==null||zapping||index==liveHolder.index)return;
+        JSONObject item=liveHolder.channels.optJSONObject(index);if(item==null)return;
+        zapping=true;
+        final NativeLiveSession.Holder holder=liveHolder;
+        io.submit(()->{
+            try{
+                String url=holder.api.authorize(holder.session,item);
+                handler.post(()->{
+                    zapping=false;
+                    if(isFinishing()||player==null||liveHolder!=holder)return;
+                    holder.index=index;
+                    player.setMediaItem(MediaItem.fromUri(Uri.parse(url)));
+                    player.prepare();player.play();
+                    if(titleView!=null)titleView.setText(item.optString("name","Canal ao vivo"));
+                    if(categoryView!=null)categoryView.setText(
+                        item.optString("category_name",item.optString("group","")));
+                    view.showController();refreshProgram();
+                });
+            }catch(Exception e){
+                handler.post(()->{zapping=false;
+                    Toast.makeText(this,"Etapa: troca de canal. Não foi possível abrir este canal; o atual continua tocando.",Toast.LENGTH_LONG).show();});
+            }
+        });
+    }
+    private void refreshProgram(){
+        if(!live||liveHolder==null||liveHolder.current()==null)return;
+        final NativeLiveSession.Holder holder=liveHolder;
+        final JSONObject item=holder.current();
+        io.submit(()->{
+            try{
+                JSONArray rows=holder.api.epg(holder.session,item);
+                long now=System.currentTimeMillis()/1000;
+                long[] starts=new long[rows.length()],ends=new long[rows.length()];
+                for(int n=0;n<rows.length();n++){JSONObject r=rows.optJSONObject(n);
+                    starts[n]=r==null?0:r.optLong("start",0);ends[n]=r==null?0:r.optLong("end",0);}
+                int index=NativeParity.epgNowIndex(starts,ends,now);
+                handler.post(()->{
+                    if(isFinishing()||liveHolder!=holder||holder.current()!=item)return;
+                    if(index>=0){
+                        JSONObject cur=rows.optJSONObject(index);
+                        programStart=starts[index];programEnd=ends[index];
+                        if(programTitle!=null)programTitle.setText("AGORA · "+cur.optString("title"));
+                        if(programBar!=null)programBar.setProgress((int)Math.round(
+                            NativeParity.epgProgress(programStart,programEnd,now)*1000));
+                    }else{
+                        programStart=0;programEnd=0;
+                        if(programTitle!=null)programTitle.setText("A lista não disponibilizou programação.");
+                        if(programBar!=null)programBar.setProgress(0);
+                    }
+                });
+            }catch(Exception e){
+                handler.post(()->{if(programTitle!=null&&liveHolder==holder)
+                    programTitle.setText("Programação indisponível no momento.");});
+            }
+        });
+    }
+    private void programDialog(){
+        if(liveHolder==null||liveHolder.current()==null)return;
+        final NativeLiveSession.Holder holder=liveHolder;
+        final JSONObject item=holder.current();
+        io.submit(()->{
+            String body;
+            try{
+                JSONArray rows=holder.api.epg(holder.session,item);
+                long now=System.currentTimeMillis()/1000;
+                java.text.DateFormat clock=new java.text.SimpleDateFormat("HH:mm",
+                    java.util.Locale.forLanguageTag("pt-BR"));
+                StringBuilder text=new StringBuilder();
+                for(int n=0;n<rows.length();n++){
+                    JSONObject r=rows.optJSONObject(n);if(r==null)continue;
+                    long start=r.optLong("start",0),end=r.optLong("end",0);
+                    if(end>0&&end<now)continue;
+                    if(r.optString("title").isEmpty())continue;
+                    if(start>0)text.append(clock.format(new java.util.Date(start*1000))).append("  ");
+                    if(start<=now&&end>now)text.append("AGORA · ");
+                    text.append(r.optString("title")).append("\n\n");
+                    if(text.length()>3000)break;
+                }
+                body=text.length()==0?"A lista não disponibilizou programação.":text.toString().trim();
+            }catch(Exception e){body="Programação indisponível no momento.";}
+            final String shown=body;
+            handler.post(()->{if(isFinishing())return;
+                new AlertDialog.Builder(this).setTitle("Programação · "+item.optString("name"))
+                    .setMessage(shown).setPositiveButton("Fechar",null).show();});
+        });
+    }
+    private void qualityDialog(){
+        if(player==null||trackSelector==null)return;
+        java.util.List<Integer> heights=new java.util.ArrayList<>();
+        Tracks tracks=player.getCurrentTracks();
+        for(Tracks.Group group:tracks.getGroups()){
+            if(group.getType()!=C.TRACK_TYPE_VIDEO)continue;
+            for(int i=0;i<group.length;i++){
+                Format format=group.getTrackFormat(i);
+                if(format.height>0)heights.add(format.height);
+            }
+        }
+        int[] raw=new int[heights.size()];
+        for(int i=0;i<heights.size();i++)raw[i]=heights.get(i);
+        int[] options=NativeParity.qualityOptions(raw);
+        String[] labels=new String[options.length+1];
+        labels[0]="Automática (recomendada)";
+        for(int i=0;i<options.length;i++)labels[i+1]=NativeParity.qualityLabel(options[i]);
+        new AlertDialog.Builder(this).setTitle("Qualidade")
+            .setItems(labels,(dialog,which)->{
+                DefaultTrackSelector.Parameters.Builder params=trackSelector.buildUponParameters();
+                if(which==0){
+                    params.clearVideoSizeConstraints();
+                    if(NativeDisplay.firstGenFire(Build.MANUFACTURER,Build.MODEL))
+                        params.setMaxVideoSize(1920,1080).setMaxVideoFrameRate(30);
+                }else{
+                    params.setMaxVideoSize(Integer.MAX_VALUE,options[which-1]);
+                }
+                trackSelector.setParameters(params);
+                Toast.makeText(this,"Qualidade: "+labels[which],Toast.LENGTH_SHORT).show();
+            }).setNegativeButton("Voltar",null).show();
+    }
+
     private boolean isTv() {
         UiModeManager mode = (UiModeManager) getSystemService(Context.UI_MODE_SERVICE);
         return (mode != null && mode.getCurrentModeType() == Configuration.UI_MODE_TYPE_TELEVISION)
@@ -233,7 +532,7 @@ public final class NativePlayerActivity extends Activity {
         });
         AudioAttributes audio = new AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build();
-        DefaultTrackSelector selector=new DefaultTrackSelector(this);
+        DefaultTrackSelector selector=new DefaultTrackSelector(this);trackSelector=selector;
         // First-generation AFTM officially supports up to 1080p30; prefer AVC
         // and never deliberately choose an out-of-bounds video rendition.
         if(NativeDisplay.firstGenFire(Build.MANUFACTURER,Build.MODEL)){
@@ -393,6 +692,12 @@ public final class NativePlayerActivity extends Activity {
                 case KeyEvent.KEYCODE_MEDIA_PAUSE:
                     if (down && repeats == 0 && player.getPlayWhenReady()) togglePlay();
                     return true;
+                case KeyEvent.KEYCODE_CHANNEL_UP:
+                    if(down&&repeats==0)zap(1);
+                    return true;
+                case KeyEvent.KEYCODE_CHANNEL_DOWN:
+                    if(down&&repeats==0)zap(-1);
+                    return true;
                 case KeyEvent.KEYCODE_MEDIA_STOP:
                     if (down && repeats == 0) { publishProgress(); finish(); }
                     return true;
@@ -401,6 +706,11 @@ public final class NativePlayerActivity extends Activity {
                     if (down) seek(code == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, repeats);
                     return true;
                 default:
+                    if (live&&liveHolder!=null&&!view.isControllerFullyVisible()
+                            &&(code==KeyEvent.KEYCODE_DPAD_UP||code==KeyEvent.KEYCODE_DPAD_DOWN)) {
+                        if(down&&repeats==0)zap(code==KeyEvent.KEYCODE_DPAD_UP?1:-1);
+                        return true;
+                    }
                     if (tv && !view.isControllerFullyVisible()) {
                         if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) {
                             if (down && repeats == 0) { interceptedDpadKey = code; togglePlay(); }
@@ -417,6 +727,7 @@ public final class NativePlayerActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
+        if(guidePanel!=null&&guidePanel.getVisibility()==View.VISIBLE){closePanels();return;}
         publishProgress();
         super.onBackPressed();
     }
@@ -436,7 +747,11 @@ public final class NativePlayerActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        handler.removeCallbacks(programTick);
         release();
+        if(liveHolder!=null)NativeLiveSession.clear(liveHolder);
+        liveHolder=null;
+        io.shutdownNow();
         progressReceiver = null;
         super.onDestroy();
     }

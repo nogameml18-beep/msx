@@ -28,11 +28,10 @@ final class NativeRankView extends View {
         float x=getWidth()/2f,y=getHeight()-4*density-paint.getFontMetrics().descent;
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeJoin(Paint.Join.ROUND);
-        paint.setStrokeWidth(1.6f*density);
-        paint.setColor(0xfff6efff);
-        canvas.drawText(number,x,y,paint);
-        paint.setStyle(Paint.Style.FILL);
-        paint.setColor(0xffa378e4);
+        // Outline only (hollow number, Netflix-style): never filled and
+        // bounded to its own column so it never invades the poster.
+        paint.setStrokeWidth(2.2f*density);
+        paint.setColor(0xffc9a6ff);
         canvas.drawText(number,x,y,paint);
     }
 }

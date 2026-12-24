@@ -23,7 +23,7 @@ final class NativeProfiles {
         }
     }
     static JSONObject ref(NativeApi.Session s,JSONObject item)throws IOException {
-        String kind=item.optString("kind");if(item.optBoolean("adult")||!kind.matches("movie|series|episode|live"))throw new IOException("Referência inválida");
+        String kind=item.optString("kind");if((item.optBoolean("adult")&&s.parentalFilter())||!kind.matches("movie|series|episode|live"))throw new IOException("Referência inválida");
         if(s.mode.equals("m3u")){int seq=item.optInt("seq",-1);if(seq<=0)throw new IOException("Título sem referência");return NativeApi.json("kind",kind,"seq",seq);}
         String cat=item.optString("category"),id=item.optString("id"),series=item.optString("series_id");
         if(!cat.matches("[0-9]{1,18}")||!id.matches("[0-9]{1,18}")||(kind.equals("episode")&&!series.matches("[0-9]{1,18}")))throw new IOException("Título sem referência");
@@ -39,8 +39,10 @@ final class NativeProfiles {
         }
         return null;
     }
-    JSONArray items(String kind,String profile){JSONArray rows=new JSONArray();for(int i=0;i<records.length();i++){JSONObject r=records.optJSONObject(i);if(r==null||!kind.equals(r.optString("kind"))||!profile.equals(r.optString("profile")))continue;JSONObject item=r.optJSONObject("item");if(item==null||item.optBoolean("adult"))continue;if("favorite".equals(kind)&&!r.optBoolean("value"))continue;
-        if("progress".equals(kind)){JSONObject v=r.optJSONObject("value");if(v==null||v.optBoolean("completed")||v.optDouble("position",0)<3)continue;}
+    JSONArray items(String kind,String profile){return items(kind,profile,false);}
+    JSONArray items(String kind,String profile,boolean allowAdult){JSONArray rows=new JSONArray();for(int i=0;i<records.length();i++){JSONObject r=records.optJSONObject(i);if(r==null||!kind.equals(r.optString("kind"))||!profile.equals(r.optString("profile")))continue;JSONObject item=r.optJSONObject("item");if(item==null||(item.optBoolean("adult")&&!allowAdult))continue;if("favorite".equals(kind)&&!r.optBoolean("value"))continue;
+        if("progress".equals(kind)){JSONObject v=r.optJSONObject("value");if(v==null||v.optBoolean("completed")||v.optDouble("position",0)<3)continue;
+            try{JSONObject copy=new JSONObject(item.toString());copy.put("_position",v.optDouble("position",0));copy.put("_duration",v.optDouble("duration",0));rows.put(copy);continue;}catch(JSONException ignored){continue;}}
         rows.put(item);
     }return rows;}
     boolean favorite(NativeApi.Session s,String profile,JSONObject item)throws IOException{JSONObject r=matching(s,"favorite",profile,item);return r!=null&&r.optBoolean("value");}

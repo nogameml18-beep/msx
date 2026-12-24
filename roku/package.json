@@ -1,6 +1,6 @@
 {
   "name": "whovision-roku-native-beta",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "private": true,
   "description": "Native Roku SceneGraph/BrightScript beta (no publishing tools configured)",
   "scripts": {

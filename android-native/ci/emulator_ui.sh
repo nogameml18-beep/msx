@@ -40,7 +40,7 @@ case "${WV_TEST_SUITE:-all}" in
   *) exit 2;;
 esac
 set +e
-./android-tv/android/gradlew -p android-native --no-daemon --stacktrace -Pandroid.testInstrumentationRunnerArguments.wvExpectedShape="${WV_TEST_SHAPE:-phone}" "${extra[@]}" :app:connectedDebugAndroidTest
+gradle -p android-native --no-daemon --stacktrace -Pandroid.testInstrumentationRunnerArguments.wvExpectedShape="${WV_TEST_SHAPE:-phone}" "${extra[@]}" :app:connectedDebugAndroidTest
 result=$?
 set -e
 mkdir -p android-native/app/build/native-ui-screenshots

@@ -1,6 +1,6 @@
 sub init()
     m.poster=m.top.findNode("poster")
-    m.rank=m.top.findNode("rank")
+    m.ranks=[m.top.findNode("rankA"),m.top.findNode("rankB"),m.top.findNode("rankC"),m.top.findNode("rankD"),m.top.findNode("rankFill")]
     m.title=m.top.findNode("title")
     m.outline=m.top.findNode("outline")
 end sub
@@ -8,7 +8,9 @@ sub paint()
     item=m.top.itemContent
     if item=invalid then return
     m.poster.uri=item.HDPosterUrl
-    m.rank.text=item.description
+    for each label in m.ranks
+        label.text=item.description
+    end for
     m.title.text=item.title
 end sub
 sub focusChanged()

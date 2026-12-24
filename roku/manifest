@@ -1,7 +1,7 @@
 title=WhoVision
 major_version=0
-minor_version=1
-build_version=1
+minor_version=2
+build_version=0
 ui_resolutions=fhd
 mm_icon_focus_hd=pkg:/images/icon-hd.png
 splash_screen_fhd=pkg:/images/splash-fhd.png

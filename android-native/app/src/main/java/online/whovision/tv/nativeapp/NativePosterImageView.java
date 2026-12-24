@@ -7,7 +7,8 @@ import android.widget.ImageView;
 final class NativePosterImageView extends ImageView {
     NativePosterImageView(Context context){
         super(context);
-        setScaleType(ScaleType.CENTER_CROP);
+        // Whole cover, never cropped: letterboxed inside the 2:3 frame.
+        setScaleType(ScaleType.FIT_CENTER);
         setClipToOutline(true);
         setAdjustViewBounds(false);
     }

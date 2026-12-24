@@ -2,15 +2,9 @@ plugins {
     id 'com.android.application'
 }
 
-// Reuse only the established branding. Never package
-// the stable application's Capacitor assets, activity classes or updater.
-def branding = tasks.register('syncWhoVisionBrand', Sync) {
-    from(rootProject.file('../android-tv/android/app/src/main/res')) {
-        include 'drawable/wv_icon.xml'
-        include 'drawable-xhdpi/wv_tv_banner.png'
-    }
-    into(layout.buildDirectory.dir('generated/wvBrandRes'))
-}
+// Branding (icon + TV banner) lives inside android-native so this project
+// builds from any branch, including bases without the legacy android-tv
+// tree. Never package Capacitor assets, activity classes or an updater.
 
 android {
     namespace 'online.whovision.tv.nativeapp'
@@ -26,9 +20,6 @@ android {
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
 
-    sourceSets {
-        main.res.srcDir(layout.buildDirectory.dir('generated/wvBrandRes'))
-    }
     buildFeatures {
         buildConfig true
     }
@@ -49,8 +40,6 @@ android {
         }
     }
 }
-tasks.named('preBuild').configure { dependsOn(branding) }
-
 dependencies {
     def media3Version = '1.8.0'
     implementation "androidx.media3:media3-exoplayer:${media3Version}"

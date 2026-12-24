@@ -19,8 +19,8 @@ import java.util.concurrent.*;
 /** Bounded, session-scoped real artwork; never holds a recycled view or Activity alive. */
 final class NativeImages {
     private static final Object FILE_LOCK = new Object();
-    private static final int MAX_BYTES = 512 * 1024;
-    private static final int DISK_BYTES = 8 * 1024 * 1024;
+    private static final int MAX_BYTES = 1536 * 1024;
+    private static final int DISK_BYTES = 48 * 1024 * 1024;
     private static final long MAX_PIXELS = 24_000_000L;
     private static final String MARKER = ".scope";
 
@@ -42,12 +42,15 @@ final class NativeImages {
         ActivityManager manager = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
         boolean lowRam = (manager != null && manager.isLowRamDevice())
             || Runtime.getRuntime().maxMemory() <= 128L * 1024L * 1024L;
-        decodeWidth = lowRam ? 400 : 600;
-        decodeHeight = lowRam ? 600 : 900;
-        int workers = lowRam ? 2 : 3;
+        decodeWidth = lowRam ? 500 : 780;
+        decodeHeight = lowRam ? 750 : 1170;
+        int workers = lowRam ? 2 : 4;
+        // Warm-up must queue every cover of the page/home, not silently
+        // discard past a tiny queue: deep bounded queue, oldest scope
+        // jobs are dropped on scope switch instead.
         io = new ThreadPoolExecutor(workers, workers, 0, TimeUnit.MILLISECONDS,
-            new ArrayBlockingQueue<>(lowRam ? 48 : 72), new ThreadPoolExecutor.DiscardPolicy());
-        ram = new LruCache<String, Bitmap>((lowRam ? 4 : 6) * 1024 * 1024) {
+            new ArrayBlockingQueue<>(2048), new ThreadPoolExecutor.DiscardOldestPolicy());
+        ram = new LruCache<String, Bitmap>((lowRam ? 10 : 24) * 1024 * 1024) {
             @Override protected int sizeOf(String key, Bitmap bitmap) { return bitmap.getByteCount(); }
         };
     }
@@ -137,6 +140,25 @@ final class NativeImages {
         });
     }
 
+    /** Queue every cover (deduped) so the next open is instant. */
+    void warm(java.util.List<String> candidates) {
+        Scope scope = active;
+        if (scope == null || candidates == null) return;
+        for (String candidate : NativeParity.warmupOrder(candidates)) {
+            String src = allowed(candidate);
+            if (src.isEmpty()) continue;
+            String key = hash(scope.hash + "|" + src);
+            if (ram.get(key) != null) continue;
+            io.execute(() -> {
+                if (scope != active) return;
+                Bitmap bitmap = load(key, src, scope);
+                synchronized (this) {
+                    if (bitmap != null && scope == active) ram.put(key, bitmap);
+                }
+            });
+        }
+    }
+
     private Bitmap load(String key, String src, Scope scope) {
         File f = new File(cache, key);
         byte[] data = null;
@@ -191,8 +213,11 @@ final class NativeImages {
             if (options.outWidth <= 0 || options.outHeight <= 0
                 || (long) options.outWidth * options.outHeight > MAX_PIXELS) return null;
             options.inSampleSize = 1;
-            while (options.outWidth / options.inSampleSize > decodeWidth
-                || options.outHeight / options.inSampleSize > decodeHeight) options.inSampleSize *= 2;
+            // Halve only while the result still meets the target size, so
+            // a cover is never decoded below display quality.
+            while (options.outWidth / (options.inSampleSize * 2) >= decodeWidth
+                && options.outHeight / (options.inSampleSize * 2) >= decodeHeight)
+                options.inSampleSize *= 2;
             options.inJustDecodeBounds = false;
             return BitmapFactory.decodeByteArray(data, 0, data.length, options);
         } catch (RuntimeException | OutOfMemoryError ignored) { return null; }

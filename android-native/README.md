@@ -20,13 +20,14 @@ Tela nativa de vínculo por MAC, catálogo autenticado com categorias, páginas,
 
 Requisitos: JDK 21, Android SDK 36, Build Tools 36.0.0 e os SDK/platform-tools
 instalados; `ANDROID_HOME` ou `ANDROID_SDK_ROOT` configurados. Executar
-na raiz do repositório. O wrapper Gradle 8.14.3 existente é usado apenas
-para executar este projeto separado. Não é necessário instalar Capacitor
+na raiz do repositório. Use Gradle 8.14.3 (o CI instala via setup-gradle); o projeto é
+ autossuficiente, inclusive ícone/banner, e compila de qualquer branch. Não é necessário instalar Capacitor
 nem Node.js para compilar o Android nativo.
 
 ```sh
-./android-tv/android/gradlew -p android-native --no-daemon \
+gradle -p android-native --no-daemon \
   :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease :app:bundleRelease
+python3 android-native/ci/check_parity.py   # invariantes de paridade, sem SDK
 ```
 
 | Arquivo (relativo ao repositório) | Uso |
@@ -44,6 +45,48 @@ versionCode usado em cada loja e aumente-o se necessário antes de publicar.
 A resolução de dependências e a mesclagem de manifest devem passar com
 minSdk 22 — **não** contornar a exigência de SDK mínimo de dependências com
 `tools:overrideLibrary`.
+
+## Paridade com MSX/Android atual (frente paridade-nativos)
+
+Regra: nativo com as mesmas funções/layouts, sem versão reduzida.
+Entregue nesta frente (aguardando CI + validação em aparelho físico):
+
+- **Login provedor**: código do provedor + usuário + senha na tela inicial;
+  aparelho novo é vinculado/ativado pelo MAC fixo sem pré-cadastro no
+  painel (connect → poll da importação → claim da sessão). Senha mascarada
+  com olho, nunca persistida; preservada em indisponibilidade do provedor
+  (HTTP 406/429/5xx/rede) e limpa só na recusa da credencial ou no sucesso,
+  com mensagem de etapa + causa (mesma regra do cliente web atual).
+- **Home**: só Top 10 Filmes + Top 10 Séries na mesma tela, número grande
+  só vazado (contorno) na coluna própria sem invadir a capa; Continuar
+  assistindo apenas com itens reais de progresso (capa + barra). Sem hero,
+  sem canais ao vivo, sem prateleiras extras.
+- **Capas**: todas aquecidas (fila profunda sem descarte silencioso),
+  inteiras em 2:3 sem crop (`FIT_CENTER`), decode sem reduzir abaixo da
+  qualidade alvo, cache RAM/disco ampliados e escopados por sessão/lista/
+  perfil.
+- **Ao Vivo**: preview do canal selecionado com arte inteira, EPG da lista
+  (agora/a seguir + barra de progresso) e botão Assistir; selecionar na
+  lista (toque ou D-pad) atualiza o preview, OK de novo/Assistir abre.
+- **Fullscreen**: horizontal imediato, título + categoria no topo,
+  programa atual com barra embaixo, fileira de botões circulares com
+  rótulo (Pausar, Inteira/Preencher sem corte, PiP onde suportado,
+  Qualidade pelas renditions reais, Guia, Programação, Canal −/+),
+  guia lateral com badge ASSISTINDO, zapping por guia/CH+/CH−/D-pad e
+  fechar painel tocando na tela que está reproduzindo.
+- **Controle dos pais**: configurar/ativar/alterar/desativar e
+  **desbloquear com PIN** (grant do servidor em memória, TTL curto,
+  injetado nas chamadas; Home continua sempre filtrada) e bloquear agora.
+- **Favoritos/Continuar/Busca**: grade com capas (e progresso), não lista
+  de texto. **Temporadas premium**: capa inteira, chips de temporada,
+  episódios com arte, E##, duração e sinopse reais da lista.
+- **Navegação**: ícones nas abas/busca/ajustes, Voltar fecha coleção/busca
+  antes de sair; toque no celular e D-pad na TV/Fire (minSdk 22).
+
+Restante conhecido (não fingir pronto): preview de **vídeo** ao vivo
+embutido na lista (hoje preview é arte + EPG; o vídeo abre no fullscreen),
+homologação em aparelhos físicos (Fire OS 5/API 22, Android TV, celular),
+build/assinatura de loja e validação do PiP/qualidade com fontes reais.
 
 ## Fase 4: experiência Cinema Premium
 

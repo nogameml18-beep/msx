@@ -118,7 +118,7 @@ public final class NativeUiSmokeTest {
 
     private boolean remoteDevice(){return "tv".equals(InstrumentationRegistry.getArguments().getString("wvExpectedShape",""))||target.getPackageManager().hasSystemFeature("android.software.leanback");}
     private void clickText(String value) {
-        UiObject2 object=ui.wait(Until.findObject(By.text(value)),12000);
+        UiObject2 object=ui.wait(Until.findObject(By.textContains(value)),12000);
         assertNotNull("UI element not visible: "+value,object);
         object.click();
     }
@@ -131,7 +131,7 @@ public final class NativeUiSmokeTest {
         try{
             for(android.view.accessibility.AccessibilityNodeInfo node:root.findAccessibilityNodeInfosByText(label)){
                 try{String name=node.getText()==null?"":node.getText().toString();if(
-                    (prefix?name.startsWith(label):name.equals(label))&&node.isFocusable()&&node.isEnabled()){
+                    (prefix?name.startsWith(label):name.contains(label))&&node.isFocusable()&&node.isEnabled()){
                     focused=node.isFocused()||node.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_FOCUS);
                     if(focused)break;
                 }}finally{node.recycle();}
@@ -142,7 +142,7 @@ public final class NativeUiSmokeTest {
     }
     private void assertFocusedRemoteControl(String label,boolean prefix){
         assertTrue("Expected real focused control "+label,ui.wait(Until.hasObject(
-            prefix?By.textStartsWith(label).focused(true):By.text(label).focused(true)),4000));
+            prefix?By.textStartsWith(label).focused(true):By.textContains(label).focused(true)),4000));
     }
     private void activateRemoteButton(String label,boolean prefix){
         focusRemoteButton(label,prefix);

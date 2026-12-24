@@ -39,6 +39,8 @@
         <activity
             android:name="online.whovision.tv.nativeapp.NativePlayerActivity"
             android:exported="false"
+            android:supportsPictureInPicture="true"
+            android:resizeableActivity="true"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout"
             android:screenOrientation="sensorLandscape" />
     </application>

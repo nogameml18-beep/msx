@@ -14,9 +14,15 @@ final class NativeApi {
     static final Pattern BEARER = Pattern.compile("[A-Za-z0-9_-]{43}");
     interface Transport { JSONObject call(String path, JSONObject body, String bearer) throws Exception; }
     static final class ApiError extends IOException {
-        final int status; final String state,errorCode;
-        ApiError(int status,String state){this(status,state,"");}
-        ApiError(int status,String state,String errorCode){super("Consulta indisponível ("+status+").");this.status=status;this.state=state;this.errorCode=errorCode;}
+        final int status; final String state,errorCode,serverMessage;final int upstream;
+        ApiError(int status,String state){this(status,state,"","",0);}
+        ApiError(int status,String state,String errorCode){this(status,state,errorCode,"",0);}
+        ApiError(int status,String state,String errorCode,String serverMessage,int upstream){
+            super(serverMessage==null||serverMessage.isEmpty()?"Consulta indisponível ("+status+").":serverMessage);
+            this.status=status;this.state=state;this.errorCode=errorCode;
+            this.serverMessage=serverMessage==null?"":serverMessage;this.upstream=upstream;}
+        NativeParity.LoginFailure loginFailure(){
+            return NativeParity.loginFailure(status,state,errorCode,upstream,serverMessage);}
     }
     static JSONObject json(Object... pairs) {
         JSONObject o=new JSONObject();try {for(int i=0;i<pairs.length;i+=2) if(pairs[i+1]!=null)o.put((String)pairs[i],pairs[i+1]);} catch(JSONException invalid){throw new IllegalArgumentException("Dados inválidos",invalid);} return o;
@@ -32,7 +38,7 @@ final class NativeApi {
         if(!path.startsWith("/api/") || path.startsWith("//") || path.contains("\n") || path.contains(".."))throw new IOException("Rota inválida");
         HttpURLConnection c=(HttpURLConnection)new URL(ORIGIN+path).openConnection();
         try {
-            c.setInstanceFollowRedirects(false);c.setConnectTimeout(8000);c.setReadTimeout(13000);c.setUseCaches(false);
+            c.setInstanceFollowRedirects(false);c.setConnectTimeout(8000);c.setReadTimeout(path.equals("/api/device/provider/connect")?45000:13000);c.setUseCaches(false);
             c.setRequestProperty("Accept","application/json");c.setRequestProperty("Cache-Control","no-store");
             if(bearer!=null)c.setRequestProperty("Authorization","Bearer "+bearer);
             if(data!=null){c.setRequestMethod(httpMethod(path,data));c.setRequestProperty("Origin",ORIGIN);c.setRequestProperty("Content-Type","application/json; charset=utf-8");c.setDoOutput(true);byte[] buf=data.toString().getBytes(StandardCharsets.UTF_8);c.setFixedLengthStreamingMode(buf.length);try(OutputStream out=c.getOutputStream()){out.write(buf);}}
@@ -40,7 +46,7 @@ final class NativeApi {
             InputStream input=ok?c.getInputStream():c.getErrorStream();
             if(input==null)throw new ApiError(status,"");
             String raw;try(InputStream in=input;ByteArrayOutputStream out=new ByteArrayOutputStream()) {byte[] b=new byte[8192];int n;while((n=in.read(b))>=0){if(out.size()+n>2*1024*1024)throw new IOException("Resposta grande demais");out.write(b,0,n);}raw=new String(out.toByteArray(),StandardCharsets.UTF_8);}
-            if(!ok){String state="",code="";try{JSONObject error=new JSONObject(raw);state=error.optString("state");code=error.optString("error_code");}catch(JSONException ignored){}throw new ApiError(status,state,code);}
+            if(!ok){String state="",code="",message="";int upstream=0;try{JSONObject error=new JSONObject(raw);state=error.optString("state");code=error.optString("error_code");message=error.optString("error",error.optString("message"));upstream=error.optInt("failure_http_status",error.optInt("http_status",0));}catch(JSONException ignored){}throw new ApiError(status,state,code,message,upstream);}
             if(raw.trim().startsWith("["))return json("items",new JSONArray(raw));
             return new JSONObject(raw);
         } finally {c.disconnect();}
@@ -48,6 +54,18 @@ final class NativeApi {
     static final class Session {
         final String token, revision, mode, code, playlist;
         final long expires;
+        // Parental unlock grant: memory only, revision-bound on the server,
+        // never persisted or logged. Expires with the server TTL.
+        private volatile String parentalGrant="";private volatile long parentalGrantUntil=0;
+        void setParentalGrant(String grant,long ttlSeconds){
+            parentalGrant=grant!=null&&BEARER.matcher(grant).matches()?grant:"";
+            parentalGrantUntil=parentalGrant.isEmpty()?0:System.currentTimeMillis()+Math.max(0,ttlSeconds)*1000L;}
+        void clearParentalGrant(){parentalGrant="";parentalGrantUntil=0;}
+        boolean parentalUnlocked(){
+            if(parentalGrant.isEmpty()||System.currentTimeMillis()>=parentalGrantUntil){clearParentalGrant();return false;}
+            return true;}
+        String parentalGrant(){return parentalUnlocked()?parentalGrant:"";}
+        boolean parentalFilter(){return !parentalUnlocked();}
         Session(String token, JSONObject status) throws IOException {
             if(!BEARER.matcher(token).matches())throw new ApiError(401,"invalid");if(!"active".equals(status.optString("status")))throw new ApiError(403,status.optString("status","blocked"));
             if(!status.optBoolean("catalog_v3") || status.optBoolean("playlist_detached") || status.optString("revision").isEmpty())throw new ApiError(409,"waiting");
@@ -69,7 +87,74 @@ final class NativeApi {
     }
     JSONObject call(Session s,String path,Object... args)throws Exception {
         JSONObject body=json(args);body.put("token",s.token);body.put("version",s.revision);
+        String grant=s.parentalGrant();
+        if(!grant.isEmpty()&&!path.equals("catalog/home")&&!path.equals("catalog/summary"))
+            body.put("parental_grant",grant);
         return transport.call("/api/device/"+path,body,null);
+    }
+    interface StageListener{void stage(String text);}
+    /**
+     * Provider login parity (código do provedor + usuário + senha).
+     * New device: the fixed MAC identifies the device and the provider
+     * credential proves the licence; the server binds/activates it with no
+     * panel pre-registration. Import is polled with the one-time claim
+     * proof, then the session is claimed. Returns the session token.
+     * The password is only sent in this call and never stored.
+     */
+    String providerLogin(String mac,String provider,String username,String password,
+                         StageListener listener)throws Exception{
+        if(mac==null||!mac.matches("(?:[A-F0-9]{2}:){5}[A-F0-9]{2}"))throw new IOException("MAC fixo indisponível");
+        String code=provider==null?"":provider.trim();
+        if(code.isEmpty())throw new ApiError(400,"","", "Informe o código do provedor ou o DNS da sua lista.",0);
+        if(username==null||username.trim().isEmpty())throw new ApiError(400,"","","Informe o usuário da sua lista.",0);
+        if(password==null||password.isEmpty())throw new ApiError(400,"","","Informe a senha da sua lista.",0);
+        long deadline=System.currentTimeMillis()+180000L;
+        while(true){
+            if(listener!=null)listener.stage("Etapa: verificando servidores do provedor…");
+            JSONObject job;
+            try{
+                job=transport.call("/api/device/provider/connect",
+                    json("native_mac",mac,"provider",code,"username",username,"password",password),null);
+            }catch(ApiError e){
+                // Panel import still running: wait and retry with the same
+                // data instead of trapping the user in a generic message.
+                if(e.status==409&&"importing".equals(e.state)&&System.currentTimeMillis()<deadline){
+                    if(listener!=null)listener.stage("Etapa: importação da lista. Sua lista já está sendo importada. Aguardando…");
+                    Thread.sleep(5000);continue;
+                }
+                throw e;
+            }
+            String ready=job.optString("token");
+            if("ready".equals(job.optString("state"))&&BEARER.matcher(ready).matches())return ready;
+            String id=job.optString("id"),proof=job.optString("claim_proof");
+            if(!id.matches("[a-f0-9]{32}")||proof.isEmpty())
+                throw new ApiError(502,"","","O servidor não confirmou a conexão com o provedor.",0);
+            while(System.currentTimeMillis()<deadline){
+                if(listener!=null)listener.stage("Etapa: importação da lista. Sincronizando sua lista…");
+                Thread.sleep(2000);
+                JSONObject poll=transport.call("/api/device/provider/status",
+                    json("native_mac",mac,"claim_proof",proof,"id",id,"playlist",job.optString("playlist")),null);
+                String state=poll.optString("state");
+                if("ready".equals(state)){
+                    if(listener!=null)listener.stage("Etapa: ativando este aparelho…");
+                    JSONObject claimed=transport.call("/api/android/device/session",
+                        json("action","claim","native_mac",mac,"job",id,"proof",proof),null);
+                    String token=claimed.optString("token");
+                    if(!BEARER.matcher(token).matches())
+                        throw new ApiError(502,"","","Sessão não confirmada após a importação.",0);
+                    return token;
+                }
+                if("failed".equals(state)){
+                    throw new ApiError(poll.optInt("failure_http_status",poll.optInt("http_status",0)),
+                        "failed",poll.optString("error_code","import_failed"),
+                        poll.optString("message"),poll.optInt("failure_http_status",0));
+                }
+                if(!"queued".equals(state)&&!"running".equals(state))
+                    throw new ApiError(502,state,"","Estado inesperado da importação: "+state,0);
+            }
+            throw new ApiError(408,"importing","temporary",
+                "A lista ainda está sendo preparada. Ela abre sozinha quando terminar; os dados foram mantidos para tentar novamente sem redigitar.",0);
+        }
     }
     static boolean playlistId(Session s,String id){
         return id!=null&&s.code.matches("[A-F0-9]{10}")&&(id.equals(s.code)||id.matches(java.util.regex.Pattern.quote(s.code)+":[0-9a-f]{32}"));
@@ -92,11 +177,15 @@ final class NativeApi {
         return transport.call("/api/device/playlists/refresh-status",json("token",s.token,"playlist",id,"id",job),null);
     }
     JSONObject parental(Session s,String action,String pin,String newPin)throws Exception {
-        if(!action.matches("status|setup|enable|disable|change|lock"))throw new IOException("Ação de proteção inválida");
-        boolean requiresPin=action.matches("setup|enable|disable|change");
+        if(!action.matches("status|setup|enable|disable|change|lock|unlock"))throw new IOException("Ação de proteção inválida");
+        boolean requiresPin=action.matches("setup|enable|disable|change|unlock");
         if(requiresPin&&(pin==null||!pin.matches("[0-9]{4}"))||action.equals("change")&&(newPin==null||!newPin.matches("[0-9]{4}")))throw new IOException("Informe quatro números");
-        JSONObject result=transport.call("/api/device/parental",json("token",s.token,"action",action,"pin",requiresPin?pin:null,"new_pin",action.equals("change")?newPin:null),null);
+        JSONObject body=json("token",s.token,"action",action,"pin",requiresPin?pin:null,"new_pin",action.equals("change")?newPin:null);
+        if(action.equals("unlock"))body.put("version",s.revision);
+        JSONObject result=transport.call("/api/device/parental",body,null);
         if(!(result.opt("configured") instanceof Boolean)||!(result.opt("enabled") instanceof Boolean))throw new IOException("Resposta da proteção inválida");
+        if(action.equals("unlock"))s.setParentalGrant(result.optString("grant"),result.optLong("expires_in",300));
+        if(action.equals("lock")||action.equals("disable")||action.equals("change"))s.clearParentalGrant();
         return result;
     }
     JSONObject recoveryPrepare(Session s,String mac)throws Exception {
@@ -113,20 +202,20 @@ final class NativeApi {
     }
     JSONObject metadata(Session s,JSONObject item)throws Exception {
         String kind=item.optString("kind");
-        if(item.optBoolean("adult")||!kind.matches("movie|series"))throw new IOException("Detalhes indisponíveis");
+        if((item.optBoolean("adult")&&s.parentalFilter())||!kind.matches("movie|series"))throw new IOException("Detalhes indisponíveis");
         JSONObject ref=NativeProfiles.ref(s,item);
         return call(s,kind.equals("series")?"msx/series/details":"movie/details",
             "seq",s.mode.equals("m3u")?ref.optInt("seq"):null,
             "category",s.mode.equals("xtream")?ref.optString("category"):null,
-            "id",s.mode.equals("xtream")?ref.optString("id"):null,"parental_filter",true);
+            "id",s.mode.equals("xtream")?ref.optString("id"):null,"parental_filter",s.parentalFilter());
     }
     JSONArray search(Session s,String kind,String term)throws Exception {
         String query=term==null?"":term.trim();if(query.isEmpty()||query.length()>180||!kind.matches("movie|series|live"))throw new IOException("Busca inválida");
         if("live".equals(kind)){
-            if(s.mode.equals("xtream"))return family(array(call(s,"xtream/search","kind","live","query",query,"limit",36,"parental_filter",true,"artwork_thumbs",true),"items"));
-            return family(array(call(s,"catalog/page","kind","live","query",query,"limit",36,"parental_filter",true,"artwork_thumbs",true),"items"));
+            if(s.mode.equals("xtream"))return family(array(call(s,"xtream/search","kind","live","query",query,"limit",36,"parental_filter",s.parentalFilter(),"artwork_thumbs",true),"items"),!s.parentalFilter());
+            return family(array(call(s,"catalog/page","kind","live","query",query,"limit",36,"parental_filter",s.parentalFilter(),"artwork_thumbs",true),"items"),!s.parentalFilter());
         }
-        return family(array(vod(s,kind,"","",query,0),"items"));
+        return family(array(vod(s,kind,"","",query,0),"items"),!s.parentalFilter());
     }
     JSONObject profileCloud(Session s,JSONObject changes)throws Exception {
         if(!s.revision.matches("[a-f0-9]{32}|[a-f0-9]{64}"))throw new IOException("Revisão incompatível");
@@ -143,16 +232,16 @@ final class NativeApi {
     JSONObject home(Session s,String kind)throws Exception {return call(s,"catalog/home","kind",kind,"home_fast",true,"artwork_thumbs",true,"parental_filter",true);}
     JSONObject vod(Session s,String kind,String category,String catKey,String query,int after)throws Exception {
         if(!kind.equals("movie")&&!kind.equals("series"))throw new IOException("Tipo inválido");
-        return call(s,"catalog/vod-browse","kind",kind,"category",emptyToNull(category),"cat_key",emptyToNull(catKey),"query",query,"offset",Math.max(0,after),"order","az","limit",36,"artwork_thumbs",true,"category_keys",true,"parental_filter",true);
+        return call(s,"catalog/vod-browse","kind",kind,"category",emptyToNull(category),"cat_key",emptyToNull(catKey),"query",query,"offset",Math.max(0,after),"order","az","limit",36,"artwork_thumbs",true,"category_keys",true,"parental_filter",s.parentalFilter());
     }
     JSONObject live(Session s,String category,String catKey,int after)throws Exception {
         String path=s.mode.equals("xtream")?"xtream/page":"catalog/page";
-        return call(s,path,"kind","live","category",emptyToNull(category),"cat_key",emptyToNull(catKey),"after",Math.max(0,after),"limit",36,"live_index",true,"artwork_thumbs",true,"parental_filter",true);
+        return call(s,path,"kind","live","category",emptyToNull(category),"cat_key",emptyToNull(catKey),"after",Math.max(0,after),"limit",36,"live_index",true,"artwork_thumbs",true,"parental_filter",s.parentalFilter());
     }
     JSONArray liveCategories(Session s)throws Exception {
-        if(s.mode.equals("xtream")){JSONObject d=call(s,"xtream/categories","kind","live","category_keys",true,"parental_filter",true);return array(d,"categories","items");}
-        JSONArray rows=array(call(s,"catalog/summary","parental_filter",true,"category_keys",true),"groups","items"),out=new JSONArray();
-        for(int n=0;n<rows.length();n++){JSONObject r=rows.optJSONObject(n);if(r!=null&&"live".equals(r.optString("kind"))&&!r.optBoolean("adult"))out.put(r);}return out;
+        if(s.mode.equals("xtream")){JSONObject d=call(s,"xtream/categories","kind","live","category_keys",true,"parental_filter",s.parentalFilter());return array(d,"categories","items");}
+        JSONArray rows=array(call(s,"catalog/summary","parental_filter",s.parentalFilter(),"category_keys",true),"groups","items"),out=new JSONArray();
+        for(int n=0;n<rows.length();n++){JSONObject r=rows.optJSONObject(n);if(r!=null&&"live".equals(r.optString("kind"))&&(s.parentalUnlocked()||!r.optBoolean("adult")))out.put(r);}return out;
     }
     static String categoryId(JSONObject category){return category.optString("id",category.optString("category_id",category.optString("category")));}
     static String categoryName(JSONObject category){return category.optString("name",category.optString("category_name",category.optString("category","Categoria")));}
@@ -176,7 +265,7 @@ final class NativeApi {
         return call(s,"catalog/episodes","seq",item.optInt("seq",-1),"artwork_thumbs",true);
     }
     String authorize(Session s,JSONObject item)throws Exception {
-        String kind=item.optString("kind");if(item.optBoolean("adult"))throw new IOException("Conteúdo restrito");if(!kind.equals("movie")&&!kind.equals("live")&&!kind.equals("episode"))throw new IOException("Selecione um título reproduzível");
+        String kind=item.optString("kind");if(item.optBoolean("adult")&&s.parentalFilter())throw new IOException("Conteúdo restrito");if(!kind.equals("movie")&&!kind.equals("live")&&!kind.equals("episode"))throw new IOException("Selecione um título reproduzível");
         JSONObject r;
         if(s.mode.equals("xtream")){
             String grant=item.optString("token");if(grant.isEmpty())grant=item.optString("item_token");
@@ -191,7 +280,8 @@ final class NativeApi {
         String url=r.optString("url");if(url.isEmpty())url=r.optString("hls_url");if(url.startsWith("/"))url=ORIGIN+url;
         if(!NativeMediaPolicy.https(url))throw new IOException("Fonte segura HTTPS indisponível");return url;
     }
-    static JSONArray family(JSONArray rows){JSONArray result=new JSONArray();for(int i=0;i<rows.length();i++){JSONObject o=rows.optJSONObject(i);if(o!=null&&!o.optBoolean("adult"))result.put(o);}return result;}
+    static JSONArray family(JSONArray rows){return family(rows,false);}
+    static JSONArray family(JSONArray rows,boolean allowAdult){JSONArray result=new JSONArray();for(int i=0;i<rows.length();i++){JSONObject o=rows.optJSONObject(i);if(o!=null&&(allowAdult||!o.optBoolean("adult")))result.put(o);}return result;}
     static JSONArray ranked(JSONObject payload,String shelf){JSONArray all=family(array(payload,"items"));JSONObject shelves=payload.optJSONObject("shelves");JSONArray refs=shelves==null?null:shelves.optJSONArray(shelf),out=new JSONArray();if(refs==null)return out;for(int i=0;i<refs.length();i++){String id=refs.optString(i);for(int j=0;j<all.length();j++){JSONObject r=all.optJSONObject(j);if(r!=null&&id.equals(r.optString("id",r.optString("seq")))){out.put(r);break;}}}return out;}
     static JSONArray array(JSONObject data,String... names){for(String name:names){JSONArray a=data.optJSONArray(name);if(a!=null)return a;}return new JSONArray();}
     private static String emptyToNull(String s){return s==null||s.isEmpty()?null:s;}
