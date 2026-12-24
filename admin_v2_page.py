@@ -164,6 +164,36 @@ button.danger{color:var(--red);border-color:#75465c;background:#362332}
 @media(max-width:700px){.navFull{display:none}.navShort{display:inline}#nav button{font-size:.68rem;padding:5px 1px;gap:2px}.connectSteps{grid-template-columns:minmax(0,1fr)}.serverActions button{flex:1 1 auto}}
 @media(max-width:700px){.detailHero{gap:13px;padding:14px}.detailTrail small{display:none}.detailAvatar{width:48px;height:48px;border-radius:13px;font-size:1.25rem}.detailHeroName h1{font-size:1.5rem}.detailHeroTop{gap:10px}.detailHeroAction{width:100%;margin:0;display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr)}.detailHeroAction button{padding:7px 8px;font-size:.86rem}.detailFacts{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}.detailFacts>div:first-child{grid-column:1/-1}.detailFacts>div{padding:10px;min-height:65px}.detailFacts .mono{font-size:.87rem}.detailColumns{gap:12px}.detailSection{gap:13px;padding:14px}.detailSaveRow .primary{width:100%}.playlistSection>.sectionHead>.primary{width:100%}.playlistActions button{flex:1 1 100px}.playlistTitle .badge{font-size:.65rem}.detailSecurityActions button{font-size:.82rem}}
 
+
+/* Premium administrative surfaces: compact, responsive and accessible. */
+.clientPremium{padding:14px!important;gap:10px!important;border-radius:18px;background:linear-gradient(135deg,#211b30,#15151f 65%)}
+.clientFacts{gap:7px!important}.clientFacts>div{padding:9px 10px!important;border-radius:11px!important}.clientFacts small{font-size:.68rem!important}.clientFacts b{font-size:.94rem!important}.clientFacts .clientListNumber{font-size:1.3rem!important}.clientValidity{margin:0!important}
+.clientPrimaryActions,.clientQuickActions{gap:7px!important}.clientQuickActions button{font-size:.82rem}
+.playlistManager{max-height:calc(100dvh - 24px);padding:14px;width:min(720px,calc(100vw - 24px));overflow:auto}
+.playlistManager .form{max-width:none;gap:10px}.playlistManager #operationTitle{position:sticky;top:-14px;margin:-14px -14px 0;padding:14px;background:#191722;z-index:2;border-bottom:1px solid #3b314c}
+.playlistManager .actions:last-child{position:sticky;bottom:-14px;background:#191722;padding:9px;margin:0 -14px -14px;border-top:1px solid #3b314c;z-index:2}
+.listManagerHero{padding:12px;gap:2px;grid-template-columns:minmax(0,1fr) auto;align-items:center}.listManagerHero .sectionLabel{grid-column:1/-1}.listManagerHero strong{font-size:1.05rem}.listManagerHero .mono{grid-column:1}.listManagerHero #managerListCount{grid-column:2;grid-row:2/4;font-size:.78rem}
+.playlistEntry{padding:11px!important;gap:7px!important;border:1px solid #454052!important;border-left:3px solid #9872d3!important;border-radius:14px;background:#171622}
+.playlistMeta{display:flex;gap:6px;flex-wrap:wrap;align-items:center}.playlistMeta>span{background:#242033;border-radius:7px;padding:3px 7px;font-size:.74rem;color:#d5c5ec}
+.playlistAccess{padding:8px!important;margin:1px 0!important;border-radius:10px;background:#12111b}.playlistAccess summary{min-height:32px;font-size:.88rem}.playlistAccess[data-access-index] [data-access-body]{gap:5px}
+.accessField{padding:7px 9px!important;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:2px 9px;background:#1d1a29;border:1px solid #383344}
+.accessField small{grid-column:1;font-size:.69rem;letter-spacing:0}.accessField .sourceValue{grid-column:1;font-size:.83rem;line-height:1.4;word-break:normal;overflow-wrap:anywhere}
+.accessField button{grid-column:2;grid-row:1/3;align-self:center;min-height:44px!important;padding:5px 9px;white-space:nowrap}
+.accessField.accessUrl{grid-template-columns:minmax(0,1fr) auto}.accessField.accessUrl .sourceValue{grid-column:1/-1;grid-row:2;white-space:nowrap;overflow-x:auto;overflow-wrap:normal;word-break:normal;max-width:100%;padding:5px 0;scrollbar-width:thin}.accessField.accessUrl button{grid-row:1;min-height:36px!important}
+.playlistActions{display:grid!important;grid-template-columns:repeat(auto-fit,minmax(105px,1fr));gap:6px}.playlistActions button{font-size:.77rem;padding:7px 6px;white-space:normal}.playlistActions [data-delete-playlist]{color:#ffb7c6;border-color:#744455;background:#2d1b27}
+.resellerNetwork{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:12px}.resellerPremium{display:grid;gap:12px;padding:14px;border:1px solid #494057;background:linear-gradient(135deg,#231c32,#161620 70%);border-radius:16px;min-width:0}
+.resellerTop{display:flex;align-items:center;gap:9px;min-width:0}.resellerTop strong{min-width:0;overflow-wrap:anywhere;flex:1;font-size:1.06rem}.resellerAvatar{display:grid;place-items:center;width:40px;height:40px;flex:0 0 40px;border-radius:12px;background:#35264d;color:#e5cbff;font-weight:800}
+.resellerBalance{display:grid;grid-template-columns:repeat(auto-fit,minmax(116px,1fr));gap:7px}.resellerBalance>div{padding:10px;border:1px solid #3b314d;border-radius:10px;background:#15131e;display:grid;gap:2px;min-width:0}.resellerBalance b{font-size:1.25rem;overflow-wrap:anywhere;color:#e5d2ff}.resellerBalance small{font-size:.72rem}
+.resellerMainActions{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:7px}.resellerMainActions a{display:flex;justify-content:center;align-items:center;min-height:44px;text-decoration:none;border:1px solid #8462bb;background:#51338a;border-radius:9px;color:white;font-weight:700;padding:7px 12px}.resellerCreditActions{display:grid;grid-template-columns:repeat(auto-fit,minmax(90px,1fr));gap:6px}.resellerCreditActions button{font-size:.78rem;padding:6px}
+.resellerLinks{display:flex;gap:8px;flex-wrap:wrap}.resellerLinks a{text-decoration:none;border:1px solid #41374e;padding:10px 12px;border-radius:9px;color:#d8c2f3;background:#191622;font-size:.82rem}
+#syncCenter{position:fixed;z-index:25;right:16px;bottom:18px;width:min(390px,calc(100vw - 32px));border:1px solid #8063b6;border-radius:16px;background:linear-gradient(135deg,#2c2042,#181724 70%);box-shadow:0 12px 44px #0009;padding:12px;max-height:65vh;overflow:auto}
+.playlistManager #syncCenter,.playlistManager #syncCenter[data-expanded="true"]{position:sticky;bottom:48px;right:auto;transform:none;width:100%;max-height:38vh;padding:9px;margin-top:8px;z-index:3}
+#syncCenter[data-expanded="true"]{bottom:50%;right:50%;transform:translate(50%,50%);width:min(410px,calc(100vw - 32px));padding:20px}
+.syncHead{display:flex;align-items:center;justify-content:space-between;gap:8px}.syncHead strong{font-size:.94rem}.syncHead button{padding:5px 8px;font-size:.78rem;min-height:36px}.syncJob{display:grid;gap:4px;padding:9px 0;border-top:1px solid #4c3a65;margin-top:7px}.syncJob small{font-size:.76rem}.syncJob progress{width:100%;height:6px;accent-color:#b992ff}.syncJob[data-state="failed"] strong{color:var(--red)}.syncJob[data-state="ready"] strong{color:var(--green)}
+.syncPulse{display:inline-block;width:9px;height:9px;border-radius:50%;background:#bf97ff;margin-right:7px;animation:syncPulse 1.4s ease-in-out infinite}@keyframes syncPulse{50%{box-shadow:0 0 0 7px #b28cff22;opacity:.5}}
+@media(max-width:700px){#syncCenter{bottom:calc(76px + env(safe-area-inset-bottom,0px));right:12px;width:calc(100vw - 24px)}.playlistManager{max-height:calc(100dvh - 28px)}}
+@media(prefers-reduced-motion:reduce){.syncPulse{animation:none}}
+
 """
 
 BODY = """
@@ -185,7 +215,7 @@ BODY = """
 <header class="appHead"><div class="brand mobileBrand">Who<b>Vision</b></div><div class="topContext"><span class="contextMark" aria-hidden="true">◈</span><span>Área de trabalho <b id="currentPage"></b></span></div><div class="account"><span id="accountRole" class="accountRole"></span><small class="identity" id="accountEmail"></small></div><button type="button" id="logout">Sair</button></header>
 <main id="page" aria-label="Área de trabalho"></main><p id="toast" role="status" aria-live="polite"></p>
 </div>
-<dialog id="operation" aria-labelledby="operationTitle"></dialog>
+<aside id="syncCenter" hidden aria-label="Sincronização de listas"></aside><dialog id="operation" aria-labelledby="operationTitle"></dialog>
 
 """
 
@@ -231,7 +261,7 @@ const date=x=>Number(x)>0?new Date(Number(x)*1000).toLocaleDateString('pt-BR'):'
 const time=x=>Number(x)>0?new Date(Number(x)*1000).toLocaleString('pt-BR'):'';
 const mark=x=>String(x||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase();
 const mac=d=>d.native_mac||d.mac||d.code;
-const platform=d=>platforms[d.platform]||(/^android/.test(d.platform||'')?(d.platform==='android_tv'?'Android TV':'Android'):'MSX');
+const platform=d=>detailPlatform(d);
 const dateNow=()=>Math.floor(Date.now()/1000);
 const expiryDateBrt=x=>Number(x)>0?new Date((Number(x)-10800)*1000).toISOString().slice(0,10):'';
 const monthlyCreditText=days=>(days/30).toLocaleString('pt-BR',{maximumFractionDigits:6})+' crédito'+(Math.abs(days)===30?'':'s');
@@ -307,9 +337,66 @@ async function api(path,data){
   const e=new Error(result.error||'Não foi possível concluir.');e.status=response.status;throw e}
  return result
 }
+
+const syncJobs=new Map();let syncExpanded=false,syncMinTimer=0;
+const syncPhase={queued:'Na fila de sincronização',connecting:'Conectando ao provedor',xtream_auth:'Autenticando',indexing_live:'Indexando canais ao vivo',indexing_movies:'Indexando filmes',indexing_series:'Indexando séries',ingesting:'Recebendo lista',validating:'Validando catálogo',finalizing:'Publicando catálogo',waiting_rate_limit:'Aguardando limite do provedor',running:'Preparando catálogo',ready:'Lista sincronizada',failed:'Falha na sincronização',none:'Importação não localizada',superseded:'Importação substituída',untracked:'Publicação não confirmada'};
+function syncHome(){
+ const node=$('syncCenter'),dialog=$('operation');if(!node)return;
+ const host=dialog?.open&&dialog.classList.contains('playlistManager')?dialog:document.body;
+ if(node.parentElement!==host)host.appendChild(node);
+}
+function clearSync(){clearTimeout(syncMinTimer);syncJobs.clear();syncExpanded=false;syncHome();renderSync()}
+function renderSync(){
+ syncHome();const node=$('syncCenter');if(!node)return;
+ if(!account||!syncJobs.size){node.hidden=true;node.replaceChildren();return}
+ const jobs=[...syncJobs.values()],active=jobs.filter(j=>!j.done).length;
+ node.hidden=false;node.dataset.expanded=String(syncExpanded);
+ node.innerHTML='<div class="syncHead"><strong>'+(active?'<span class="syncPulse" aria-hidden="true"></span>':'')+
+  (active?num(active)+' '+(active===1?'lista sincronizando':'listas sincronizando'):'Sincronização')+'</strong>'+
+  '<button type="button" id="syncToggle" aria-expanded="'+syncExpanded+'">'+(syncExpanded?'Minimizar':'Detalhes')+'</button></div>'+
+  (syncExpanded?jobs:jobs.filter(j=>!j.done).slice(-1).concat(active?[]:jobs.slice(-1))).map(j=>'<div class="syncJob" data-state="'+esc(j.state)+'"><strong>'+esc(j.label)+'</strong><small role="status">'+esc(j.message||syncPhase[j.phase]||syncPhase[j.state]||'Consultando servidor')+
+   (j.count>0?' · '+num(j.count)+' itens':'')+'</small>'+
+   (!j.done?'<progress aria-label="Transferência da lista" '+(j.total>0?'max="'+j.total+'" value="'+Math.min(j.received,j.total)+'"':'')+'></progress>':'')+
+   (syncExpanded&&!j.done&&j.received>0?'<small>'+esc(importBytes(j.received))+(j.total>0?' de '+esc(importBytes(j.total)):' recebidos')+' · '+(j.total>0?'transferência':'tamanho final desconhecido')+'</small>':'')+
+   (j.done?'<button type="button" data-sync-dismiss="'+esc(j.id)+'">Dispensar</button>':'')+'</div>').join('');
+ $('syncToggle').onclick=()=>{syncExpanded=!syncExpanded;clearTimeout(syncMinTimer);renderSync()};
+ for(const b of node.querySelectorAll('[data-sync-dismiss]'))b.onclick=()=>{syncJobs.delete(b.dataset.syncDismiss);renderSync()};
+}
+function trackSync(code,job,label){
+ if(!job||!job.id||!job.playlist||!['queued','running','ready','failed'].includes(job.state))return;
+ if(syncJobs.has(job.id))return;
+ const j={id:job.id,playlist:job.playlist,code,label:label||'Lista do cliente',state:job.state,phase:job.state,count:0,received:0,total:0,done:false};
+ syncJobs.set(j.id,j);syncExpanded=true;clearTimeout(syncMinTimer);
+ syncMinTimer=setTimeout(()=>{syncExpanded=false;renderSync()},2500);renderSync();
+ const accountAtStart=account;
+ async function poll(){
+  if(!syncJobs.has(j.id)||account!==accountAtStart||!account)return;
+  try{
+   const result=await api('catalog/status',{code:j.code,playlist:j.playlist,id:j.id,progress_detail:true});
+   if(!syncJobs.has(j.id)||account!==accountAtStart)return;
+   j.state=result.state;j.phase=result.phase||result.state;j.message='';
+   j.count=Math.max(0,Number(result.processed_items??result.count)||0);
+   j.received=Math.max(0,Number(result.bytes_received)||0);j.total=Math.max(0,Number(result.bytes_total)||0);
+   j.done=['ready','failed','none'].includes(result.state);
+   if(result.state==='ready'&&result.phase&&result.phase!=='ready'){j.state='failed';j.message=syncPhase[result.phase]||'Publicação não confirmada'}
+   if(result.state==='failed')j.message='Falha na sincronização. Veja os detalhes em Listas.';
+   if(result.state==='none')j.message='Importação indisponível. Confira a lista no painel.';
+   renderSync();
+   if(j.done){try{await refresh();if(page==='clients'&&!selectedClientCode)drawRows()}catch(_){}return}
+  }catch(e){
+   if(!syncJobs.has(j.id)||account!==accountAtStart)return;
+   if(e.status===401||e.status===403||e.status===404){j.state='failed';j.done=true;j.message='Não foi possível consultar esta importação.'}
+   else j.message='Conexão temporariamente indisponível. Consultando novamente…';
+   renderSync();if(j.done)return
+  }
+  setTimeout(poll,2500);
+ }
+ setTimeout(poll,350);
+}
+
 function showSessionExpired(){
  if(sessionExpired)return;sessionExpired=true;
- captureWork();closeDialogs();account=null;
+ captureWork();closeDialogs();account=null;clearSync();
  $('app').hidden=true;$('login').hidden=false;
  $('loginMsg').textContent='Sessão expirada. Entre novamente para continuar de onde parou.';
  $('email').focus();
@@ -393,7 +480,7 @@ function metricIcon(key){return '<svg class="metricIcon" aria-hidden="true" widt
 function platformDistribution(){
  const totals=new Map();
  for(const d of devices){
-  const name=Object.prototype.hasOwnProperty.call(platforms,d.platform)?platforms[d.platform]:(/^android_/.test(d.platform||'')?'Android':'Não identificada');
+  const name=detailPlatform(d);
   totals.set(name,(totals.get(name)||0)+1);
  }
  const rows=Array.from(totals.entries()).sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0],'pt-BR'));
@@ -445,7 +532,7 @@ function clientCard(d){
   '<span class="badge clientStatus" data-status="'+state+'"><i aria-hidden="true"></i>'+esc(labels[state])+'</span></div>'+
   '<div class="clientFacts"><div class="clientMacFact"><small>MAC DO APARELHO</small><div><b class="mono">'+esc(mac(d))+'</b>'+btn('Copiar','data-client-action="copy-mac" class="copyMac" aria-label="Copiar MAC"')+'</div></div>'+
   '<div><small>LISTAS</small><b class="clientListNumber" data-client-lists>'+esc(count)+'</b></div>'+
-  '<div><small>APLICATIVO / SISTEMA</small><b>'+esc(detailPlatform(d))+'</b></div></div>'+
+  '<div><small>APLICATIVO / SISTEMA</small><b>'+esc(detailPlatform(d))+'</b>'+(d.platform_observed_at?'<small title="Plataforma informada em sessão autenticada">'+esc(date(d.platform_observed_at))+'</small>':'')+'</div></div>'+
   '<div class="clientValidity"><small>Validade: '+esc(date(d.expires))+'</small>'+(soon(d)?'<span class="badge" data-status="soon">A vencer</span>':'')+'</div>'+
   '<div class="clientPrimaryActions"><button type="button" class="primary premiumEdit" data-client-action="detail" aria-label="Editar cliente">'+editIcon+' Editar cliente</button>'+
   '<button type="button" class="clientTrashAction" data-client-action="archive" aria-label="Excluir cliente" title="Mover para lixeira">'+trashIcon+'</button></div>'+
@@ -495,7 +582,8 @@ function drawRows(){
   (count>1?'<div class="pager">'+btn('Anterior','data-client-page="-1" '+(clientPage===1?'disabled':''))+'<small>'+clientPage+' / '+count+'</small>'+btn('Próxima','data-client-page="1" '+(clientPage===count?'disabled':''))+'</div>':'');
 }
 function detailPlatform(d){
- return Object.prototype.hasOwnProperty.call(platforms,d.platform)?platforms[d.platform]:(/^android_/.test(d.platform||'')?'Android':'Não identificada')
+ if(!Number(d.platform_observed_at))return 'Não identificado';
+ return Object.prototype.hasOwnProperty.call(platforms,d.platform)?(d.platform==='msx_generic'?'Cliente genérico':platforms[d.platform]):'Não identificado'
 }
 function clientIdentityMarkup(d){
  const state=soon(d)?'soon':status(d);
@@ -574,7 +662,7 @@ function editPlaylistSource(d,r){
  modal('Substituir origem da lista','<p><strong>'+esc(r.name||'Lista')+'</strong></p><p class="subtle">A versão válida será mantida até que a nova origem seja validada.</p>'+
   field('detailSourceUrl','Nova URL M3U','url','required maxlength="4000" autocomplete="off" spellcheck="false"'),'Salvar nova origem',async()=>{
    const url=normalizeUrl($('detailSourceUrl'));if(!url)throw Error('Informe uma URL M3U válida.');
-   await api('playlists',{action:'refresh',code:d.code,playlist:r.id,url,apply_on_device:!!r.selected});
+   const result=await api('playlists',{action:'refresh',code:d.code,playlist:r.id,url,apply_on_device:!!r.selected});trackSync(d.code,result,r.name||'Atualização de lista');
    tell('Nova origem enviada para validação.');if(!refreshDetailLists(d))setTimeout(()=>managePlaylists(d),0)
  });
  $('detailSourceUrl').oninput=()=>$('detailSourceUrl').setCustomValidity('')
@@ -679,6 +767,7 @@ function drawActivation(){
      at.reset();$('activationStatus').textContent=msg;
      if(result.catalog_sync)watchPaidActivation(at,result.catalog_sync);
     }
+    if(result.catalog_sync)trackSync(result.catalog_sync.playlist,result.catalog_sync,p.name||'Ativação mensal');
     tell(msg);
    }catch(err){
     if(at.isConnected)$('activationStatus').textContent=err.message;
@@ -724,12 +813,13 @@ function watchPaidActivation(form,job){
 }
 function modal(title,html,submitLabel,fn){
  const dialog=$('operation');
+ if($('syncCenter')?.parentElement===dialog)document.body.appendChild($('syncCenter'));
  dialog.classList.remove('playlistManager','messageDialog');
  if(!dialog.open)dialog.returnFocus=document.activeElement;
  dialog.innerHTML='<form class="form" id="operationForm"><h2 id="operationTitle">'+esc(title)+'</h2>'+html+
   '<p id="operationStatus" role="status" data-error></p><div class="actions">'+btn('Cancelar','id="operationCancel"')+
   (submitLabel?'<button class="primary" id="operationSubmit">'+esc(submitLabel)+'</button>':'')+'</div></form>';
- dialog.onclose=()=>{for(const f of dialog.querySelectorAll('input,textarea'))f.value='';clearListAccess(dialog);if(dialog.returnFocus?.isConnected)dialog.returnFocus.focus()};
+ dialog.onclose=()=>{for(const f of dialog.querySelectorAll('input,textarea'))f.value='';clearListAccess(dialog);if(dialog.returnFocus?.isConnected)dialog.returnFocus.focus();syncHome()};
  dialog.oncancel=e=>{if($('operationSubmit')?.disabled)e.preventDefault();else clearListAccess(dialog)};
  $('operationCancel').onclick=()=>{clearListAccess(dialog);dialog.close()};
  $('operationForm').onsubmit=e=>{e.preventDefault();if(!fn)return;const submit=$('operationSubmit'),cancel=$('operationCancel');
@@ -765,6 +855,7 @@ function renew(d){
    const payload={action:'renew',plan:'monthly',request_id:id};
    if(url){payload.m3u_url=url;payload.server_first=true}
    const result=await api(actionPath(d,'renew'),payload);renewals.delete(d.code);
+   if(result.catalog_sync)trackSync(d.code,result.catalog_sync,d.name||'Renovação mensal');
    try{await refresh();if(page==='clients')drawRows()}catch(_){}
    tell(result.catalog_sync?'Lista enviada. A renovação será concluída automaticamente após a validação.':
      'Renovação registrada'+(result.expires?'. Validade: '+date(result.expires):'.'));
@@ -776,9 +867,9 @@ function managePlaylists(d){
   '<div class="listManagerHero"><span class="sectionLabel">CONTEÚDO DO CLIENTE</span><strong>'+esc(d.name||'Sem nome')+'</strong><small class="mono">'+esc(mac(d))+'</small>'+
   '<p class="subtle" id="managerListCount">Carregando listas…</p></div>'+
   '<div class="listManagerToolbar">'+btn('+ Adicionar lista','id="addClientPlaylist"',true)+btn('Atualizar','id="refreshClientPlaylists"')+'</div>'+
-  '<p class="subtle">Veja o endereço e os dados de acesso de cada lista. A versão válida é mantida durante uma substituição.</p>'+
+  ''+
   '<div class="rows" id="clientPlaylists" aria-live="polite" aria-busy="true"><p>Carregando listas…</p></div>','');
- dialog.classList.add('playlistManager');
+ dialog.classList.add('playlistManager');syncHome();
  const list=$('clientPlaylists');
  $('addClientPlaylist').onclick=()=>addClientPlaylist(d);
  $('refreshClientPlaylists').onclick=()=>list.reloadLists?.();
@@ -860,7 +951,7 @@ function bindAccessDetails(d,list,rows,alive){
     body.append(el('small',labels[item.source_kind]||'Dados da lista'));
     for(const [key,label] of [['url','Link da lista M3U'],['dns','DNS / servidor'],['username','Usuário'],['password','Senha']]){
       const val=typeof item[key]==='string'&&item[key].length?item[key]:null;
-      const field=el('div','');field.className='accessField';
+      const field=el('div','');field.className='accessField'+(key==='url'?' accessUrl':'');
       const heading=el('small',label),value=el('span',val||'Não informado na URL');value.className='sourceValue';
       if(val){const copy=el('button','Copiar');copy.type='button';copy.setAttribute('aria-label','Copiar '+label);copy.onclick=()=>clipboard(val);field.append(heading,value,copy)}
       else field.append(heading,value);
@@ -910,8 +1001,7 @@ function bindPlaylistRows(d,list,alive,inline=false){
    '<small>'+esc(r.state==='failed'?(r.ready?'Falha na atualização · versão anterior disponível':states.failed):r.phase_status==='ready_partial'?'Prévia disponível · indexando em segundo plano':['queued','running'].includes(r.state)?(phases[r.import_phase]||'Validando lista'):r.selected?'Concluído · em uso':r.ready?'Concluído':states[r.state]||'Cadastrada')+
    (['queued','running'].includes(r.state)?countsText(r.import_counts):'')+
    (Number.isSafeInteger(r.processed)&&r.processed>0?' · '+num(r.processed)+' itens':Number.isSafeInteger(r.count)&&r.count>0?' · '+num(r.count)+' itens':'')+'</small>'+
-   (inline&&r.mode?'<p><small>Formato: '+esc(r.mode==='xtream'?'Xtream':r.mode==='m3u'?'M3U':r.mode)+'</small></p>':'')+
-   (r.playlist_rev&&r.state!=='failed'?'<p><small>Revisão: '+esc(r.playlist_rev)+'</small></p>':'')+
+   (inline&&r.mode?'<div class="playlistMeta"><span>'+esc(r.mode==='xtream'?'Xtream':r.mode==='m3u'?'M3U':r.mode)+'</span></div>':'')+
    importProgress(r)+importFailure(r)+
    '<details class="playlistAccess" data-access-index="'+i+'"><summary>Link e dados de acesso</summary><div data-access-body aria-live="off"></div></details>'+
    '<div class="inline playlistActions">'+
@@ -930,7 +1020,7 @@ function bindPlaylistRows(d,list,alive,inline=false){
    const r=rows[Number(button.dataset.retryPlaylist)];
    button.dataset.sending='1';button.disabled=true;
    try{
-    await api('playlists',{action:'retry',code:d.code,playlist:r.id,job:r.retry_job_id});
+    const result=await api('playlists',{action:'retry',code:d.code,playlist:r.id,job:r.retry_job_id});trackSync(d.code,result,r.name||'Reimportação');
     tell('Lista enfileirada para reimportação.');
    }catch(err){tell(err.message);if(button.isConnected){button.dataset.sending='0';button.disabled=false}}
    if(alive()){lastRows='';read()}
@@ -940,7 +1030,7 @@ function bindPlaylistRows(d,list,alive,inline=false){
    if(!confirm('O provedor retornou um catálogo muito menor'+countsText(r.received_counts)+' (anterior'+countsText(r.previous_counts)+'). Importar mesmo assim e substituir o catálogo atual?'))return;
    button.disabled=true;
    try{
-    await api('playlists',{action:'retry',code:d.code,playlist:r.id,job:r.retry_job_id,confirm_shrink:true});
+    const result=await api('playlists',{action:'retry',code:d.code,playlist:r.id,job:r.retry_job_id,confirm_shrink:true});trackSync(d.code,result,r.name||'Reimportação');
     tell('Lista enfileirada para importar mesmo assim.');
    }catch(err){tell(err.message);if(button.isConnected)button.disabled=false}
    if(alive()){lastRows='';read()}
@@ -1012,7 +1102,7 @@ function addClientPlaylist(d){
     const result=await importLocalM3u(d,name,url,file,apply);
     tell('Arquivo importado: '+num(result.count)+' itens.');try{await refresh();if(page==='clients'&&!selectedClientCode)drawRows()}catch(_){}if(!refreshDetailLists(d))setTimeout(()=>managePlaylists(d),0);
    }else{
-    const result=await api('playlists',{action:'add',code:d.code,name,url,...(apply?{apply_on_device:true}:{})});tell('Lista adicionada. A validação foi iniciada.');try{await refresh();if(page==='clients'&&!selectedClientCode)drawRows()}catch(_){}if(!refreshDetailLists(d)&&result?.state==='queued')setTimeout(()=>managePlaylists(d),0);
+    const result=await api('playlists',{action:'add',code:d.code,name,url,...(apply?{apply_on_device:true}:{})});trackSync(d.code,result,name);tell('Lista adicionada. A validação foi iniciada.');try{await refresh();if(page==='clients'&&!selectedClientCode)drawRows()}catch(_){}if(!refreshDetailLists(d)&&result?.state==='queued')setTimeout(()=>managePlaylists(d),0);
    }
   });
  $('addedListUrl').oninput=()=>$('addedListUrl').setCustomValidity('');
@@ -1237,7 +1327,7 @@ async function settingsButton(button){
 function drawResellers(epoch){
  const sw='<div class="switch" aria-label="Financeiro">'+btn('Revendedores','data-finance="network" aria-pressed="'+(resellerView==='network')+'"')+
   btn('Extrato','data-finance="history" aria-pressed="'+(resellerView==='history')+'"')+'</div>';
- $('page').innerHTML='<div class="stack">'+heading('Revendas', 'Gerencie sua rede e acompanhe o extrato.')+sw+'<section id="funds" class="stack" aria-live="polite"><p>Carregando…</p></section></div>';
+ $('page').innerHTML='<div class="stack">'+heading('Revendas')+sw+'<section id="funds" class="stack" aria-live="polite"><p>Carregando…</p></section></div>';
  if(resellerView==='history')loadHistory(epoch);else loadNetwork(epoch)
 }
 async function loadNetwork(epoch){
@@ -1246,17 +1336,18 @@ async function loadNetwork(epoch){
   network=Array.isArray(data.network)?data.network:[];
   wallet=data.wallets?.find(w=>Number(w.group_id)===Number(account.group_id))||null;
   const writable=account.role==='admin'||account.monthly_enabled||data.monthly_enabled;
-  $('funds').innerHTML='<section class="card stack"><div class="pageHead"><div><h2>Revendedores</h2><p class="subtle">'+num(network.length)+' na rede</p></div>'+
-   (writable?btn('+ Nova revenda','id="newReseller"',true):'')+'</div><div class="rows">'+(network.map(w=>{
+  $('funds').innerHTML='<div class="pageHead"><div><h2>'+num(network.length)+' '+(network.length===1?'revenda':'revendas')+'</h2><small>'+num(network.filter(w=>w.enabled).length)+' ativas</small></div>'+
+   (writable?btn('+ Nova revenda','id="newReseller"',true):'')+'</div><div class="resellerNetwork">'+(network.map(w=>{
     const direct=account.role==='admin'||Number(w.parent_id)===Number(account.group_id);
-    return '<article class="entry"><strong>'+esc(w.name)+'</strong><small>'+esc(w.enabled?'Conta ativa':'Conta suspensa')+' · '+num(w.balance)+' créditos anuais</small>'+
-      '<small>Carteira mensal: '+esc(w.monthly_day_wallet?.enabled?monthlyCreditText(w.monthly_day_wallet.available_days)+' ('+num(w.monthly_day_wallet.available_days)+' dias)':'Não habilitada')+'</small>'+
-      (direct?'<div class="actions inline">'+btn('+ Créditos','data-move="transfer" data-wallet="'+esc(w.group_id)+'"')+
-       btn('− Créditos','data-move="collect" data-wallet="'+esc(w.group_id)+'"')+
-       (account.role==='admin'&&w.monthly_enabled?btn('+ Créditos mensais','data-monthly-wallet="'+esc(w.group_id)+'"'):'')+
-       '<a href="/admin/reseller?group_id='+encodeURIComponent(w.group_id)+'">Abrir revenda</a>'+
-       (account.role==='admin'&&w.enabled?btn('Entrar','data-delegate="'+esc(w.group_id)+'"'):'')+'</div>':'')+'</article>';
-   }).join('')||empty('Nenhuma revenda disponível.'))+'</div></section><p><a href="/admin/finance">Faturamento mensal</a> · <a href="/admin/reseller-requests">Pedidos de cadastro</a></p>';
+    return '<article class="resellerPremium"><div class="resellerTop"><span class="resellerAvatar" aria-hidden="true">'+esc(String(w.name||'?').slice(0,1).toUpperCase())+'</span><strong>'+esc(w.name)+'</strong><span class="badge" data-status="'+(w.enabled?'active':'blocked')+'">'+(w.enabled?'Ativa':'Suspensa')+'</span></div>'+
+     '<div class="resellerBalance"><div><small>Créditos anuais</small><b>'+num(w.balance)+'</b></div>'+
+     (w.monthly_day_wallet?.enabled?'<div><small>Créditos mensais</small><b>'+esc(monthlyCreditText(w.monthly_day_wallet.available_days))+'</b><small>'+num(w.monthly_day_wallet.available_days)+' dias</small></div>':'')+'</div>'+
+     (direct?'<div class="resellerMainActions"><a href="/admin/reseller?group_id='+encodeURIComponent(w.group_id)+'">Gerenciar</a>'+
+       (account.role==='admin'&&w.enabled?btn('Entrar','data-delegate="'+esc(w.group_id)+'"'):'')+'</div><div class="resellerCreditActions">'+
+       btn('+ Anuais','data-move="transfer" aria-label="Adicionar créditos anuais" data-wallet="'+esc(w.group_id)+'"')+
+       btn('− Anuais','data-move="collect" aria-label="Recolher créditos anuais" data-wallet="'+esc(w.group_id)+'"')+
+       (account.role==='admin'&&w.monthly_enabled?btn('+ Mensais','data-monthly-wallet="'+esc(w.group_id)+'" aria-label="Adicionar créditos mensais"'):'')+'</div>':'')+'</article>';
+   }).join('')||empty('Nenhuma revenda disponível.'))+'</div><div class="resellerLinks"><a href="/admin/finance">Faturamento mensal</a><a href="/admin/reseller-requests">Pedidos de cadastro</a></div>';
   if($('newReseller'))$('newReseller').onclick=newReseller
  }catch(err){if(epoch===version&&$('funds'))$('funds').textContent=err.message}
 }

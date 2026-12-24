@@ -17,7 +17,7 @@ class ClientDetailUi(unittest.TestCase):
             browser=pw.chromium.launch(executable_path=os.getenv('WV_CHROMIUM_PATH') or None)
             for width,height in ((320,720),(390,844),(1280,850)):
                 with self.subTest(width=width):
-                    d=dict(code='aaaaaaaaaa',name='Cliente demonstração',native_mac='02:00:00:00:12:34',platform='android_tv',
+                    d=dict(code='aaaaaaaaaa',name='Cliente demonstração',native_mac='02:00:00:00:12:34',platform='android_tv',platform_observed_at=now-120,
                            category='monthly',expires=now+86400*15,last_seen_at=now-120,group_id=2,
                            customer_whatsapp='5511999990000',notes='Revisar renovação',mac_password_protected=True,has_catalog=True)
                     other=dict(code='bbbbbbbbbb',name='Outro cliente',native_mac='02:00:00:00:12:35',expires=0,group_id=2)
@@ -118,6 +118,45 @@ class ClientDetailUi(unittest.TestCase):
             browser.close()
 
 
+class PremiumResellerUi(unittest.TestCase):
+    def test_reseller_summary_real_wallet_values_and_mobile_layout(self):
+        with sync_playwright() as pw:
+            browser=pw.chromium.launch(executable_path=os.getenv('WV_CHROMIUM_PATH') or None)
+            page=browser.new_page(viewport=dict(width=320,height=720))
+            def serve(route):
+                path=urlsplit(route.request.url).path
+                if path=='/admin':return route.fulfill(content_type='text/html',body=render())
+                data={
+                    '/api/admin/account':dict(role='admin',email='operator@example.test'),
+                    '/api/admin/devices':[], '/api/admin/client-groups':[],
+                    '/api/admin/dashboard/summary':dict(credits=0),
+                    '/api/admin/credits':dict(network=[
+                        dict(group_id=11,name='Revenda A',enabled=True,balance=100,monthly_enabled=False),
+                        dict(group_id=12,name='Revenda B',enabled=False,balance=21,monthly_enabled=True,
+                             monthly_day_wallet=dict(enabled=True,available_days=45))
+                    ],wallets=[])
+                }
+                return route.fulfill(json=data.get(path,dict(ok=True)))
+            page.route('http://whovision.invalid/**',serve)
+            page.goto('http://whovision.invalid/admin')
+            page.locator('[data-nav=resellers]').click()
+            cards=page.locator('.resellerPremium')
+            expect(cards).to_have_count(2)
+            first=cards.filter(has_text='Revenda A')
+            second=cards.filter(has_text='Revenda B')
+            expect(first).to_contain_text('100')
+            expect(first).not_to_contain_text('Não habilitada')
+            expect(first.get_by_role('button',name='Entrar')).to_be_visible()
+            expect(second).to_contain_text('45 dias')
+            expect(second).to_contain_text('Suspensa')
+            expect(second.get_by_role('button',name='Entrar')).to_have_count(0)
+            expect(second.get_by_role('link',name='Gerenciar')).to_have_attribute('href','/admin/reseller?group_id=12')
+            for width in (320,390,1280):
+                page.set_viewport_size(dict(width=width,height=844))
+                self.assertTrue(page.evaluate('document.documentElement.scrollWidth <= innerWidth'))
+            browser.close()
+
+
 class ClientDetailRealApi(unittest.TestCase):
     setUp=fixture.ApiTests.setUp
     tearDown=fixture.ApiTests.tearDown
@@ -155,7 +194,12 @@ class ClientDetailRealApi(unittest.TestCase):
             with page.expect_response(lambda r:r.url.endswith('/api/admin/playlists') and r.status==202):
                 modal.get_by_role('button',name='Adicionar lista').click()
             expect(modal).to_be_hidden()
+            expect(page.locator('#syncCenter')).to_be_visible()
+            expect(page.locator('#syncCenter')).to_contain_text('Reserva de teste')
+            expect(page.locator('#syncCenter')).to_have_attribute('data-expanded','false',timeout=6000)
             self.assertTrue(server.CATALOG_V3.process_one())
+            expect(page.locator('#syncCenter .syncJob')).to_have_attribute('data-state','ready',timeout=10000)
+            page.locator('[data-sync-dismiss]').click()
             expect(page.locator('#detailPlaylists')).to_contain_text('Reserva de teste')
             ready=page.locator('.playlistEntry').filter(has_text='Reserva de teste')
             expect(ready).to_contain_text(re.compile('Disponível|Em uso'),timeout=10000)
@@ -186,9 +230,15 @@ class ClientDetailRealApi(unittest.TestCase):
             self.assertEqual(activated.status,200,activated.text())
             jobs=server.CATALOG_V3
             job=jobs.add_playlist(a['code'],'Adicional','https://example.invalid/extra')
+            # Registration/admin activation alone must not invent an MSX platform.
+            initial=page.request.get(origin+'/api/admin/devices').json()
+            self.assertIsNone(next(x for x in initial if x['code']==a['code'])['platform_observed_at'])
+            self.assertIsNone(next(x for x in initial if x['code']==b['code'])['platform_observed_at'])
+            boot=page.request.get(origin+'/api/device/bootstrap?mac='+a['mac']+'&platform=android_mobile',
+                                  headers={'Authorization':'Bearer '+a['token']})
+            self.assertEqual(boot.status,200,boot.text())
             with server.connect() as db:
-                db.execute("UPDATE devices SET platform='android_mobile' WHERE code=?",(a['code'],))
-                db.execute("UPDATE devices SET name='Cliente bloqueado',blocked=1,platform='msx_roku' WHERE code=?",(b['code'],))
+                db.execute("UPDATE devices SET name='Cliente bloqueado',blocked=1 WHERE code=?",(b['code'],))
             response=page.request.get(origin+'/api/admin/devices')
             devices=response.json()
             record=next(x for x in devices if x['code']==a['code'])
@@ -202,7 +252,7 @@ class ClientDetailRealApi(unittest.TestCase):
             expect(card).to_contain_text('Android Mobile')
             expect(card.locator('[data-client-lists]')).to_have_text('2')
             expect(other.locator('[data-status=blocked]')).to_have_text('Bloqueado')
-            expect(other).to_contain_text('Roku')
+            expect(other).to_contain_text('Não identificado')
             expect(card.get_by_role('button',name='Editar cliente')).to_be_visible()
             expect(card.get_by_role('button',name='Excluir cliente')).to_be_visible()
             for width in (320,390,1280):

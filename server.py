@@ -17254,11 +17254,13 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(401,{'error':'Dispositivo não autenticado'})
                 code=row['code']
                 self.require_api_rate('entry',code)
+                # Only a platform explicitly reported in an authenticated bootstrap is evidence.
+                observed=now if platform is not None else row['platform_observed_at']
                 if platform is None:platform=row['platform'] if row['platform'] in multi.PLATFORMS else 'msx_generic'
                 if 'version' not in params:version=row['app_version']
-                if (platform,version,now,now)!=(row['platform'],row['app_version'],row['last_seen_at'],row['seen']):
-                    c.execute('UPDATE devices SET platform=?,app_version=?,last_seen_at=?,seen=? WHERE code=?',(platform,version,now,now,code))
-                    row=dict(row,platform=platform,app_version=version,last_seen_at=now,seen=now)
+                if (platform,version,now,now,observed)!=(row['platform'],row['app_version'],row['last_seen_at'],row['seen'],row['platform_observed_at']):
+                    c.execute('UPDATE devices SET platform=?,app_version=?,last_seen_at=?,seen=?,platform_observed_at=? WHERE code=?',(platform,version,now,now,observed,code))
+                    row=dict(row,platform=platform,app_version=version,last_seen_at=now,seen=now,platform_observed_at=observed)
                 result={'mac':alias if device_id else device_mac(code),'code':code,'expires':row['expires'],**multi.device_fields(row,now)}
                 meta=c.execute('SELECT archived FROM client_meta WHERE code=?',(code,)).fetchone()
                 if (meta and meta['archived']) or credits.device_financial_blocked(c,code,now):result['status']='blocked'
@@ -17817,7 +17819,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not identity:return self.send(401,{'error':'Entre no painel'})
                 now=int(time.time())
                 with connect() as c:
-                    rows=c.execute("SELECT d.code,d.name,d.expires,d.blocked,(CASE WHEN json_valid(d.playlist) AND json_type(d.playlist)='array' THEN json_array_length(d.playlist) ELSE 0 END) AS playlist_count,d.seen,d.platform,d.app_version,d.ui_mode,d.player_config,d.last_seen_at,d.force_logout_at,(SELECT native_mac FROM android_device_cloud ac WHERE ac.device=d.code) AS native_mac,m.group_id,COALESCE(g.name,'WhoVision (eu)') AS reseller,COALESCE(m.category,'unclassified') AS category,COALESCE(m.contact,'') AS contact,COALESCE(m.customer_whatsapp,'') AS customer_whatsapp,COALESCE(m.notes,'') AS notes,COALESCE(m.archived,0) AS archived,EXISTS(SELECT 1 FROM provider_login_allowed a WHERE a.code=d.code AND a.group_id=COALESCE(m.group_id,0)) AS provider_login,EXISTS(SELECT 1 FROM device_mac_passwords p WHERE p.device=d.code) AS mac_password_protected FROM devices d LEFT JOIN client_meta m ON m.code=d.code LEFT JOIN client_groups g ON g.id=m.group_id ORDER BY d.seen DESC").fetchall()
+                    rows=c.execute("SELECT d.code,d.name,d.expires,d.blocked,(CASE WHEN json_valid(d.playlist) AND json_type(d.playlist)='array' THEN json_array_length(d.playlist) ELSE 0 END) AS playlist_count,d.seen,d.platform,d.platform_observed_at,d.app_version,d.ui_mode,d.player_config,d.last_seen_at,d.force_logout_at,(SELECT native_mac FROM android_device_cloud ac WHERE ac.device=d.code) AS native_mac,m.group_id,COALESCE(g.name,'WhoVision (eu)') AS reseller,COALESCE(m.category,'unclassified') AS category,COALESCE(m.contact,'') AS contact,COALESCE(m.customer_whatsapp,'') AS customer_whatsapp,COALESCE(m.notes,'') AS notes,COALESCE(m.archived,0) AS archived,EXISTS(SELECT 1 FROM provider_login_allowed a WHERE a.code=d.code AND a.group_id=COALESCE(m.group_id,0)) AS provider_login,EXISTS(SELECT 1 FROM device_mac_passwords p WHERE p.device=d.code) AS mac_password_protected FROM devices d LEFT JOIN client_meta m ON m.code=d.code LEFT JOIN client_groups g ON g.id=m.group_id ORDER BY d.seen DESC").fetchall()
                     group=identity.get('group_id') if identity['role']=='reseller' else None
                     monthly_groups={r['group_id'] for r in rows if r['category']=='monthly'
                                     and (identity['role']!='reseller' or r['group_id']==group)}
@@ -17848,7 +17850,7 @@ class Handler(BaseHTTPRequestHandler):
                     lists_count=slot_counts.get(code,0)+int(code in primary_slots or (code not in removed and r['playlist_count']>0))
                     group=r['group_id']
                     suspended=r['category']=='monthly' and financial.get(group,False)
-                    result.append(dict(code=code,mac=r['native_mac'] or device_mac(code),name=r['name'],expires=r['expires'],blocked=bool(r['blocked']),count=n,direct_lists=x,lists_count=lists_count,has_catalog=bool(n or x),seen=r['seen'],group_id=r['group_id'],reseller=r['reseller'],category=r['category'],contact=r['contact'],customer_whatsapp=r['customer_whatsapp'],native_mac=r['native_mac'],whatsapp_draft=customer_wa.draft(r['name'],r['expires'],r['blocked'],r['customer_whatsapp'],now),notes=r['notes'],archived=bool(r['archived']),provider_login=bool(r['provider_login']),mac_password_protected=bool(r['mac_password_protected']),financial_blocked=bool(suspended),**multi.device_fields(r,now)))
+                    result.append(dict(code=code,mac=r['native_mac'] or device_mac(code),name=r['name'],expires=r['expires'],blocked=bool(r['blocked']),count=n,direct_lists=x,lists_count=lists_count,has_catalog=bool(n or x),seen=r['seen'],group_id=r['group_id'],reseller=r['reseller'],category=r['category'],contact=r['contact'],customer_whatsapp=r['customer_whatsapp'],native_mac=r['native_mac'],whatsapp_draft=customer_wa.draft(r['name'],r['expires'],r['blocked'],r['customer_whatsapp'],now),notes=r['notes'],archived=bool(r['archived']),provider_login=bool(r['provider_login']),mac_password_protected=bool(r['mac_password_protected']),financial_blocked=bool(suspended),platform_observed_at=r['platform_observed_at'],**multi.device_fields(r,now)))
                 return self.send(200,result)
             if path in ('/media/hls.min.js','/media/mpegts.min.js','/media/hls.LICENSE','/media/mpegts.LICENSE'):
                 asset=BASE/'vendor'/path.rsplit('/',1)[1]
@@ -18986,7 +18988,9 @@ class Handler(BaseHTTPRequestHandler):
                                              'selected':False,'count':0})
                         status=200
                     elif action=='status':
-                        result=CATALOG_V3.status(CATALOG_V3.playlist_owner(code,ident),str(d.get('id',''))) or {'state':'none','count':0};status=200
+                        detail=d.get('progress_detail',False)
+                        if type(detail) is not bool:raise ValueError('Detalhe de progresso inválido')
+                        result=CATALOG_V3.status(CATALOG_V3.playlist_owner(code,ident),str(d.get('id','')),progress_detail=detail) or {'state':'none','count':0};status=200
                     elif action=='retry':
                         job=d.get('job')
                         if set(d)-{'action','code','playlist','job','mac_password','mac_passwords','confirm_shrink'} or not ident or not isinstance(job,str) or not re.fullmatch(r'[a-f0-9]{32}',job) or type(d.get('confirm_shrink',False)) is not bool:
