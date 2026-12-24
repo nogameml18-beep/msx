@@ -142,4 +142,57 @@ public final class NativePlayerSmokeTest {
         }finally{if(screen!=null){final NativePlayerActivity closing=screen;instrumentation.runOnMainSync(closing::finish);instrumentation.waitForIdleSync();}NativePlayerActivity.installTestMedia(false);fixture.delete();}
         assertTrue("Closing player reports stop",stoppedPresence.await(8,java.util.concurrent.TimeUnit.SECONDS));
     }
+    @Test public void actualLiveEofRevalidatesLegacy404WithoutReusingSeq() throws Exception {
+        Instrumentation instrumentation=InstrumentationRegistry.getInstrumentation();
+        Context target=instrumentation.getTargetContext();
+        final String token="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",old="0123456789abcdef0123456789abcdef",next="11111111111111111111111111111111";
+        byte[] video;
+        try(InputStream in=instrumentation.getContext().getAssets().open("wv-live-test/fixture.ts");ByteArrayOutputStream out=new ByteArrayOutputStream()){
+            byte[] b=new byte[8192];int n;while((n=in.read(b))!=-1)out.write(b,0,n);video=out.toByteArray();
+        }
+        assertTrue(video.length>0);
+        java.util.concurrent.atomic.AtomicInteger grants=new java.util.concurrent.atomic.AtomicInteger(),checks=new java.util.concurrent.atomic.AtomicInteger();
+        NativeApi fake=new NativeApi((path,body,bearer)->{
+            if(path.equals("/api/device/catalog/play")){
+                grants.incrementAndGet();assertEquals(token,body.optString("token"));assertEquals(old,body.optString("version"));assertEquals(17,body.optInt("seq"));
+                // Production before the backend hotfix reports 404, not 409,
+                // when the revision was replaced between opening and recovery.
+                throw new NativeApi.ApiError(404,"","","Conteúdo não encontrado",0);
+            }
+            if(path.equals("/api/device/status")){
+                checks.incrementAndGet();assertEquals(token,body.optString("token"));assertFalse(body.optBoolean("home_warmup",true));
+                return NativeApi.json("status","active","catalog_v3",true,"revision",next,"catalog_mode","m3u","playlist_id","fixture-list","code","EOFTEST001","expires",4102444800L);
+            }
+            if(path.equals("/api/device/player-presence"))return NativeApi.json("ok",true);
+            if(path.endsWith("/catalog/epg"))return NativeApi.json("programs",new org.json.JSONArray());
+            if(path.contains("profile-cloud"))return NativeApi.json("records",new org.json.JSONArray());
+            return new org.json.JSONObject();
+        });
+        NativeApi.Session session=new NativeApi.Session(token,NativeApi.json("status","active","catalog_v3",true,"revision",old,"catalog_mode","m3u","playlist_id","fixture-list","code","EOFTEST001","expires",4102444800L));
+        org.json.JSONObject station=NativeApi.json("kind","live","seq",17,"name","Canal sintético EOF","category","TV","media_format","ts");
+        new NativePlaybackPrefs(target,"EOFTEST001","principal").set("liveEngine","exo");
+        NativeLiveSession.install(fake,session,new org.json.JSONArray().put(station),0);
+        NativePlayerActivity.installTestLiveSource(()->new androidx.media3.datasource.ByteArrayDataSource(video));
+        NativePlayerActivity screen=null;
+        try{
+            screen=(NativePlayerActivity)instrumentation.startActivitySync(new Intent(target,NativePlayerActivity.class)
+                .putExtra("title","Canal sintético EOF").putExtra("url","https://fixture.invalid/live/fixture.ts").putExtra("live",true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            final NativePlayerActivity actual=screen;final boolean[] decoded={false};
+            long until=SystemClock.elapsedRealtime()+35000;
+            while(SystemClock.elapsedRealtime()<until&&checks.get()==0){
+                instrumentation.runOnMainSync(()->{PlayerView p=findPlayer(actual.getWindow().getDecorView());Player x=p==null?null:p.getPlayer();if(x!=null&&x.getVideoSize().width>0&&x.isPlaying())decoded[0]=true;});
+                SystemClock.sleep(80);
+            }
+            assertTrue("Finite local TS really decoded before ending",decoded[0]);
+            androidx.test.uiautomator.UiDevice ui=androidx.test.uiautomator.UiDevice.getInstance(instrumentation);
+            assertTrue("Stale list diagnosed from API, not a false missing station",ui.wait(androidx.test.uiautomator.Until.hasObject(androidx.test.uiautomator.By.textContains("A lista mudou")),10000));
+            assertEquals("Only one old-reference grant",1,grants.get());
+            assertEquals("One authorized status lookup",1,checks.get());
+            androidx.test.uiautomator.UiObject2 retry=ui.findObject(androidx.test.uiautomator.By.text("Tentar novamente"));if(retry!=null)retry.click();
+            SystemClock.sleep(1200);assertEquals("Must not silently use old seq with new revision",1,grants.get());
+        }finally{
+            if(screen!=null){final NativePlayerActivity closing=screen;instrumentation.runOnMainSync(closing::finish);instrumentation.waitForIdleSync();}
+            NativePlayerActivity.installTestLiveSource(null);
+        }
+    }
 }
