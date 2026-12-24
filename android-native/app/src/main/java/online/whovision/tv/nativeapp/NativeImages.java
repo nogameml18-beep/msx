@@ -18,6 +18,12 @@ import java.util.concurrent.*;
 
 /** Bounded, session-scoped real artwork; never holds a recycled view or Activity alive. */
 final class NativeImages {
+    interface TestArtwork { Bitmap draw(String url); }
+    private static volatile TestArtwork testArtwork;
+    static void installTestArtwork(TestArtwork source){
+        if(!BuildConfig.DEBUG)throw new SecurityException("Imagens de fixture restritas a debug");
+        testArtwork=source;
+    }
     private static final Object FILE_LOCK = new Object();
     private static final int MAX_BYTES = 1536 * 1024;
     private static final int DISK_BYTES = 48 * 1024 * 1024;
@@ -32,6 +38,7 @@ final class NativeImages {
     private final File cache;
     private final ThreadPoolExecutor io;
     private final LruCache<String, Bitmap> ram;
+    private final NativeArtwork.FailureMemo failures=new NativeArtwork.FailureMemo();
     private final int decodeWidth, decodeHeight;
     private volatile Scope active;
     private boolean closed;
@@ -63,7 +70,7 @@ final class NativeImages {
         // Each scope switch gets a unique object even if A -> B -> A, so
         // a stale in-flight request cannot paint or repopulate the new cache.
         active = new Scope(marker);
-        ram.evictAll();
+        ram.evictAll();failures.clear();
         io.getQueue().clear();
         synchronized (FILE_LOCK) {
             if (!marker.equals(readMarker())) {
@@ -96,7 +103,7 @@ final class NativeImages {
 
     static String allowed(String candidate) {
         try {
-            if (candidate == null || candidate.length() > 2048) return "";
+            if (candidate == null || candidate.length() > 2048 || NativeArtwork.isPlaceholder(candidate)) return "";
             if (candidate.startsWith("/api/device/artwork-thumb/")) candidate = NativeApi.ORIGIN + candidate;
             URI uri = new URI(candidate);
             if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getRawUserInfo() != null
@@ -112,32 +119,47 @@ final class NativeImages {
         return "";
     }
 
-    void show(ImageView image, String candidate) {show(image,candidate,null);}
-    void show(ImageView image,String candidate,Runnable loaded) {
-        String src = allowed(candidate);
-        Scope scope = active;
-        String key = scope == null ? "" : hash(scope.hash + "|" + src);
-        image.setTag(key);
-        image.setImageDrawable(null);
-        if (scope == null || src.isEmpty()) return;
-        Bitmap known = ram.get(key);
-        if (known != null && scope == active) {
-            image.setImageBitmap(known);if(loaded!=null)loaded.run();
-            return;
-        }
-        WeakReference<ImageView> target = new WeakReference<>(image);
-        io.execute(() -> {
-            if (scope != active || target.get() == null) return;
-            Bitmap bitmap = load(key, src, scope);
-            synchronized (this) {
-                if (bitmap == null || scope != active) return;
-                ram.put(key, bitmap);
+    static String allowed(String candidate,boolean wide){
+        String real=allowed(candidate);return real.isEmpty()?"":allowed(NativeArtwork.tmdbSized(real,wide));
+    }
+    void show(ImageView image,String candidate){show(image,candidate,null);}
+    void show(ImageView image,String candidate,Runnable loaded){
+        showCandidates(image,java.util.Collections.singletonList(candidate),null,loaded);
+    }
+    /** Every candidate belongs to the server/list, not an invented poster.
+     * Try cached real art immediately and move to next authorized source
+     * on decoder/network/role failure. Skip temporarily failed origins. */
+    void showCandidates(ImageView image,java.util.List<String> candidates,NativeArtwork.Role role,Runnable loaded){
+        Scope scope=active;image.setImageDrawable(null);
+        java.util.List<String> urls=new java.util.ArrayList<>();
+        if(candidates!=null)for(String c:candidates){String real=role==null?allowed(c):allowed(c,role==NativeArtwork.Role.BACKDROP);if(!real.isEmpty()&&!urls.contains(real))urls.add(real);}
+        String request=scope==null?"":hash(scope.hash+"|"+urls.toString()+"|"+String.valueOf(role));
+        image.setTag(request);if(scope==null||urls.isEmpty())return;
+        for(String src:urls){
+            if(BuildConfig.DEBUG&&testArtwork!=null&&src.startsWith("https://image.tmdb.org/t/p/")&&src.contains("/wv_fixture_")){
+                Bitmap fixture=testArtwork.draw(src);if(fixture!=null){image.setImageBitmap(fixture);if(loaded!=null)loaded.run();return;}
             }
-            ImageView current = target.get();
-            if (current != null) current.post(() -> {
-                ImageView view = target.get();
-                if (view != null && key.equals(view.getTag()) && scope == active) {view.setImageBitmap(bitmap);if(loaded!=null)loaded.run();}
-            });
+            Bitmap known=ram.get(hash(scope.hash+"|"+src));
+            if(known!=null&&scope==active&&(role==null||NativeArtwork.acceptable(role,known.getWidth(),known.getHeight()))){
+                image.setImageBitmap(known);if(loaded!=null)loaded.run();return;
+            }
+        }
+        WeakReference<ImageView> target=new WeakReference<>(image);
+        io.execute(()->{
+            for(String src:urls){
+                if(scope!=active||target.get()==null)return;
+                String key=hash(scope.hash+"|"+src),failureKey=key+"|"+String.valueOf(role);
+                if(failures.isFailed(failureKey,System.currentTimeMillis()))continue;
+                Bitmap bitmap=ram.get(key);
+                if(bitmap==null)bitmap=load(key,src,scope);
+                if(bitmap==null||(role!=null&&!NativeArtwork.acceptable(role,bitmap.getWidth(),bitmap.getHeight()))){
+                    if(scope==active)failures.markFailed(failureKey,System.currentTimeMillis());continue;
+                }
+                synchronized(this){if(scope!=active)return;ram.put(key,bitmap);}
+                final Bitmap result=bitmap;ImageView current=target.get();
+                if(current!=null)current.post(()->{ImageView view=target.get();if(view!=null&&request.equals(view.getTag())&&scope==active){view.setImageBitmap(result);if(loaded!=null)loaded.run();}});
+                return;
+            }
         });
     }
 
@@ -148,6 +170,7 @@ final class NativeImages {
         for (String candidate : NativeParity.warmupOrder(candidates)) {
             String src = allowed(candidate);
             if (src.isEmpty()) continue;
+            if(BuildConfig.DEBUG&&testArtwork!=null&&src.contains("/wv_fixture_"))continue;
             String key = hash(scope.hash + "|" + src);
             if (ram.get(key) != null) continue;
             io.execute(() -> {

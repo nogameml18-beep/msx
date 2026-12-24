@@ -1687,7 +1687,7 @@ public final class NativeMainActivity extends Activity {
         // a poster-only fallback without stretching or wrong proportions.
         backdrop.setScaleType(backdropArt.isEmpty()?ImageView.ScaleType.FIT_CENTER:ImageView.ScaleType.CENTER_CROP);
         artParams=new android.widget.FrameLayout.LayoutParams(-1,heroHeight);
-        images.show(backdrop,backdropArt.isEmpty()?art(item,true):backdropArt);
+        showArt(backdrop,item,true,null);
         artParams.gravity=Gravity.TOP|Gravity.CENTER_HORIZONTAL;
         hero.addView(backdrop,artParams);
         View scrim=new View(this);
@@ -2001,7 +2001,7 @@ public final class NativeMainActivity extends Activity {
         image.setScaleType(ImageView.ScaleType.FIT_CENTER);
         image.setContentDescription(null);
         artFrame.addView(image,new android.widget.FrameLayout.LayoutParams(-1,-1));
-        images.show(image,art(item,true));
+        showArt(image,item,true,null);
         TextView playMark=text("▶",18,WHITE,true);playMark.setGravity(Gravity.CENTER);
         playMark.setPadding(dp(11),dp(7),dp(11),dp(7));
         playMark.setBackground(bg(0xaa241a3d,PURPLE,999));
@@ -2105,7 +2105,26 @@ public final class NativeMainActivity extends Activity {
         for(int i=0;i<rows.length();i++){JSONObject item=rows.optJSONObject(i);if(item!=null)urls.add(art(item,false));}
         images.warm(urls);
     }
-    private String art(JSONObject item,boolean wide){String[] keys=wide?new String[]{"backdrop_thumb","backdrop_url","backdrop","thumb","poster_url","logo","poster","tmdb_poster"}:new String[]{"thumb","poster_url","poster","logo","cover","tmdb_poster"};for(String k:keys){String src=item.optString(k);if(!NativeImages.allowed(src).isEmpty())return src;}return "";}
+    private java.util.List<String> artworkChain(JSONObject item,boolean wide){
+        java.util.Map<String,String> fields=new java.util.LinkedHashMap<>();
+        if(item==null)return new java.util.ArrayList<>();
+        for(String k:new String[]{"thumb","poster_url","poster","logo","cover","tmdb_poster","backdrop_thumb","backdrop_url","backdrop","tmdb_backdrop","snapshot_logo","snapshot_backdrop","poster_source","backdrop_source"})fields.put(k,item.optString(k));
+        java.util.List<String> raw="live".equals(item.optString("kind"))?NativeArtwork.logoChain(fields):NativeArtwork.chain(wide,fields);
+        java.util.List<String> out=new java.util.ArrayList<>();
+        for(String candidate:raw){String real=NativeImages.allowed(candidate,wide);if(!real.isEmpty()&&!out.contains(real))out.add(real);}
+        return out;
+    }
+    private String art(JSONObject item,boolean wide){java.util.List<String> chain=artworkChain(item,wide);return chain.isEmpty()?"":chain.get(0);}
+    private void showArt(ImageView image,JSONObject item,boolean wide,Runnable loaded){
+        NativeArtwork.Role role="live".equals(item.optString("kind"))?NativeArtwork.Role.LOGO:wide?NativeArtwork.Role.BACKDROP:NativeArtwork.Role.POSTER;
+        images.showCandidates(image,artworkChain(item,wide),role,()->{
+            if(wide&&image.getDrawable()!=null){
+                int w=image.getDrawable().getIntrinsicWidth(),h=image.getDrawable().getIntrinsicHeight();
+                image.setScaleType(w>h*1.25?ImageView.ScaleType.CENTER_CROP:ImageView.ScaleType.FIT_CENTER);
+            }
+            if(loaded!=null)loaded.run();
+        });
+    }
     private LinearLayout posterCard(JSONObject item,int w,boolean live){
         return posterCard(item,w,live,-1);
     }
@@ -2129,7 +2148,7 @@ public final class NativeMainActivity extends Activity {
         if(live){
             image.setScaleType(ImageView.ScaleType.FIT_CENTER);image.setBackground(bg(0xff252031,0,7));image.setClipToOutline(true);
             card.addView(image,new LinearLayout.LayoutParams(dp(tv?76:44),dp(tv?48:38)));
-            images.show(image,artwork);
+            showArt(image,item,false,null);
         }else{
             NativePosterFrame frame=new NativePosterFrame(this);
             frame.setBackground(bg(0xff1e182b,0,12));frame.setClipChildren(true);
@@ -2139,7 +2158,7 @@ public final class NativeMainActivity extends Activity {
             frame.addView(placeholder,new android.widget.FrameLayout.LayoutParams(-1,-1));
             image.setScaleType(ImageView.ScaleType.CENTER_CROP);
             frame.addView(image,new android.widget.FrameLayout.LayoutParams(-1,-1));
-            if(!NativeImages.allowed(artwork).isEmpty())images.show(image,artwork);
+            if(!NativeImages.allowed(artwork).isEmpty())showArt(image,item,false,null);
             String realYear=NativeWebLayout.yearBadge(item.optString("year"));
             if(!realYear.isEmpty()){
                 TextView year=text(realYear,11,WHITE,true);year.setIncludeFontPadding(false);
@@ -2659,7 +2678,7 @@ public final class NativeMainActivity extends Activity {
         LinearLayout head=linear(LinearLayout.HORIZONTAL);head.setGravity(Gravity.CENTER_VERTICAL);
         ImageView logo=new ImageView(this);logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
         logo.setBackground(bg(0xff20182f,0,10));logo.setClipToOutline(true);
-        images.show(logo,art(livePreviewItem,false));
+        showArt(logo,livePreviewItem,false,null);
         head.addView(logo,new LinearLayout.LayoutParams(dp(tv?92:68),dp(tv?58:44)));
         LinearLayout headCopy=linear(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams hcp=new LinearLayout.LayoutParams(0,-2,1);hcp.leftMargin=dp(12);
@@ -2696,8 +2715,8 @@ public final class NativeMainActivity extends Activity {
             livePreviewCategory.setText(secondary);
             livePreviewCategory.setVisibility(secondary.isEmpty()?View.GONE:View.VISIBLE);
         }
-        if(livePreviewArt!=null)images.show(livePreviewArt,art(item,false));
-        if(liveMiniLogo!=null)images.show(liveMiniLogo,art(item,false));paintLiveFavorite();startEmbeddedPreview(item);
+        if(livePreviewArt!=null)showArt(livePreviewArt,item,false,null);
+        if(liveMiniLogo!=null)showArt(liveMiniLogo,item,false,null);paintLiveFavorite();startEmbeddedPreview(item);
         if(livePreviewGuide!=null)livePreviewGuide.setText("Consultando programação…");
         if(livePreviewNext!=null)livePreviewNext.setText("");
         if(livePreviewBar!=null)livePreviewBar.setProgress(0);
@@ -2933,7 +2952,7 @@ public final class NativeMainActivity extends Activity {
         String wide=art(item,true);
         int heroHeight=dp(NativeFrenteC.detailsHeroHeightDp(dialogWidthDp,tv));
         backdrop.setVisibility(View.GONE);
-        if(!NativeImages.allowed(wide).isEmpty())images.show(backdrop,wide,()->backdrop.setVisibility(View.VISIBLE));
+        if(!NativeImages.allowed(wide).isEmpty())showArt(backdrop,item,true,()->backdrop.setVisibility(View.VISIBLE));
         content.addView(backdrop,new LinearLayout.LayoutParams(-1,heroHeight));
         LinearLayout body=linear(LinearLayout.VERTICAL);
         body.setPadding(dp(tv?26:18),dp(18),dp(tv?26:18),dp(22));
@@ -2944,7 +2963,7 @@ public final class NativeMainActivity extends Activity {
         String cover=art(item,false);
         int posterWidth=tv?dp(NativeFrenteC.detailsPosterWidthDp(widthDp(),true)):0;
         if(posterWidth==0||NativeImages.allowed(cover).isEmpty())poster.setVisibility(View.GONE);
-        else images.show(poster,cover);
+        else showArt(poster,item,false,null);
         head.addView(poster,new LinearLayout.LayoutParams(posterWidth,
             NativeDisplay.posterHeight(Math.max(posterWidth,1))));
         LinearLayout copy=linear(LinearLayout.VERTICAL);
@@ -3370,7 +3389,7 @@ public final class NativeMainActivity extends Activity {
             sc.addView(content);
             LinearLayout head=linear(LinearLayout.HORIZONTAL);head.setGravity(Gravity.CENTER_VERTICAL);
             ImageView cover=new ImageView(this);cover.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            cover.setBackground(bg(BG,0,10));images.show(cover,art(item,false));
+            cover.setBackground(bg(BG,0,10));showArt(cover,item,false,null);
             head.addView(cover,new LinearLayout.LayoutParams(dp(tv?110:84),NativeDisplay.posterHeight(dp(tv?110:84))));
             LinearLayout headCopy=linear(LinearLayout.VERTICAL);
             LinearLayout.LayoutParams hcp=new LinearLayout.LayoutParams(0,-2,1);hcp.leftMargin=dp(14);
@@ -3398,7 +3417,7 @@ public final class NativeMainActivity extends Activity {
         LinearLayout head=linear(LinearLayout.HORIZONTAL);head.setGravity(Gravity.CENTER_VERTICAL);
         ImageView logo=new ImageView(this);logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
         logo.setBackground(bg(0xff20182f,0,10));logo.setClipToOutline(true);
-        images.show(logo,art(item,false));
+        showArt(logo,item,false,null);
         head.addView(logo,new LinearLayout.LayoutParams(dp(tv?92:68),dp(tv?58:44)));
         LinearLayout headCopy=linear(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams hcp=new LinearLayout.LayoutParams(0,-2,1);hcp.leftMargin=dp(12);

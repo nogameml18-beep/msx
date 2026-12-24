@@ -47,6 +47,16 @@ public final class NativeUiSmokeTest {
         target=instrumentation.getTargetContext();
         ui=UiDevice.getInstance(instrumentation);
         new NativeTokenStore(target).clear();
+        NativeImages.installTestArtwork(url->{
+            boolean wide=url.contains("wide");int w=wide?480:200,h=wide?270:300;
+            android.graphics.Bitmap bitmap=android.graphics.Bitmap.createBitmap(w,h,android.graphics.Bitmap.Config.ARGB_8888);
+            android.graphics.Canvas canvas=new android.graphics.Canvas(bitmap);
+            android.graphics.Paint brush=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            int hue=Math.abs(url.hashCode())%360;brush.setColor(android.graphics.Color.HSVToColor(new float[]{hue,.52f,.75f}));canvas.drawRect(0,0,w,h,brush);
+            brush.setColor(0x90202034);canvas.drawCircle(w*.70f,h*.30f,w*.30f,brush);canvas.drawRect(0,h*.72f,w,h,brush);
+            brush.setColor(android.graphics.Color.WHITE);brush.setTextSize(wide?26:18);brush.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+            canvas.drawText("WHOVISION",w*.08f,h*.82f,brush);brush.setTextSize(13);canvas.drawText("FIXTURE",w*.08f,h*.90f,brush);return bitmap;
+        });
         NativeMainActivity.installTestTransport((path,body,bearer)->{
             try{return fixture(path,body,bearer);}catch(Throwable error){failure.compareAndSet(null,error);throw new java.io.IOException("Fixture contract error",error);}
         });
@@ -57,12 +67,14 @@ public final class NativeUiSmokeTest {
     @After public void teardown() {
         if(activity!=null)instrumentation.runOnMainSync(activity::finish);
         instrumentation.waitForIdleSync();
-        NativeMainActivity.installTestTransport(null);
+        NativeMainActivity.installTestTransport(null);NativeImages.installTestArtwork(null);
         new NativeTokenStore(target).clear();
     }
 
     private JSONObject row(String kind,int seq,String name) {
-        return NativeApi.json("kind",kind,"seq",seq,"id",String.valueOf(seq),"name",name,"category","ação|test","year","2026","adult",false);
+        return NativeApi.json("kind",kind,"seq",seq,"id",String.valueOf(seq),"name",name,"category","ação|test","year","2026","adult",false,
+            "thumb","https://image.tmdb.org/t/p/w342/wv_fixture_"+kind+"_"+seq+".jpg",
+            "backdrop","https://image.tmdb.org/t/p/w780/wv_fixture_wide_"+kind+"_"+seq+".jpg");
     }
     private JSONArray rows(String kind) {
         JSONArray a=new JSONArray();
@@ -219,6 +231,7 @@ public final class NativeUiSmokeTest {
         clickText("Principal");
         assertTrue("Home rail not rendered",ui.wait(Until.hasObject(By.text("TOP 10 FILMES")),12000));
         if("tv".equals(expectedShape))assertTrue("TV profile must render in landscape",ui.getDisplayWidth()>ui.getDisplayHeight());
+        assertTrue("Hero action with real fixture artwork",ui.wait(Until.hasObject(By.descStartsWith("Assistir")),12000));
         screenshot("home");
         if(remoteDevice()){
             focusRemoteButton("Início",false);
