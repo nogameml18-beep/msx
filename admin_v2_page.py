@@ -1,4 +1,5 @@
 """Monthly admin shell. Existing authenticated APIs keep ownership and billing rules."""
+import admin_pwa
 from credits_page import DEVICE_IDENTIFIER_ATTRS, DEVICE_IDENTIFIER_JS
 from mac_admin_password_page import SCRIPT as MAC_PASSWORD_SCRIPT
 
@@ -24,6 +25,8 @@ dialog{border-radius:14px;border:1px solid #655378;color:var(--ink);background:v
 :root{--bg:#0b0d15;--panel:#151824;--line:#2c3040;--muted:#b1b5c7;--violet:#c6acff;--ink:#f6f5fb;--strong:#7447cc;--green:#92e4b3;--amber:#ffd48b;--red:#ffacbd;font-size:16px}
 body{background:var(--bg);font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif}
 button{transition:background-color .15s,border-color .15s;color:var(--ink);background:#222637;border-color:#3b4053}
+html:not(.canInstall) [data-install]{display:none}
+@media(display-mode:standalone){[data-install]{display:none}}
 button.primary{background:#7040c5;border-color:#996cf0}
 button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible,textarea:focus-visible{outline:2px solid #c6acff;outline-offset:3px}
 input,select,textarea{background:#0e111c;border-color:#454b60;border-radius:10px}
@@ -161,12 +164,12 @@ button.danger{color:var(--red);border-color:#75465c;background:#362332}
 """
 
 BODY = """
-<section id="login"><form id="loginForm" class="card stack login-card">
+<section id="login"><div class="card stack login-card"><form id="loginForm" class="stack">
 <div class="brand">Who<b>Vision</b></div><div><h1>Entrar no painel</h1><p class="subtle">Administração WhoVision</p></div>
 <label>E-mail<input id="email" type="email" autocomplete="username" required></label>
 <label>Senha<input id="password" type="password" autocomplete="current-password" required></label>
 <button class="primary">Entrar</button><p id="loginMsg" role="status" data-error></p>
-</form></section>
+</form><button type="button" data-install>Instalar WhoVision Web</button></div></section>
 <div id="app" hidden>
 <nav id="nav" aria-label="Navegação do painel">
 <div class="navBrand"><div class="brand">Who<b>Vision</b></div><small>PAINEL DE CONTROLE</small></div>
@@ -188,6 +191,33 @@ BODY = """
 SCRIPT = r"""
 'use strict';
 const $=id=>document.getElementById(id);
+let installPrompt=null;
+function resetInstall(){
+ installPrompt=null;
+ document.documentElement.classList.remove('canInstall');
+}
+window.addEventListener('beforeinstallprompt',event=>{
+ if(window.matchMedia('(display-mode: standalone)').matches)return;
+ event.preventDefault();
+ installPrompt=event;
+ document.documentElement.classList.add('canInstall');
+});
+window.addEventListener('appinstalled',resetInstall);
+async function installPanelApp(){
+ if(!installPrompt)return;
+ const prompt=installPrompt;
+ resetInstall();
+ try{await prompt.prompt()}
+ catch{
+  const message='Abra o menu do Chrome e toque em Instalar.';
+  if($('login').hidden)tell(message);else $('loginMsg').textContent=message;
+ }
+}
+window.addEventListener('load',async()=>{
+ if(!window.isSecureContext || !('serviceWorker' in navigator))return;
+ try{await navigator.serviceWorker.register('/admin/panel-sw.js',{scope:'/admin'})}
+ catch{console.warn('WhoVision Web: registro do service worker indisponível.')}
+});
 const labels={active:'Ativo',soon:'A vencer',expired:'Vencido',blocked:'Bloqueado',pending:'Pendente'};
 const platforms={android_mobile:'Android Mobile',android_tv:'Android TV',msx_lg:'LG',msx_samsung:'Samsung',msx:'MSX',msx_generic:'MSX',msx_fire_tv:'Fire TV'};
 const pageTitles={home:'Visão geral',clients:'Clientes',activate:'Ativação mensal',resellers:'Revendas',settings:'Configurações'};
@@ -374,7 +404,7 @@ function drawHome(){
  for(const d of devices){const state=status(d);counts[state]++;if(soon(d))counts.soon++}
  const metrics=[['all','Total de clientes','Todos os aparelhos'],['active','Ativos','Com validade vigente'],['soon','Vencendo em 3 dias','Incluídos nos ativos'],['expired','Vencidos','Validade encerrada'],['blocked','Bloqueados','Acesso suspenso'],['pending','Pendentes','Sem validade definida']];
  const recent=devices.filter(d=>seen(d)>0).slice().sort((a,b)=>seen(b)-seen(a)).slice(0,6);
- $('page').innerHTML='<div class="stack">'+heading('Início','Acompanhe clientes, acessos e validade.',btn('+ Ativar mensal','id="quickActivate"',true))+
+ $('page').innerHTML='<div class="stack">'+heading('Início','Acompanhe clientes, acessos e validade.','<div class="inline">'+btn('+ Ativar mensal','id="quickActivate"',true)+btn('Instalar','id="installPanel" data-install aria-label="Instalar WhoVision Web"')+'</div>')+
   '<div class="dashboardOverview"><section class="card balance"><div><span class="sectionLabel">CARTEIRA DA CONTA</span><h2>Saldo de créditos</h2></div><strong>'+esc(balance)+'</strong><small class="planChip"><span aria-hidden="true">●</span> Plano mensal · 30 dias</small></section>'+
   '<section class="dashboardStats" aria-label="Situação dos clientes"><div class="sectionHead"><h2>Visão geral</h2><small>Toque para consultar</small></div>'+
   '<div class="metrics">'+metrics.map(([f,n,detail])=>'<button class="metric" type="button" data-filter="'+f+'"><span class="metricTop"><span class="metricLabel">'+n+'</span>'+metricIcon(f)+'</span><strong>'+num(counts[f])+'</strong><small>'+detail+'</small></button>').join('')+'</div></section></div>'+
@@ -1106,6 +1136,7 @@ async function loadHistory(epoch){
 }
 document.addEventListener('click',e=>{
  const b=e.target.closest('button');if(!b||b.disabled)return;
+ if(b.hasAttribute('data-install')){installPanelApp();return}
  if(b.dataset.nav){show(b.dataset.nav);return}
  if(b.dataset.filter){if(page==='home'){openClients(b.dataset.filter);return}
   filter=b.dataset.filter;clientPage=1;document.querySelectorAll('.filterbar [data-filter]').forEach(n=>n.setAttribute('aria-pressed',String(n===b)));drawRows();return}
@@ -1147,6 +1178,7 @@ def render():
     script = DEVICE_IDENTIFIER_JS + '\nconst DEVICE_PATTERN='+attrs+';\n'+SCRIPT
     html = ('<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'
+            + admin_pwa.HEAD +
             '<title>WhoVision | Painel</title><style>'+STYLE+'</style></head><body>'+BODY+
             '<script>'+MAC_PASSWORD_SCRIPT+'</script><script>'+script+'</script></body></html>')
     return html

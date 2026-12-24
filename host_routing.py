@@ -12,6 +12,8 @@ porque pode ser forjado por quem chama a origem diretamente.
 import os
 import re
 
+import admin_pwa
+
 PANEL_HOST = (os.environ.get("WV_PANEL_HOST") or "painel.whovision.online").strip().lower()
 APP_HOST = (os.environ.get("WV_APP_HOST") or "tv.whovision.online").strip().lower()
 
@@ -151,7 +153,7 @@ def _panel_landing():
         "<meta property=\"og:title\" content=\"WhoVision | Painel administrativo\">"
         "<meta property=\"og:description\" content=\"Gestão de clientes, revendas, créditos, DNS e código do provedor.\">"
         f"<meta property=\"og:url\" content=\"{panel}/\">"
-        "<link rel=\"icon\" href=\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%237c3aed'/%3E%3Ctext x='32' y='42' font-size='30' font-family='Arial' font-weight='700' fill='white' text-anchor='middle'%3EW%3C/text%3E%3C/svg%3E\">"
+        + admin_pwa.HEAD +
         "<style>*{box-sizing:border-box}body{margin:0;background:radial-gradient(900px 500px at 80% -10%,#3b1470 0,transparent 60%),radial-gradient(700px 420px at 0 0,#1b0f3a 0,transparent 55%),#07080b;color:#f5f5f7;font:16px/1.6 system-ui,Arial,sans-serif}"
         "a{color:inherit}.wrap{max-width:1080px;margin:0 auto;padding:24px 20px 48px}"
         "header{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:10px 0 28px;flex-wrap:wrap}"

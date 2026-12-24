@@ -19,6 +19,7 @@ import admin_multiplatform as multi
 import android_device_cloud as android_cloud
 import android_ota
 import host_routing
+import admin_pwa
 from android_ota_ui import apply as with_android_ota
 import movie_favorites
 import profile_cloud
@@ -16662,6 +16663,8 @@ class Handler(BaseHTTPRequestHandler):
         if gate:return self.send(gate[0],gate[1],headers={'Retry-After':'2'})
         if self.host_gate(path):return
         if path.startswith(vod_remux_http.PREFIX):return self.serve_remux(path)
+        if path in admin_pwa.ASSET_PATHS or path == '/admin':
+            return self.do_GET()
         if path in ('/media/hls.min.js','/media/mpegts.min.js','/media/hls.LICENSE','/media/mpegts.LICENSE'):
             return self.do_GET()
         if not path.startswith(TV_NATIVE_PREFIX):return self.send(404,{'error':'Não encontrado'})
@@ -17193,6 +17196,8 @@ class Handler(BaseHTTPRequestHandler):
             if gate:return self.send(gate[0],gate[1],headers={'Retry-After':'2'})
             if self.host_gate(path):return
             _surface=host_routing.surface(self.headers.get('Host',''))
+            if path in admin_pwa.ASSET_PATHS:
+                return self.send(200, *admin_pwa.asset(path, _surface == 'panel'))
             if path=='/robots.txt':return self.send(200,host_routing.ROBOTS,'text/plain; charset=utf-8')
             if path=='/sitemap.xml':return self.send(200,host_routing.sitemap(_surface),'application/xml; charset=utf-8')
             if path=='/' and _surface:return self.send(200,host_routing.landing_html(_surface),'text/html; charset=utf-8')
