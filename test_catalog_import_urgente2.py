@@ -335,7 +335,9 @@ class Urgente2Tests(unittest.TestCase):
         second.getresponse.return_value.length = 2
         second.getresponse.return_value.readline.side_effect = io.BytesIO(b'[]').readline
         conns = iter([first, second])
-        with patch('catalog_jobs.socket.getaddrinfo',
+        # Exercise the missing decoder fallback even when Brotli is installed.
+        with patch('catalog_stream_encoding._brotli', None), \
+                patch('catalog_jobs.socket.getaddrinfo',
                    return_value=[(None, None, None, None, ('198.50.100.1', 80))]), \
                 patch('catalog_jobs.http.client.HTTPConnection',
                       side_effect=lambda *a, **k: next(conns)):

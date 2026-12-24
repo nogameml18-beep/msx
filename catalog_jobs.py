@@ -312,6 +312,7 @@ def open_catalog(url, *, timeout=None, seconds=None, on_status=None, follow_m3u_
     # já funcionou neste host.
     original_url=url
     profile_order=http_profiles.cascade_order(url)
+    request_cookies=http_profiles.new_request_cookie_jar()
     profile_index=0;profiles_tried=[]
     try:
         for hop in range(64):
@@ -364,7 +365,7 @@ def open_catalog(url, *, timeout=None, seconds=None, on_status=None, follow_m3u_
                         profile_name,current_user_agent=user_agent or catalog_user_agent(),
                         current_encoding=('gzip, deflate, br' if accept_compression and not identity_retry else 'identity'),
                         allow_encoding=('gzip','deflate','br') if accept_compression and not identity_retry else (),
-                        cookie=http_profiles.MEMORY.cookie_header(http_profiles.origin_key(url)))
+                        cookie=request_cookies.cookie_header(http_profiles.origin_key(url)))
                     conn.request('GET',(u.path or '/')+('?' + u.query if u.query else ''),headers=headers)
                     response=conn.getresponse()
                     break
@@ -379,7 +380,7 @@ def open_catalog(url, *, timeout=None, seconds=None, on_status=None, follow_m3u_
             try:_set_cookies=response.msg.get_all('Set-Cookie')
             except Exception:_set_cookies=None
             if isinstance(_set_cookies,(list,tuple)):
-                http_profiles.MEMORY.store_cookies(http_profiles.origin_key(url),_set_cookies)
+                request_cookies.store_cookies(http_profiles.origin_key(url),_set_cookies)
             if (follow_m3u_redirects or allow_public_redirects) and response.status in (301,302,303,307,308):
                 location=response.getheader('Location')
                 if (redirects_used>=4 or not isinstance(location,str) or not location or len(location)>4000 or

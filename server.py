@@ -14660,12 +14660,13 @@ def download_catalog(url):
         for a in addresses:
             if a[4][0] not in ips:ips.append(a[4][0])
         profile_order=http_profiles.cascade_order(url)
+        request_cookies=http_profiles.new_request_cookie_jar()
         profiles_tried=[]
         for profile_index,profile_name in enumerate(profile_order):
             headers=http_profiles.headers_for(
                 profile_name,current_user_agent='WhoVision-Catalog/2.0',
                 current_encoding='identity',allow_encoding=(),
-                cookie=http_profiles.MEMORY.cookie_header(http_profiles.origin_key(url)))
+                cookie=request_cookies.cookie_header(http_profiles.origin_key(url)))
             response=None;conn=None;last_error=None
             # Fallback IPv4/IPv6 pinado, mesmo perfil/host/porta.
             for ip in ips[:4]:
@@ -14686,7 +14687,7 @@ def download_catalog(url):
                 try:_set_cookies=response.msg.get_all('Set-Cookie')
                 except Exception:_set_cookies=None
                 if isinstance(_set_cookies,(list,tuple)):
-                    http_profiles.MEMORY.store_cookies(http_profiles.origin_key(url),_set_cookies)
+                    request_cookies.store_cookies(http_profiles.origin_key(url),_set_cookies)
                 if (http_profiles.should_cascade(response.status,response.getheader)
                         and profile_index+1<len(profile_order)):
                     profiles_tried.append(profile_name)

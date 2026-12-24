@@ -242,6 +242,16 @@ class OpenCatalogCascadeTests(unittest.TestCase):
         self.assertEqual(body, b'ok')
         self.assertEqual(len(self.fixture.requests), 2)
 
+    def test_cookie_de_uma_conta_nao_vaza_para_outra(self):
+        def rule(headers, path):
+            if 'username=alice' in path:
+                return 200, 'text/plain', b'alice', {'Set-Cookie': 'PHPSESSID=private-alice; Path=/'}
+            return 200, 'text/plain', b'bob', {}
+        self.fixture = Fixture(rule)
+        self.open(BASE + '/get.php?username=alice&password=demo')
+        self.open(BASE + '/get.php?username=bob&password=demo')
+        self.assertNotIn('Cookie', self.fixture.requests[-1][1])
+
     def test_ssrf_ip_privado_nao_disca(self):
         self.fixture = Fixture(only_okhttp)
         private = [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('192.168.0.10', 80))]
