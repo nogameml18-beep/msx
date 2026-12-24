@@ -25,15 +25,13 @@ jobs:
         include:
           - name: Mobile API 35 journey
             api: 35
-            # WhoVision does not depend on Play Services. Use the official
-            # AOSP phone image to isolate GMS background/config churn and
-            # a genuine phone hardware profile (not the generic 320x640 AVD).
-            target: default
+            # Official API 35 image and same hardware configuration as the
+            # passing playback job. The AOSP Pixel 5 VM repeatedly disappeared
+            # from ADB mid-instrumentation; the journey and viewport are unchanged.
+            target: google_apis
             arch: x86_64
             shape: phone
             suite: journey
-            profile: pixel_5
-            ram: 3072M
           - name: Mobile API 35 playback
             api: 35
             target: google_apis
