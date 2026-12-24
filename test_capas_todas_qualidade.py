@@ -172,7 +172,7 @@ class BundleTest(unittest.TestCase):
 
     def test_tmdb_w500_e_rate_honesto(self):
         self.assertIn("'w500'", self.html)
-        self.assertIn("self.rate(('artwork-thumb',device),900,60)", self.server_src)
+        self.assertIn("2400 if lane=='warm' else 1200", self.server_src)
         self.assertIn("return self.send(429,b'','text/plain'", self.server_src)
 
     def test_numero_top10_vazado_sem_invadir_capa(self):

@@ -38,18 +38,20 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
   for (let i=0;i<6;i++) promises.push(job('off-'+i,1,'old'));
   promises.push(job('visible',9,'old'));
   await tick();
-  assert.deepEqual(start,['visible','off-0','off-1','off-2','off-3']);
-  assert.equal(pending.length,5,'at most five in flight');
+  // Reserva visível: aquecimento (prioridade 1) usa no máximo
+  // limit-reserve slots; 2 ficam livres para capa da tela.
+  assert.deepEqual(start,['visible','off-0','off-1']);
+  assert.equal(pending.length,3,'warm lane capped, visible reserve held');
   pending.shift().resolve('in-view-art');
   assert.equal(await promises[6],'in-view-art');
   await tick();
-  assert.equal(start[5],'off-4');
+  assert.equal(start[3],'off-2');
   epoch='current';
   const current = job('new-visible',9,'current');
   for (const item of pending.splice(0)) item.resolve('stale-art');
   await tick();
   assert.equal(start.includes('off-5'),false);
-  assert.equal(start[6],'new-visible');
+  assert.equal(start[4],'new-visible');
   pending.shift().resolve('new-art');
   assert.equal(await current,'new-art');
   assert.deepEqual(await Promise.all(promises.slice(0,6)),Array(6).fill(null));

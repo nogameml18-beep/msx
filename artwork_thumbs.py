@@ -41,13 +41,39 @@ MOVIE_POSTER_SIZE=(488,732)
 BACKDROP_SIZE=(1280,720)
 
 def artwork_disk_limit():
-    # Catálogo real tem dezenas de milhares de títulos (ex.: 21.602
-    # filmes + 7.672 séries): 64MB/4.096 itens expulsava a capa antes
-    # da próxima abertura. O teto continua limitado e configurável.
-    raw=os.environ.get('WV_ARTWORK_CACHE_MB','256')
+    # Catálogo real tem dezenas de milhares de títulos (ex.: 29.274):
+    # 256MB expulsava a capa aquecida antes da próxima abertura
+    # (29.274 x ~35KB ≈ 1GB). Teto limitado e configurável; a guarda
+    # de espaço livre do volume continua valendo em cada gravação.
+    raw=os.environ.get('WV_ARTWORK_CACHE_MB','1024')
     try:mb=int(raw)
-    except ValueError:mb=256
-    return min(1024,max(8,mb))*1024*1024
+    except ValueError:mb=1024
+    return min(4096,max(8,mb))*1024*1024
+
+
+def artwork_ram_limit():
+    raw=os.environ.get('WV_ARTWORK_RAM_MB','64')
+    try:mb=int(raw)
+    except ValueError:mb=64
+    return min(256,max(8,mb))*1024*1024
+
+
+# Orçamento único de renderização no servidor (fila + download).
+# Antes: espera de slot até 6s + download até 7s = 13s, enquanto o
+# cliente desistia em 4-8,5s e marcava a capa real como perdida.
+# Agora o servidor responde dentro de 12s e o cliente espera 14s
+# para ticket (ver cinema_capas_todas/catalog_artwork_ui).
+RENDER_BUDGET=12.0
+CLIENT_TICKET_WAIT_MS=14000
+# Reserva de slots: aquecimento nunca ocupa os últimos slots.
+# Total 12, aquecimento no máximo 6; capa visível usa os 12 e
+# passa na frente de qualquer aquecimento enfileirado.
+TOTAL_SLOTS=12
+WARM_SLOTS=6
+VISIBLE_ADMITTED=96
+WARM_ADMITTED=48
+RAM_CACHE_ITEMS=4096
+DISK_CACHE_ITEMS=65536
 TICKET_AGE=900
 CACHE_AGE=86400
 # Falha nunca é definitiva: 429/503 nem entram no cache (o cliente
@@ -166,8 +192,8 @@ def inflate_artwork(raw,encoding):
         raise ArtworkFailure(502)
 
 
-def download(u,credentials=()):
-    deadline=time.monotonic()+7
+def download(u,credentials=(),deadline=None):
+    if deadline is None:deadline=time.monotonic()+8.5
     try:
         return _download_once(u,credentials,deadline)
     except ArtworkFailure as exc:
@@ -361,6 +387,11 @@ class ArtworkDisk:
                 protected TEXT NOT NULL, jpeg BLOB, touched INTEGER NOT NULL)""")
             db.execute('CREATE INDEX IF NOT EXISTS artwork_owner ON artwork(owner,revision)')
             db.execute('CREATE INDEX IF NOT EXISTS artwork_age ON artwork(touched,ticket)')
+            # Contadores em memória: trim() fazia COUNT+SUM sobre a
+            # tabela inteira a cada ticket emitido/gravado (O(n) por
+            # capa; aquecer 29 mil títulos virava O(n²)).
+            self._count,self._total=db.execute(
+                'SELECT COUNT(*),COALESCE(SUM(COALESCE(length(jpeg),0)+length(protected)),0) FROM artwork').fetchone()
         os.chmod(self.path,0o600)
 
     @contextlib.contextmanager
@@ -380,13 +411,15 @@ class ArtworkDisk:
         return hashlib.sha256(json.dumps((url,size,scope,stamp),separators=(',',':')).encode()).hexdigest()
 
     def trim(self,db,keep=None):
-        count,total=db.execute('SELECT COUNT(*),COALESCE(SUM(COALESCE(length(jpeg),0)+length(protected)),0) FROM artwork').fetchone()
-        if count<=32768 and total<=self.max_bytes:return
+        count,total=self._count,self._total
+        if count<=DISK_CACHE_ITEMS and total<=self.max_bytes:return 0
         victims=[]
         for ticket,weight in db.execute('SELECT ticket,COALESCE(length(jpeg),0)+length(protected) FROM artwork WHERE ticket<>? ORDER BY touched,ticket',(keep or '',)):
             victims.append((ticket,));count-=1;total-=weight
-            if count<=30000 and total<=self.max_bytes*9//10:break
+            if count<=DISK_CACHE_ITEMS*15//16 and total<=self.max_bytes*9//10:break
         db.executemany('DELETE FROM artwork WHERE ticket=?',victims)
+        self._count,self._total=count,total
+        return len(victims)
 
     def issue(self,url,size,scope,credentials):
         # Partial/legacy grants remain short-lived and are never persisted.
@@ -404,6 +437,7 @@ class ArtworkDisk:
             ticket=secrets.token_urlsafe(24)
             sealed=self.vault.seal(json.dumps((url,size,scope,tuple(credentials),stamp),separators=(',',':')),'artwork:'+ticket)
             db.execute('INSERT INTO artwork VALUES (?,?,?,?,?,NULL,?)',(ticket,key,scope[1],scope[2],sealed,now))
+            self._count+=1;self._total+=len(sealed)
             self.trim(db,ticket)
             return PREFIX+ticket
 
@@ -428,43 +462,211 @@ class ArtworkDisk:
             return row[0] if row and row[0] else None
 
     def store(self,url,size,scope,result):
-        if shutil.disk_usage(self.path.parent).free<128*1024*1024:return
+        if shutil.disk_usage(self.path.parent).free<128*1024*1024:return 0
         stamp=self.stamp(scope)
-        if not stamp:return
+        if not stamp:return 0
         key=self.key(url,size,scope,stamp)
         with self.lock,self.connect() as db:
             # A deletion/replacement during a fetch cannot recreate a grant.
-            row=db.execute('UPDATE artwork SET jpeg=?,touched=? WHERE lookup=? RETURNING ticket',(result,int(time.time()),key)).fetchone()
-            if row:self.trim(db,row[0])
+            row=db.execute('SELECT ticket,COALESCE(length(jpeg),0) FROM artwork WHERE lookup=?',(key,)).fetchone()
+            if not row:return 0
+            db.execute('UPDATE artwork SET jpeg=?,touched=? WHERE lookup=?',(result,int(time.time()),key))
+            self._total+=len(result)-row[1]
+            return self.trim(db,row[0])
 
     def invalidate(self,owner,keep_revision=None):
         with self.lock,self.connect() as db:
-            if keep_revision is None:db.execute('DELETE FROM artwork WHERE owner=?',(owner,))
-            else:db.execute('DELETE FROM artwork WHERE owner=? AND revision<>?',(owner,keep_revision))
+            where='owner=?' if keep_revision is None else 'owner=? AND revision<>?'
+            args=(owner,) if keep_revision is None else (owner,keep_revision)
+            count,total=db.execute(
+                'SELECT COUNT(*),COALESCE(SUM(COALESCE(length(jpeg),0)+length(protected)),0) FROM artwork WHERE '+where,args).fetchone()
+            db.execute('DELETE FROM artwork WHERE '+where,args)
+            self._count-=count;self._total-=total
             db.execute('PRAGMA incremental_vacuum(128)')
+
+    def issue_many(self,entries):
+        """Tickets de uma página inteira numa conexão/transação só.
+
+        Antes cada capa da página abria conexão, fazia SELECT+INSERT
+        e um trim com varredura completa: página de 100 = 200
+        transações (pôster+backdrop). Aqui: 1 SELECT por lote,
+        INSERTs juntos e 1 trim no fim. Mesma validação de escopo.
+        """
+        refs=['']*len(entries)
+        stamps={}
+        wanted={}
+        for index,(url,size,scope,credentials) in enumerate(entries):
+            if scope[2].startswith(('preview:','legacy:')):continue
+            if scope not in stamps:stamps[scope]=self.stamp(scope)
+            stamp=stamps[scope]
+            if not stamp:continue
+            key=self.key(url,size,scope,stamp)
+            wanted.setdefault(key,[]).append(index)
+        if not wanted:return refs
+        if shutil.disk_usage(self.path.parent).free<128*1024*1024:return refs
+        now=int(time.time())
+        with self.lock,self.connect() as db:
+            keys=list(wanted)
+            found={}
+            for start in range(0,len(keys),400):
+                chunk=keys[start:start+400]
+                marks=','.join('?'*len(chunk))
+                for lookup,ticket,touched in db.execute(
+                        'SELECT lookup,ticket,touched FROM artwork WHERE lookup IN ('+marks+')',chunk):
+                    found[lookup]=(ticket,touched)
+            for key,indexes in wanted.items():
+                url,size,scope,credentials=entries[indexes[0]]
+                row=found.get(key)
+                if row:
+                    ticket,touched=row
+                    if touched<now-60:
+                        db.execute('UPDATE artwork SET touched=? WHERE ticket=?',(now,ticket))
+                else:
+                    ticket=secrets.token_urlsafe(24)
+                    sealed=self.vault.seal(json.dumps(
+                        (url,size,scope,tuple(credentials),stamps[scope]),
+                        separators=(',',':')),'artwork:'+ticket)
+                    db.execute('INSERT INTO artwork VALUES (?,?,?,?,?,NULL,?)',
+                               (ticket,key,scope[1],scope[2],sealed,now))
+                    self._count+=1;self._total+=len(sealed)
+                for index in indexes:refs[index]=PREFIX+ticket
+            self.trim(db)
+        return refs
+
+    def status_many(self,keys):
+        """{chave: 200|None} de uma página numa consulta só."""
+        out={}
+        stamps={};wanted={}
+        for url,size,scope in keys:
+            if scope not in stamps:stamps[scope]=self.stamp(scope)
+            stamp=stamps[scope]
+            if not stamp:continue
+            wanted[self.key(url,size,scope,stamp)]=(url,size,scope)
+        if not wanted:return out
+        with self.lock,self.connect() as db:
+            lookups=list(wanted)
+            for start in range(0,len(lookups),400):
+                chunk=lookups[start:start+400]
+                marks=','.join('?'*len(chunk))
+                for lookup,present in db.execute(
+                        'SELECT lookup,jpeg IS NOT NULL FROM artwork WHERE lookup IN ('+marks+')',chunk):
+                    if present:out[wanted[lookup]]=200
+        return out
 
 
 class ArtworkThumbs:
-    def __init__(self, *, capacity=4096, bytes_limit=16*1024*1024, fetch=None, clock=time.monotonic, persistent_path=None, stamp=None, disk_bytes=None):
+    def __init__(self, *, capacity=16384, bytes_limit=None, fetch=None, clock=time.monotonic, persistent_path=None, stamp=None, disk_bytes=None):
         self.lock=threading.Lock()
-        # Antes: 5 slots + 12 admitidos; uma rajada de 120 capas
-        # (grade + aquecimento + detalhes) recebia 108x 503 imediato
-        # e o cliente marcava a capa como perdida. Fila maior com
-        # espera limitada absorve a rajada sem derrubar o host.
-        self.slots=threading.BoundedSemaphore(8)
-        self.admitted=threading.BoundedSemaphore(48)
+        # Duas vias com reserva: o aquecimento (warm) usa no máximo
+        # WARM_SLOTS dos TOTAL_SLOTS e nunca passa na frente de capa
+        # visível enfileirada. Antes eram 8 slots FIFO únicos: o
+        # aquecedor ocupava todos e a capa da tela esperava atrás de
+        # dezenas de capas que ninguém estava vendo.
+        self._lane=threading.Condition(threading.Lock())
+        self._active={'visible':0,'warm':0}
+        self._admitted={'visible':0,'warm':0}
+        self._waiting={'visible':[],'warm':[]}
+        self._seq=0
         self.host_cooldown={}
         self.tickets=OrderedDict()
         self.by_content={}
         self.cache=OrderedDict()
         self.used=0
         self.pending={}
-        self.capacity,self.bytes_limit,self.fetch,self.clock=capacity,bytes_limit,fetch,clock
+        # Memo de página preparada em lote (ticket+status), TTL curto.
+        self.prepared=OrderedDict()
+        self._stamp_checked={}
+        self._metrics={'visible_ok':0,'visible_fail':0,'warm_ok':0,'warm_fail':0,
+                       'visible_rejected':0,'warm_rejected':0,'queue_timeouts':0,
+                       'flight_joins':0,'ram_hits':0,'disk_hits':0,'evictions':0,
+                       'batch_pages':0,'batch_tickets':0,'queue_wait_s':0.0,
+                       'queue_wait_max_s':0.0,'status':{}}
+        self.capacity=capacity
+        self.bytes_limit=artwork_ram_limit() if bytes_limit is None else bytes_limit
+        self.fetch,self.clock=fetch,clock
         self.session_stamp=stamp
         self.disk=None
         if persistent_path and stamp:
             try:self.disk=ArtworkDisk(persistent_path,stamp,disk_bytes if disk_bytes is not None else artwork_disk_limit())
             except (OSError,sqlite3.Error,ValueError,RuntimeError):pass
+
+    # -- métricas (sem URL/token; só contadores) -------------------
+    def _count(self,name,amount=1):
+        with self.lock:self._metrics[name]=self._metrics.get(name,0)+amount
+
+    def metrics(self):
+        # Ordem de locks única (_lane -> lock), igual a _acquire_slot.
+        with self._lane:
+            active=dict(self._active);admitted=dict(self._admitted)
+            waiting={lane:len(rows) for lane,rows in self._waiting.items()}
+            with self.lock:
+                out=dict(self._metrics);out['status']=dict(self._metrics['status'])
+                out['ram_items']=len(self.cache);out['ram_bytes']=self.used
+                out['ram_limit_bytes']=self.bytes_limit
+                out['prepared_items']=len(self.prepared)
+        out['active']=active;out['waiting']=waiting;out['admitted']=admitted
+        out['slots']={'total':TOTAL_SLOTS,'warm_max':WARM_SLOTS,
+                      'visible_reserved':TOTAL_SLOTS-WARM_SLOTS}
+        if self.disk:
+            out['disk_items']=self.disk._count;out['disk_bytes']=self.disk._total
+            out['disk_limit_bytes']=self.disk.max_bytes
+        return out
+
+    # -- vias com reserva ------------------------------------------
+    def _admit(self,lane):
+        limit=VISIBLE_ADMITTED if lane=='visible' else WARM_ADMITTED
+        with self._lane:
+            if self._admitted[lane]>=limit:return False
+            self._admitted[lane]+=1;return True
+
+    def _release_admission(self,lane):
+        with self._lane:self._admitted[lane]-=1
+
+    def _pump_locked(self):
+        """Libera só a cabeça elegível de cada via (sem thundering
+        herd de notify_all com centenas de capas enfileiradas)."""
+        while True:
+            total=self._active['visible']+self._active['warm']
+            if self._waiting['visible'] and total<TOTAL_SLOTS:
+                waiter=self._waiting['visible'].pop(0)
+            elif (self._waiting['warm'] and total<TOTAL_SLOTS
+                    and self._active['warm']<WARM_SLOTS
+                    and not self._waiting['visible']):
+                waiter=self._waiting['warm'].pop(0)
+            else:
+                return
+            self._active[waiter['lane']]+=1
+            waiter['granted']=True
+            waiter['event'].set()
+
+    def _acquire_slot(self,lane,deadline):
+        """Espera slot respeitando a reserva; visível fura a fila warm."""
+        started=time.monotonic()
+        waiter={'lane':lane,'event':threading.Event(),'granted':False}
+        with self._lane:
+            self._waiting[lane].append(waiter)
+            self._pump_locked()
+        remaining=deadline-time.monotonic()
+        if remaining>0:
+            waiter['event'].wait(remaining)
+        with self._lane:
+            if waiter['granted']:
+                waited=time.monotonic()-started
+                with self.lock:
+                    self._metrics['queue_wait_s']+=waited
+                    self._metrics['queue_wait_max_s']=max(
+                        self._metrics['queue_wait_max_s'],waited)
+                return True
+            if waiter in self._waiting[lane]:
+                self._waiting[lane].remove(waiter)
+            self._pump_locked()
+        self._count('queue_timeouts')
+        return False
+
+    def _release_slot(self,lane):
+        with self._lane:
+            self._active[lane]-=1
+            self._pump_locked()
 
     def disk_call(self,method,*args,**kwargs):
         if self.disk:
@@ -481,13 +683,35 @@ class ArtworkThumbs:
             for key,(_,_,payload) in list(self.cache.items()):
                 if stale(key):
                     self.used-=len(payload or b'');self.cache.pop(key,None)
+            for key in list(self.prepared):
+                if stale(key):self.prepared.pop(key,None)
         self.disk_call('invalidate',owner,keep_revision)
+
+    @staticmethod
+    def _size(backdrop,series_poster,movie_poster):
+        return (BACKDROP_SIZE if backdrop else SERIES_POSTER_SIZE if series_poster
+                else MOVIE_POSTER_SIZE if movie_poster else POSTER_SIZE)
 
     def issue(self,url,scope,*,credentials=(),backdrop=False,tmdb=False,series_poster=False,movie_poster=False):
         if not thumbnail_enabled() or not EGRESS.allows(1):return ''
         target=provider_url(url,credentials,tmdb=tmdb)
         if target is None:return ''
-        key=(target.geturl(),BACKDROP_SIZE if backdrop else SERIES_POSTER_SIZE if series_poster else MOVIE_POSTER_SIZE if movie_poster else POSTER_SIZE,scope)
+        key=(target.geturl(),self._size(backdrop,series_poster,movie_poster),scope)
+        with self.lock:
+            memo=self.prepared.get(key)
+            if memo and memo[2]>self.clock() and memo[0]:
+                # Memo nunca atravessa rotação de sessão: stamp é
+                # conferido (com cache de 10s por escopo) antes de
+                # devolver ticket preparado em lote.
+                if not self.session_stamp:return memo[0]
+                checked=self._stamp_checked.get(scope)
+                if checked and checked[1]>self.clock():
+                    if checked[0]==memo[3]:return memo[0]
+                else:
+                    try:stamp=self.session_stamp(scope)
+                    except (OSError,sqlite3.Error,ValueError,RuntimeError):stamp=None
+                    self._stamp_checked[scope]=(stamp,self.clock()+10)
+                    if stamp and stamp==memo[3]:return memo[0]
         stable=self.disk_call('issue',*key,credentials)
         if stable:return stable
         try:stamp=self.session_stamp(scope) if self.session_stamp else None
@@ -496,7 +720,7 @@ class ArtworkThumbs:
         with self.lock:
             now=self.clock()
             known=self.by_content.get(key)
-            if known and self.tickets[known][0]>now and self.tickets[known][3]==stamp:return PREFIX+known
+            if known and known in self.tickets and self.tickets[known][0]>now and self.tickets[known][3]==stamp:return PREFIX+known
             if known:self.tickets.pop(known,None)
             ticket=secrets.token_urlsafe(24)
             self.tickets[ticket]=(now+TICKET_AGE,key,tuple(credentials),stamp)
@@ -505,6 +729,78 @@ class ArtworkThumbs:
                 outdated,(_,old,_,_)=self.tickets.popitem(last=False)
                 if self.by_content.get(old)==outdated:self.by_content.pop(old)
             return PREFIX+ticket
+
+    def issue_many(self,requests):
+        """Tickets em lote: requests = [(url,scope,credentials,backdrop,
+        series_poster,movie_poster), ...]. Uma transação no disco."""
+        refs=['']*len(requests)
+        if not thumbnail_enabled() or not EGRESS.allows(1):return refs
+        entries=[];positions=[]
+        for index,(url,scope,credentials,backdrop,series_poster,movie_poster) in enumerate(requests):
+            target=provider_url(url,credentials,tmdb=True)
+            if target is None:continue
+            entries.append((target.geturl(),
+                            self._size(backdrop,series_poster,movie_poster),
+                            scope,tuple(credentials)))
+            positions.append(index)
+        if not entries:return refs
+        stable=self.disk_call('issue_many',entries)
+        if stable:
+            for position,ref in zip(positions,stable):refs[position]=ref
+        for position,entry in zip(positions,entries):
+            if not refs[position]:
+                url,size,scope,credentials=entry
+                refs[position]=self.issue(
+                    url,scope,credentials=credentials,tmdb=True,
+                    backdrop=size==BACKDROP_SIZE,
+                    series_poster=size==SERIES_POSTER_SIZE,
+                    movie_poster=size==MOVIE_POSTER_SIZE)
+        self._count('batch_tickets',sum(1 for ref in refs if ref))
+        return refs
+
+    def prepare_page(self,rows,scope,*,credentials=()):
+        """Pré-emite tickets+status de uma página inteira em lote.
+
+        O laço por item de issue_page_artwork (select_playlist_art)
+        passa a acertar o memo em vez de abrir 2 transações SQLite
+        por capa. Nenhuma capa é baixada aqui; só ticket/status.
+        """
+        if not rows or not thumbnail_enabled():return 0
+        requests=[];keys=[]
+        seen=set()
+        for item in rows:
+            if not isinstance(item,dict):continue
+            for wide in (False,True):
+                for raw in playlist_candidates(item,backdrop=wide)[:4]:
+                    direct=direct_artwork(raw,credentials,backdrop=wide)
+                    target=provider_url(raw,credentials,tmdb=True)
+                    if not target and direct:
+                        target=provider_url(direct,credentials,tmdb=True)
+                    if not target:continue
+                    series=item.get('kind')=='series' and not wide
+                    movie=item.get('kind')=='movie' and not wide
+                    key=(target.geturl(),self._size(wide,series,movie),scope)
+                    if key in seen:continue
+                    seen.add(key);keys.append(key)
+                    requests.append((target.geturl(),scope,tuple(credentials),
+                                     wide,series,movie))
+        if not requests:return 0
+        refs=self.issue_many(requests)
+        statuses=self.disk_call('status_many',keys) or {}
+        expiry=self.clock()+120
+        try:stamp=self.session_stamp(scope) if self.session_stamp else None
+        except (OSError,sqlite3.Error,ValueError,RuntimeError):stamp=None
+        with self.lock:
+            self._stamp_checked[scope]=(stamp,self.clock()+10)
+            for key,ref in zip(keys,refs):
+                status=statuses.get(key)
+                row=self.cache.get(key)
+                if row and row[0]>self.clock():status=row[1]
+                self.prepared[key]=(ref,status,expiry,stamp)
+                self.prepared.move_to_end(key)
+            while len(self.prepared)>8192:self.prepared.popitem(last=False)
+            self._metrics['batch_pages']+=1
+        return len(requests)
 
     def grant(self,ticket):
         if not TOKEN.fullmatch(ticket):return None
@@ -518,10 +814,26 @@ class ArtworkThumbs:
             if not stamp or stamp!=row[3]:return None
         return (*row[1],row[2])
 
-    def render(self,grant):
-        return self.render_status(grant)[1]
+    def render(self,grant,*,priority='visible'):
+        return self.render_status(grant,priority=priority)[1]
 
-    def render_status(self,grant):
+    def _ram_store(self,key,ttl,status,result):
+        with self.lock:
+            previous=self.cache.pop(key,None)
+            if previous:self.used-=len(previous[2] or b'')
+            self.cache[key]=(self.clock()+ttl,status,result)
+            self.used+=len(result or b'')
+            evicted=0
+            # Antes o teto era 256 itens fixo, apesar dos 16MB: a
+            # capa aquecida saía da RAM antes da próxima abertura.
+            while self.used>self.bytes_limit or len(self.cache)>RAM_CACHE_ITEMS:
+                self.used-=len(self.cache.popitem(last=False)[1][2] or b'')
+                evicted+=1
+            if evicted:self._metrics['evictions']+=evicted
+
+    def render_status(self,grant,*,priority='visible'):
+        lane='warm' if priority=='warm' else 'visible'
+        deadline=time.monotonic()+RENDER_BUDGET
         url,size,scope,credentials=grant
         key=url,size,scope
         with self.lock:
@@ -529,58 +841,64 @@ class ArtworkThumbs:
             if item:
                 if item[0]>self.clock():
                     self.cache.move_to_end(key)
+                    self._metrics['ram_hits']+=1
                     return item[1],item[2]
                 self.used-=len(self.cache.pop(key)[2] or b'')
         disk_result=self.disk_call('status',url,size,scope,payload=True)
         if disk_result:
-            # Retain a tiny hot set in memory; no repeated disk read on
-            # subsequent Home renders. Disk remains authoritative on restart.
-            with self.lock:
-                previous=self.cache.pop(key,None)
-                if previous:self.used-=len(previous[2] or b'')
-                self.cache[key]=(self.clock()+CACHE_AGE,200,disk_result)
-                self.used+=len(disk_result)
-                while self.used>self.bytes_limit or len(self.cache)>256:
-                    self.used-=len(self.cache.popitem(last=False)[1][2] or b'')
+            self._count('disk_hits')
+            self._ram_store(key,CACHE_AGE,200,disk_result)
             return 200,disk_result
-        with self.lock:
-            if not self.admitted.acquire(blocking=False):return 503,None
-            flight=self.pending.get(key)
-            leader=flight is None
-            if leader:
-                flight=self.pending[key]=ArtworkFlight()
-        if not leader:
-            try:
-                return flight.result if flight.done.wait(8) else (503,None)
-            finally:self.admitted.release()
-
-        response=(503,None)
-        acquired=False
+        if not self._admit(lane):
+            self._count(lane+'_rejected')
+            return 503,None
         try:
-            acquired=self.slots.acquire(timeout=6)
-            if acquired:
-                try:response=self._convert(url,size,credentials)
-                except ImportError:
-                    # Missing codec dependency is not a property of the origin.
-                    response=(502,None)
-                    return response
-                status,result=response
-                if status==200 and result:self.disk_call('store',url,size,scope,result)
-                ttl=CACHE_AGE if result and len(result)<=self.bytes_limit else FAILURE_AGE.get(status)
-                if ttl:
-                    with self.lock:
-                        self.cache[key]=(self.clock()+ttl,status,result)
-                        self.used+=len(result or b'')
-                        while self.used>self.bytes_limit or len(self.cache)>256:
-                            self.used-=len(self.cache.popitem(last=False)[1][2] or b'')
-            return response
-        finally:
             with self.lock:
-                self.pending.pop(key,None)
-                flight.result=response
-                flight.done.set()
-            if acquired:self.slots.release()
-            self.admitted.release()
+                flight=self.pending.get(key)
+                leader=flight is None
+                if leader:flight=self.pending[key]=ArtworkFlight()
+                else:self._metrics['flight_joins']+=1
+            if not leader:
+                # Seguidor espera o mesmo orçamento do líder, não 8s
+                # fixos que venciam antes do download terminar.
+                remaining=max(0.0,deadline-time.monotonic())
+                return flight.result if flight.done.wait(remaining) else (503,None)
+            response=(503,None)
+            acquired=False
+            try:
+                # Reserva tempo de download+resize dentro do orçamento:
+                # fila longa não empurra a resposta além do cliente.
+                acquired=self._acquire_slot(lane,deadline-1.0)
+                if acquired:
+                    try:
+                        response=self._convert(
+                            url,size,credentials,
+                            deadline=min(deadline-0.5,time.monotonic()+8.5))
+                    except ImportError:
+                        # Missing codec dependency is not a property of the origin.
+                        response=(502,None)
+                        return response
+                    status,result=response
+                    if status==200 and result:
+                        evicted=self.disk_call('store',url,size,scope,result)
+                        if evicted:self._count('evictions',evicted)
+                    ttl=CACHE_AGE if result and len(result)<=self.bytes_limit else FAILURE_AGE.get(status)
+                    if ttl:self._ram_store(key,ttl,status,result)
+                    with self.lock:
+                        memo=self.prepared.get(key)
+                        if memo:self.prepared[key]=(memo[0],status if status==200 else memo[1],memo[2],memo[3])
+                        self._metrics[lane+('_ok' if status==200 else '_fail')]+=1
+                        by_status=self._metrics['status']
+                        by_status[status]=by_status.get(status,0)+1
+                return response
+            finally:
+                with self.lock:
+                    self.pending.pop(key,None)
+                    flight.result=response
+                    flight.done.set()
+                if acquired:self._release_slot(lane)
+        finally:
+            self._release_admission(lane)
 
     def cached_status(self,reference):
         """A revision-scoped proof; do not probe providers for a catalog page."""
@@ -594,13 +912,15 @@ class ArtworkThumbs:
 
     def source_status(self,target,scope,*,backdrop=False,series_poster=False,movie_poster=False):
         if not target:return None
-        key=(target.geturl(),BACKDROP_SIZE if backdrop else SERIES_POSTER_SIZE if series_poster else MOVIE_POSTER_SIZE if movie_poster else POSTER_SIZE,scope)
+        key=(target.geturl(),self._size(backdrop,series_poster,movie_poster),scope)
         with self.lock:
             row=self.cache.get(key)
             if row and row[0]>self.clock():return row[1]
+            memo=self.prepared.get(key)
+            if memo and memo[2]>self.clock() and memo[1]==200:return 200
         return 200 if self.disk_call('status',*key) else None
 
-    def _convert(self,url,size,credentials):
+    def _convert(self,url,size,credentials,deadline=None):
         target=provider_url(url,credentials,tmdb=True)
         if not target:return 502,None
         # Host que responde 429 repetido entra em cooldown: insistir
@@ -619,7 +939,7 @@ class ArtworkThumbs:
             if row and row[0] and row[0]<=self.clock():
                 self.host_cooldown.pop(cooldown_key,None)
         try:
-            raw=self.fetch(target) if self.fetch is not None else download(target,credentials)
+            raw=self.fetch(target) if self.fetch is not None else download(target,credentials,deadline=deadline)
         except ArtworkFailure as error:
             if error.status==429:
                 wait=error.retry_after if isinstance(error.retry_after,(int,float)) and error.retry_after>0 else 15
@@ -730,7 +1050,7 @@ def select_playlist_art(cache,candidates,scope,*,credentials=(),backdrop=False,v
             continue
         if not verify:
             return ref,'playlist'
-        if not ticket or time.monotonic()-start>=7:
+        if not ticket or time.monotonic()-start>=RENDER_BUDGET:
             incomplete=True
             pending=pending or ref
             continue

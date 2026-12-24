@@ -1180,7 +1180,7 @@ class CatalogStore:
                'recent':'i.seq DESC','year':'year DESC,m.search_name,i.seq',
                'rating':'m.search_name,i.seq'}
         if kind not in ('movie','series') or order not in sorts:raise ValueError('Tipo ou ordenação inválida')
-        offset=max(0,min(MAX_SEQUENCE,int(offset)));limit=max(1,min(96,int(limit)))
+        offset=max(0,min(MAX_SEQUENCE,int(offset)));limit=max(1,min(100,int(limit)))
         year_pattern=re.compile(r'[({\[]((?:19|20)[0-9]{2})[)}\]]')
         def year(name):
             matched=year_pattern.search(name or '')
@@ -1199,7 +1199,7 @@ class CatalogStore:
         sorts={'az':'m.search_name ASC,i.seq','za':'m.search_name DESC,i.seq',
                'recent':'i.seq DESC','year':'year DESC,m.search_name,i.seq',
                'rating':'m.search_name,i.seq'}
-        offset=max(0,min(MAX_SEQUENCE,int(offset)));limit=max(1,min(96,int(limit)))
+        offset=max(0,min(MAX_SEQUENCE,int(offset)));limit=max(1,min(100,int(limit)))
         year_pattern=re.compile(r'[({\[]((?:19|20)[0-9]{2})[)}\]]')
         def year(name):
             matched=year_pattern.search(name or '')
