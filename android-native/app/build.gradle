@@ -15,8 +15,10 @@ android {
         minSdk 22
         targetSdk 36
         // Preview only. Confirm store versions and migration before release.
-        versionCode 10
-        versionName '2.0.0-native-preview'
+        // Bump versionCode on every preview handed to a device: same/lower
+        // versionCode + a different debug key = "App não instalado".
+        versionCode 11
+        versionName '2.0.1-native-preview'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
 
@@ -27,12 +29,34 @@ android {
         sourceCompatibility JavaVersion.VERSION_1_8
         targetCompatibility JavaVersion.VERSION_1_8
     }
+    signingConfigs {
+        // Persistent preview key: AGP's generated debug key changed between
+        // build environments, so updates over an installed preview failed
+        // with "App não instalado" (signature mismatch). Point
+        // WV_PREVIEW_KEYSTORE at the kept keystore (workspace/tools) or drop
+        // preview.keystore beside settings.gradle. Without it, fall back to
+        // the default debug key (CI), whose artifacts will not update a
+        // preview signed with the persistent key.
+        preview {
+            def ks = System.getenv('WV_PREVIEW_KEYSTORE')
+            storeFile file(ks ?: "${rootDir}/preview.keystore")
+            storePassword System.getenv('WV_PREVIEW_STORE_PASSWORD') ?: 'whovision-preview'
+            keyAlias 'whovision-preview'
+            keyPassword System.getenv('WV_PREVIEW_KEY_PASSWORD') ?: 'whovision-preview'
+        }
+    }
     buildTypes {
         debug {
             // Isolated installation: never overwrite installed stable APK.
-            applicationIdSuffix '.nativepreview'
+            // '.nativepreview2': the first preview was signed with an
+            // ephemeral debug key, so no new build can update it in place;
+            // a fresh package installs alongside it without uninstalling.
+            applicationIdSuffix '.nativepreview2'
             versionNameSuffix '-debug'
-            resValue 'string', 'app_name', 'WhoVision Native (prévia)'
+            resValue 'string', 'app_name', 'WhoVision Native (prévia 2)'
+            if (signingConfigs.preview.storeFile.exists()) {
+                signingConfig signingConfigs.preview
+            }
         }
         release {
             // Intentionally unsigned; no release secrets consumed.
