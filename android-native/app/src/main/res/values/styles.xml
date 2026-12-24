@@ -7,5 +7,7 @@
         <item name="android:statusBarColor">#0D0817</item>
         <item name="android:navigationBarColor">#0D0817</item>
         <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:scrollbarSize">0dp</item>
+        <item name="android:scrollbars">none</item>
     </style>
 </resources>

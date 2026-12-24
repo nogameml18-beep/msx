@@ -75,7 +75,7 @@ check("navStacked" in main and "navLabelFits" in parity
 check("DETAILS_TIMEOUT_MS" in main and "Tentar carregar a sinopse" in main
       and "detailsIo" in main,
       "detalhes premium com timeout+retry, sem carregando infinito")
-check('"TOP 10 FILMES"' in main and '"TOP 10 SÉRIES"' in main,
+check('"Top 10 filmes"' in main and '"Top 10 séries"' in main,
       "Home Top 10 Filmes e Series simultaneos")
 check("homeSectionAllowed" in main, "Continuar so com itens reais")
 
@@ -87,9 +87,12 @@ check("clipRect" in rank and "rankColumnDp" in main
       "numero vazado em coluna reservada e clipada, sem invadir capa/titulo")
 
 # Capas inteiras 2:3 sem crop, aquecidas, cache/qualidade
-check("ScaleType.CENTER_CROP" not in main + poster + player
-      and "heroArtBoxHeightDp" in main and "heroArtBoxHeightDp" in parity,
-      "v18: arte do hero inteira sem crop/deslocamento (zero CENTER_CROP)")
+check("posterArt" in main and "backdropArt" in main
+      and "FrameLayout.LayoutParams(-1,-1)" in main,
+      "v19: hero preenche inteiro igual web (capa retrato mobile, backdrop TV)")
+check("setVerticalScrollBarEnabled(false)" in main
+      and "android:scrollbars" in (ROOT / "android-native/app/src/main/res/values/styles.xml").read_text(encoding="utf-8"),
+      "v19: sem linha lateral de subir/descer em nenhuma tela")
 check("FIT_CENTER" in poster, "capa inteira FIT_CENTER")
 check("posterHeight" in poster, "capa 2:3")
 check("void warm(" in images and "warmArt" in main, "aquecimento de capas")
@@ -235,9 +238,9 @@ check("contentColumns" in replica and "rowCardWidthDp" in replica,
 
 # v18 Frente A: mesmo WhoVision nativo (sem WebView, sem versao
 # reduzida), pacote preview2, nav referencia, busca global real
-check("versionCode 18" in gradle and "nativepreview2" in gradle
+check("versionCode 19" in gradle and "nativepreview2" in gradle
       and "online.whovision.tv" in gradle,
-      "v18: versionCode 18 no mesmo pacote nativepreview2")
+      "v19: versionCode 19 no mesmo pacote nativepreview2")
 all_java = "".join(p.read_text(encoding="utf-8") for p in JAVA.glob("*.java"))
 check("android.webkit" not in all_java and "new WebView" not in all_java,
       "mesmo aplicativo nativo: zero WebView, so Views Android")
@@ -250,7 +253,7 @@ check("runGlobalSearch" in main and "Buscando" in main
       "busca global real filmes+series+canais com loading e retry")
 check('"▶  Assistir"' in main and '"Detalhes"' in main
       and "heroHeart" in main and "heroDot" in main
-      and '"CONTINUAR ASSISTINDO"' in main,
+      and '"Continuar assistindo"' in main,
       "hero Assistir/Detalhes/coracao/dots e Continuar paisagem")
 
 if failures:

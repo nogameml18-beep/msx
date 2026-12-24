@@ -173,6 +173,14 @@ public final class NativeMainActivity extends Activity {
         b.setOnClickListener(v->click.run());if(tv)b.setFocusableInTouchMode(true);return b;
     }
     private LinearLayout linear(int direction){LinearLayout l=new LinearLayout(this);l.setOrientation(direction);return l;}
+    // Sem linha lateral de subir/descer em nenhuma tela (pedido do
+    // Kauan): rolagem continua por toque/D-pad, barra invisível.
+    private ScrollView scrollView(){ScrollView v=new ScrollView(this);
+        v.setVerticalScrollBarEnabled(false);v.setHorizontalScrollBarEnabled(false);
+        v.setOverScrollMode(View.OVER_SCROLL_NEVER);return v;}
+    private HorizontalScrollView hScrollView(){HorizontalScrollView v=new HorizontalScrollView(this);
+        v.setVerticalScrollBarEnabled(false);v.setHorizontalScrollBarEnabled(false);
+        v.setOverScrollMode(View.OVER_SCROLL_NEVER);return v;}
     private void gap(LinearLayout l,int height){View g=new View(this);l.addView(g,new LinearLayout.LayoutParams(1,dp(height)));}
     private void padding(View v,int n){v.setPadding(dp(n),dp(n),dp(n),dp(n));}
     private void buildRoot(){root=linear(LinearLayout.VERTICAL);root.setBackgroundColor(BG);
@@ -225,7 +233,7 @@ public final class NativeMainActivity extends Activity {
         GradientDrawable cinema=new GradientDrawable(GradientDrawable.Orientation.TL_BR,
             new int[]{0xff1b1030,0xff090910,0xff05050a});
         root.setBackground(cinema);
-        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);
+        ScrollView scroll=scrollView();scroll.setFillViewport(true);
         LinearLayout box=linear(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER);box.setPadding(dp(6),dp(18),dp(6),dp(18));
         scroll.addView(box,new ViewGroup.LayoutParams(-1,-1));
@@ -491,7 +499,7 @@ public final class NativeMainActivity extends Activity {
             overlay.setPadding(dp(2),dp(8),dp(2),dp(tv?10:14));
             overlay.setBackground(new GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0xb3090510,0x59090510,0x00090510}));
+                new int[]{0x66090510,0x1a090510,0x00090510}));
             overlay.addView(header);
             if(tv){gap(overlay,8);overlay.addView(nav);}
             android.widget.FrameLayout.LayoutParams overlayParams=
@@ -648,7 +656,7 @@ public final class NativeMainActivity extends Activity {
         buildRoot();
         root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,
             new int[]{0xff1b1030,0xff090910,0xff05050a}));
-        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);
+        ScrollView scroll=scrollView();scroll.setFillViewport(true);
         LinearLayout box=linear(LinearLayout.VERTICAL);box.setGravity(Gravity.CENTER_HORIZONTAL);
         box.setPadding(dp(20),dp(tv?30:44),dp(20),dp(30));
         scroll.addView(box,new ViewGroup.LayoutParams(-1,-1));
@@ -769,7 +777,7 @@ public final class NativeMainActivity extends Activity {
     private void settings(){
         final NativeApi.Session s=session;if(s==null)return;
         Dialog dialog=new Dialog(this);dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
-        ScrollView scroll=new ScrollView(this);LinearLayout box=linear(LinearLayout.VERTICAL);box.setPadding(dp(18),dp(18),dp(18),dp(18));box.setBackground(bg(PANEL,EDGE,20));scroll.addView(box);
+        ScrollView scroll=scrollView();LinearLayout box=linear(LinearLayout.VERTICAL);box.setPadding(dp(18),dp(18),dp(18),dp(18));box.setBackground(bg(PANEL,EDGE,20));scroll.addView(box);
         LinearLayout head=linear(LinearLayout.HORIZONTAL);head.setGravity(Gravity.CENTER_VERTICAL);
         head.addView(text("WhoVision",18,PURPLE,true));
         TextView gear=text("  ·  Configurações",22,WHITE,true);
@@ -996,7 +1004,7 @@ public final class NativeMainActivity extends Activity {
         LinearLayout.LayoutParams tcp=new LinearLayout.LayoutParams(0,-2,1);
         tcp.leftMargin=dp(10);heading.addView(termChip,tcp);
         mainArea.addView(heading);
-        ScrollView scroll=new ScrollView(this);LinearLayout sections=linear(LinearLayout.VERTICAL);
+        ScrollView scroll=scrollView();LinearLayout sections=linear(LinearLayout.VERTICAL);
         scroll.addView(sections);mainArea.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         String[] labels={"Filmes","Séries","Ao vivo"};
         for(int n=0;n<rows.length;n++){
@@ -1158,7 +1166,7 @@ public final class NativeMainActivity extends Activity {
             }
             mainArea.addView(counts);gap(mainArea,4);
         }
-        ScrollView scroll=new ScrollView(this);LinearLayout sections=linear(LinearLayout.VERTICAL);
+        ScrollView scroll=scrollView();LinearLayout sections=linear(LinearLayout.VERTICAL);
         scroll.addView(sections);mainArea.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         if(fav!=null)addCollectionSection(sections,"Favoritos",fav,"favorite",
             "Nenhum favorito neste perfil. Toque no coração de um título para adicionar.");
@@ -1182,7 +1190,7 @@ public final class NativeMainActivity extends Activity {
         if(rows.length()==0){sections.addView(text(emptyText,14,MUTED,false));return;}
         warmArt(rows);
         if("progress".equals(kind)){
-            HorizontalScrollView rail=new HorizontalScrollView(this);
+            HorizontalScrollView rail=hScrollView();
             rail.setHorizontalScrollBarEnabled(false);rail.setClipChildren(true);
             LinearLayout cards=linear(LinearLayout.HORIZONTAL);rail.addView(cards);
             sections.addView(rail);
@@ -1430,7 +1438,7 @@ public final class NativeMainActivity extends Activity {
         homeRefreshAttempts=0;cachedHome=null;showShell();load();
     }
     private void renderHome(JSONObject[] payload){
-        mainArea.removeAllViews();ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);
+        mainArea.removeAllViews();ScrollView scroll=scrollView();scroll.setFillViewport(true);
         // Hero full-bleed: sangra até as bordas (margens negativas do
         // padding do root) sem pintar sobre header/nav — o ScrollView
         // continua sendo a fronteira vertical da rolagem. As rails
@@ -1456,8 +1464,8 @@ public final class NativeMainActivity extends Activity {
             }
             enrichContinueAsync(cont);
         }
-        addRail(sections,"TOP 10 FILMES",movies,payload[0].optBoolean("_error"));
-        addRail(sections,"TOP 10 SÉRIES",series,payload[1].optBoolean("_error"));
+        addRail(sections,"Top 10 filmes",movies,payload[0].optBoolean("_error"));
+        addRail(sections,"Top 10 séries",series,payload[1].optBoolean("_error"));
         if(movies.length()+series.length()==0&&heroItems.isEmpty())
             sections.addView(text("Nenhum destaque disponível para esta lista.",15,MUTED,false));
         // Payload ainda refreshing (stale com itens): atualiza sozinho uma
@@ -1544,24 +1552,28 @@ public final class NativeMainActivity extends Activity {
         // real em caixa full-bleed 16:9 ancorada no topo com
         // FIT_CENTER; sem backdrop, a capa 2:3 entra inteira na
         // mesma caixa. Nada de CENTER_CROP cortando as laterais.
-        String backdropArt="";
+        // Arte preenche o hero inteiro igual ao web/referência:
+        // celular em retrato usa a capa 2:3 (mesma proporção do
+        // hero, sem corte feio); TV usa o backdrop paisagem.
+        // FIT_CENTER em caixa 16:9 deixava faixa preta no topo e
+        // o título caía no degradê — era o visual quebrado da v18.
+        String backdropArt="",posterArt="";
         for(String key:new String[]{"backdrop_thumb","backdrop_url","backdrop"}){
             String src=item.optString(key);
             if(!NativeImages.allowed(src).isEmpty()){backdropArt=src;break;}}
+        for(String key:new String[]{"thumb","poster_url","poster","cover","tmdb_poster"}){
+            String src=item.optString(key);
+            if(!NativeImages.allowed(src).isEmpty()){posterArt=src;break;}}
+        String heroArt=tv?(backdropArt.isEmpty()?posterArt:backdropArt)
+            :(posterArt.isEmpty()?backdropArt:posterArt);
         ImageView backdrop=new ImageView(this);
         backdrop.setContentDescription(null);
-        android.widget.FrameLayout.LayoutParams artParams;
-        backdrop.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        artParams=new android.widget.FrameLayout.LayoutParams(-1,
-            dp(NativeParity.heroArtBoxHeightDp(widthDp(),
-                NativeParity.heroArtHeightDp(widthDp(),
-                    getResources().getConfiguration().screenHeightDp,tv))));
-        images.show(backdrop,backdropArt.isEmpty()?art(item,true):backdropArt);
-        artParams.gravity=Gravity.TOP|Gravity.CENTER_HORIZONTAL;
-        hero.addView(backdrop,artParams);
+        backdrop.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        images.show(backdrop,heroArt.isEmpty()?art(item,true):heroArt);
+        hero.addView(backdrop,new android.widget.FrameLayout.LayoutParams(-1,-1));
         View scrim=new View(this);
         scrim.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-            new int[]{0x73090510,0x00090510,0x00090510,0x8c090510,0xff090910}));
+            new int[]{0x40090510,0x00090510,0x00090510,0x99090510,0xff090910}));
         hero.addView(scrim,new android.widget.FrameLayout.LayoutParams(-1,-1));
         LinearLayout copy=linear(LinearLayout.VERTICAL);
         int sidePad=tv?42:18;
@@ -1846,10 +1858,7 @@ public final class NativeMainActivity extends Activity {
      *  Home rail (Continuar / Top 10 Filmes / Top 10 Séries). */
     private void sectionHeading(LinearLayout sections,String title){
         LinearLayout heading=linear(LinearLayout.HORIZONTAL);heading.setGravity(Gravity.CENTER_VERTICAL);
-        View accent=new View(this);accent.setBackground(bg(PURPLE,0,2));
-        LinearLayout.LayoutParams stroke=new LinearLayout.LayoutParams(dp(4),dp(20));stroke.rightMargin=dp(9);
-        heading.addView(accent,stroke);
-        TextView label=text(title,tv?23:19,WHITE,true);
+        TextView label=text(title,tv?24:20,WHITE,true);
         label.setSingleLine(true);label.setEllipsize(TextUtils.TruncateAt.END);
         heading.addView(label,new LinearLayout.LayoutParams(0,-2,1));
         sections.addView(heading);gap(sections,10);
@@ -1912,8 +1921,8 @@ public final class NativeMainActivity extends Activity {
         return card;
     }
     private void addContinueRail(LinearLayout sections,JSONArray rows){
-        sectionHeading(sections,"CONTINUAR ASSISTINDO");
-        HorizontalScrollView rail=new HorizontalScrollView(this);rail.setHorizontalScrollBarEnabled(false);
+        sectionHeading(sections,"Continuar assistindo");
+        HorizontalScrollView rail=hScrollView();rail.setHorizontalScrollBarEnabled(false);
         rail.setClipChildren(true);rail.setClipToPadding(true);rail.setPadding(dp(2),dp(2),dp(2),dp(4));
         LinearLayout cards=linear(LinearLayout.HORIZONTAL);cards.setClipChildren(true);
         rail.addView(cards);sections.addView(rail);
@@ -1936,7 +1945,7 @@ public final class NativeMainActivity extends Activity {
                 new LinearLayout.LayoutParams(dp(tv?240:200),dp(48)));
             gap(sections,16);return;
         }
-        HorizontalScrollView rail=new HorizontalScrollView(this);rail.setHorizontalScrollBarEnabled(false);
+        HorizontalScrollView rail=hScrollView();rail.setHorizontalScrollBarEnabled(false);
         // Clipped rails: the hollow rank stays in its reserved column and
         // cannot paint over the neighbouring cover/title while scrolling.
         rail.setClipChildren(true);rail.setClipToPadding(true);rail.setPadding(dp(2),dp(2),dp(2),dp(4));
@@ -1944,7 +1953,7 @@ public final class NativeMainActivity extends Activity {
         rail.addView(cards);sections.addView(rail);
         // Peek: o próximo card aparece parcialmente na borda, sinal
         // de rolagem sem sobrepor o card vizinho (clip da rail).
-        double visible=tv?Math.max(3,columns()-1)+0.35:widthDp()>=700?4.35:widthDp()>=500?3.3:2.3;
+        double visible=tv?Math.max(3,columns()-1)+0.35:widthDp()>=700?4.6:widthDp()>=500?3.6:3.15;
         int available=getResources().getDisplayMetrics().widthPixels-root.getPaddingLeft()-root.getPaddingRight();
         for(int i=0;i<Math.min(rows.length(),10);i++){
             JSONObject item=rows.optJSONObject(i);if(item==null)continue;
@@ -1963,7 +1972,7 @@ public final class NativeMainActivity extends Activity {
             LinearLayout c=posterCard(item,w,false);c.setClipChildren(true);
             c.setContentDescription("Posição "+(i+1)+" · "+item.optString("name"));
             pair.addView(c,new LinearLayout.LayoutParams(w,-2));
-            LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-2,-2);p.rightMargin=dp(8);cards.addView(pair,p);
+            LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-2,-2);p.rightMargin=dp(6);cards.addView(pair,p);
         }
         gap(sections,18);
     }
@@ -2066,7 +2075,7 @@ public final class NativeMainActivity extends Activity {
         LinearLayout box=linear(LinearLayout.VERTICAL);
         box.setBackground(bg(PANEL,EDGE,16));padding(box,10);
         box.addView(text("CATEGORIAS",12,PURPLE,true));gap(box,8);
-        ScrollView scroll=new ScrollView(this);scroll.setVerticalScrollBarEnabled(false);
+        ScrollView scroll=scrollView();scroll.setVerticalScrollBarEnabled(false);
         LinearLayout list=linear(LinearLayout.VERTICAL);scroll.addView(list);
         box.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         addCategoryButtons(list,true);
@@ -2074,7 +2083,7 @@ public final class NativeMainActivity extends Activity {
     }
     /** Faixa de chips de categorias (mobile retrato/toque). */
     private View categoryChips(){
-        HorizontalScrollView scroll=new HorizontalScrollView(this);
+        HorizontalScrollView scroll=hScrollView();
         scroll.setHorizontalScrollBarEnabled(false);scroll.setClipChildren(true);
         LinearLayout row=linear(LinearLayout.HORIZONTAL);scroll.addView(row);
         addCategoryButtons(row,false);
@@ -2213,7 +2222,7 @@ public final class NativeMainActivity extends Activity {
             public void onNothingSelected(AdapterView<?> parent){}});
         if(beside){
             liveRow.addView(grid,new LinearLayout.LayoutParams(0,-1,1));
-            ScrollView previewScroll=new ScrollView(this);
+            ScrollView previewScroll=scrollView();
             previewScroll.setVerticalScrollBarEnabled(false);
             previewScroll.addView(livePreviewPane());
             LinearLayout.LayoutParams pp=new LinearLayout.LayoutParams(
@@ -2326,7 +2335,7 @@ public final class NativeMainActivity extends Activity {
             if(!any)emptyDays.add(e.getKey());}
         for(Integer offset:emptyDays)byDay.remove(offset);
         if(byDay.isEmpty())return false;
-        HorizontalScrollView chipsScroll=new HorizontalScrollView(this);
+        HorizontalScrollView chipsScroll=hScrollView();
         chipsScroll.setHorizontalScrollBarEnabled(false);chipsScroll.setClipChildren(true);
         LinearLayout chips=linear(LinearLayout.HORIZONTAL);chipsScroll.addView(chips);
         box.addView(chipsScroll);gap(box,10);
@@ -2431,7 +2440,7 @@ public final class NativeMainActivity extends Activity {
         Button back=button("Voltar",false,dialog::dismiss);
         LinearLayout.LayoutParams bp=new LinearLayout.LayoutParams(0,dp(52),1);bp.leftMargin=dp(8);
         actions.addView(back,bp);box.addView(actions);
-        ScrollView scroll=new ScrollView(this);scroll.addView(box);
+        ScrollView scroll=scrollView();scroll.addView(box);
         dialog.setContentView(scroll);dialog.show();
         if(dialog.getWindow()!=null){
             dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
@@ -2549,7 +2558,7 @@ public final class NativeMainActivity extends Activity {
         final JSONArray list=categories;final Dialog dialog=new Dialog(this);dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         LinearLayout sheet=linear(LinearLayout.VERTICAL);sheet.setPadding(dp(16),dp(18),dp(16),dp(16));sheet.setBackground(bg(PANEL,EDGE,22));sheet.addView(text(tab.equals("sport")?"Categorias de esportes":tab.equals("live")?"Categorias do Ao vivo":"Categorias",24,WHITE,true));gap(sheet,8);
         EditText search=new EditText(this);search.setSingleLine(true);search.setHint("Filtrar categorias");search.setTextColor(WHITE);search.setHintTextColor(MUTED);search.setPadding(dp(13),dp(8),dp(13),dp(8));search.setBackground(bg(BG,EDGE,12));sheet.addView(search,new LinearLayout.LayoutParams(-1,dp(48)));gap(sheet,8);
-        ScrollView scroll=new ScrollView(this);LinearLayout choices=linear(LinearLayout.VERTICAL);scroll.addView(choices);sheet.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        ScrollView scroll=scrollView();LinearLayout choices=linear(LinearLayout.VERTICAL);scroll.addView(choices);sheet.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         Runnable rebuild=()->{choices.removeAllViews();String q=search.getText().toString().trim().toLowerCase(java.util.Locale.ROOT);
             for(int index=tab.equals("sport")?0:-1;index<list.length();index++){JSONObject r=index<0?null:list.optJSONObject(index);if(index>=0&&r==null)continue;
                 String name=r==null?"Todos":r.optString("name",r.optString("category_name",r.optString("category","Categoria")));
@@ -2606,7 +2615,7 @@ public final class NativeMainActivity extends Activity {
         final NativeApi.Session s=session;final String pid=profile;
         boolean series="series".equals(item.optString("kind"));
         Dialog dialog=new Dialog(this);dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
-        ScrollView sc=new ScrollView(this);sc.setFillViewport(true);
+        ScrollView sc=scrollView();sc.setFillViewport(true);
         sc.setVerticalScrollBarEnabled(false);
         LinearLayout content=linear(LinearLayout.VERTICAL);content.setClipChildren(true);
         content.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
@@ -2667,7 +2676,7 @@ public final class NativeMainActivity extends Activity {
         title.setMaxLines(3);title.setEllipsize(TextUtils.TruncateAt.END);
         title.setLineSpacing(0,1.08f);copy.addView(title);
         gap(copy,10);
-        HorizontalScrollView chipsScroll=new HorizontalScrollView(this);
+        HorizontalScrollView chipsScroll=hScrollView();
         chipsScroll.setHorizontalScrollBarEnabled(false);
         LinearLayout chipsRow=linear(LinearLayout.HORIZONTAL);
         chipsScroll.addView(chipsRow);
@@ -2839,7 +2848,7 @@ public final class NativeMainActivity extends Activity {
         gap(box,14);
         if(!people.isEmpty()){
             box.addView(text("ELENCO",13,PURPLE,true));gap(box,10);
-            HorizontalScrollView scroll=new HorizontalScrollView(this);
+            HorizontalScrollView scroll=hScrollView();
             scroll.setHorizontalScrollBarEnabled(false);scroll.setClipChildren(true);
             LinearLayout cards=linear(LinearLayout.HORIZONTAL);
             scroll.addView(cards);box.addView(scroll);
@@ -2945,7 +2954,7 @@ public final class NativeMainActivity extends Activity {
     private void renderSeasonPicker(LinearLayout box,JSONObject item,Dialog dialog,
             java.util.TreeMap<Integer,java.util.List<JSONObject>> seasons){
         gap(box,10);
-        HorizontalScrollView chipsScroll=new HorizontalScrollView(this);
+        HorizontalScrollView chipsScroll=hScrollView();
         chipsScroll.setHorizontalScrollBarEnabled(false);
         LinearLayout chips=linear(LinearLayout.HORIZONTAL);
         chipsScroll.addView(chips);box.addView(chipsScroll);gap(box,12);
@@ -3065,7 +3074,7 @@ public final class NativeMainActivity extends Activity {
             gap(box,16);
             box.addView(text(rail[1].toUpperCase(java.util.Locale.forLanguageTag("pt-BR")),13,PURPLE,true));
             gap(box,8);
-            HorizontalScrollView scroll=new HorizontalScrollView(this);
+            HorizontalScrollView scroll=hScrollView();
             scroll.setHorizontalScrollBarEnabled(false);scroll.setClipChildren(true);
             LinearLayout cards=linear(LinearLayout.HORIZONTAL);scroll.addView(cards);
             box.addView(scroll);
@@ -3083,7 +3092,7 @@ public final class NativeMainActivity extends Activity {
             if(list.length()==0){Toast.makeText(this,"Temporadas indisponíveis nesta lista.",Toast.LENGTH_LONG).show();return;}
             java.util.TreeMap<Integer,java.util.List<JSONObject>> seasons=groupSeasons(list);
             Dialog dialog=new Dialog(this);dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
-            ScrollView sc=new ScrollView(this);LinearLayout content=linear(LinearLayout.VERTICAL);
+            ScrollView sc=scrollView();LinearLayout content=linear(LinearLayout.VERTICAL);
             content.setPadding(dp(18),dp(16),dp(18),dp(16));content.setBackground(bg(PANEL,EDGE,20));
             sc.addView(content);
             LinearLayout head=linear(LinearLayout.HORIZONTAL);head.setGravity(Gravity.CENTER_VERTICAL);
@@ -3140,7 +3149,7 @@ public final class NativeMainActivity extends Activity {
         Button back=button("Voltar",false,dialog::dismiss);
         LinearLayout.LayoutParams bp=new LinearLayout.LayoutParams(0,dp(52),1);bp.leftMargin=dp(8);
         actions.addView(back,bp);box.addView(actions);
-        ScrollView scroll=new ScrollView(this);scroll.addView(box);
+        ScrollView scroll=scrollView();scroll.addView(box);
         dialog.setContentView(scroll);dialog.show();
         if(dialog.getWindow()!=null){
             dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);

@@ -103,6 +103,13 @@ import java.util.concurrent.Executors;
  *    window floating over the catalogue header.
  */
 public final class NativePlayerActivity extends Activity {
+    private android.widget.ScrollView scrollView(){android.widget.ScrollView v=new android.widget.ScrollView(this);
+        v.setVerticalScrollBarEnabled(false);v.setHorizontalScrollBarEnabled(false);
+        v.setOverScrollMode(android.view.View.OVER_SCROLL_NEVER);return v;}
+    private android.widget.HorizontalScrollView hScrollView(){android.widget.HorizontalScrollView v=new android.widget.HorizontalScrollView(this);
+        v.setVerticalScrollBarEnabled(false);v.setHorizontalScrollBarEnabled(false);
+        v.setOverScrollMode(android.view.View.OVER_SCROLL_NEVER);return v;}
+
     private static final long CHECKPOINT_MS = 15000L;
     private static final long OSD_TIMEOUT_MS = 4500L;
     private static final long AUTHORIZED_URL_TTL_MS = 90000L;
@@ -498,7 +505,7 @@ public final class NativePlayerActivity extends Activity {
         }
         // Circular labelled row, horizontally scrollable so buttons never
         // overlap on a small landscape phone; D-pad focus stays visible.
-        HorizontalScrollView scroll=new HorizontalScrollView(this);
+        HorizontalScrollView scroll=hScrollView();
         scroll.setHorizontalScrollBarEnabled(false);
         LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER);
@@ -832,7 +839,7 @@ public final class NativePlayerActivity extends Activity {
         panelKind="guia";
         guidePanel.removeAllViews();
         guidePanel.addView(panelHeader("Guia de canais · Ao vivo"));
-        ScrollView scroll=new ScrollView(this);
+        ScrollView scroll=scrollView();
         LinearLayout list=new LinearLayout(this);list.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(list);guidePanel.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         JSONArray channels=liveHolder.channels;
@@ -964,7 +971,7 @@ public final class NativePlayerActivity extends Activity {
         // do player: chip focável p/ D-pad e tocável no mobile.
         List<Integer> seasons=NativeReplicaPlayer.seasonsOf(episodesCache);
         if(seasons.size()>1){
-            HorizontalScrollView chipsScroll=new HorizontalScrollView(this);
+            HorizontalScrollView chipsScroll=hScrollView();
             chipsScroll.setHorizontalScrollBarEnabled(false);
             LinearLayout chips=new LinearLayout(this);
             chips.setOrientation(LinearLayout.HORIZONTAL);
@@ -1009,7 +1016,7 @@ public final class NativePlayerActivity extends Activity {
                 state.setPadding(0,dp(10),0,dp(10));
                 guidePanel.addView(state);
             }else{
-                ScrollView scroll=new ScrollView(this);
+                ScrollView scroll=scrollView();
                 LinearLayout list=new LinearLayout(this);
                 list.setOrientation(LinearLayout.VERTICAL);
                 scroll.addView(list);
@@ -1089,7 +1096,7 @@ public final class NativePlayerActivity extends Activity {
         panelKind="relacionados";
         guidePanel.removeAllViews();
         guidePanel.addView(panelHeader("Relacionados"));
-        ScrollView scroll=new ScrollView(this);
+        ScrollView scroll=scrollView();
         LinearLayout list=new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(list);
@@ -1372,7 +1379,7 @@ public final class NativePlayerActivity extends Activity {
         // Abas Hoje/Amanhã (+ dias reais seguintes), focáveis no D-pad.
         List<Integer> tabs=NativeReplicaPlayer.programDayTabs(programByDay);
         if(!tabs.contains(programDayOffset))programDayOffset=0;
-        HorizontalScrollView tabsScroll=new HorizontalScrollView(this);
+        HorizontalScrollView tabsScroll=hScrollView();
         tabsScroll.setHorizontalScrollBarEnabled(false);
         LinearLayout tabRow=new LinearLayout(this);
         tabRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -1421,7 +1428,7 @@ public final class NativePlayerActivity extends Activity {
             guidePanel.addView(state);
             return;
         }
-        ScrollView scroll=new ScrollView(this);
+        ScrollView scroll=scrollView();
         LinearLayout list=new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(list);
