@@ -647,6 +647,7 @@ class CatalogJobs:
         self.vault=SourceVault(path)
         self.provider=ProviderRegistry(self.store)
         self.scoped_provider_urls=None
+        self.refresh_provider_urls=None
         self.artwork_invalidate=None
         self.migration_allowed=None
         self.opener=opener
@@ -1984,17 +1985,21 @@ class CatalogJobs:
         from provider_registry import credentials, scoped_dns_origin
         if not self.scoped_provider_urls:raise ValueError('Provedor indisponível')
         urls=self.scoped_provider_urls(owner,group)
+        preferred=None
         if origin_hint is not None:
-            # Only the matched registered origin gets the credentials. It is
-            # checked again against the current scoped DNS list by the worker.
-            urls=[scoped_dns_origin(origin_hint,urls)]
+            # DNS digitada e cadastrada nesta revenda vai primeiro, mas não
+            # elimina o anti-queda: as outras DNS ativas DA MESMA revenda
+            # seguem em ordem do painel. O worker refiltra pelas ainda
+            # ativas antes de qualquer credencial sair.
+            preferred=scoped_dns_origin(origin_hint,urls)
+            urls=[preferred]+[u for u in urls if u!=preferred]
         if not urls:raise ValueError('Provedor sem DNS disponível')
         # Código do provedor: tenta as DNS ativas da revenda dona do aparelho
-        # (escopo de scoped_provider_urls), em ordem, até uma aceitar. DNS
-        # digitada: origin_hint já reduziu a lista àquela única origem
-        # cadastrada. Nunca entra DNS de outra revenda ou estranha.
+        # (escopo de scoped_provider_urls), em ordem, até uma aceitar.
+        # Nunca entra DNS de outra revenda ou estranha.
         auth,output=credentials(user,password,output)
         request={'type':'provider','group':group,'auth':auth,'output':output,'urls':urls}
+        if preferred:request['preferred']=preferred
         if detached:
             target=owner+':'+uuid.uuid4().hex
             return self._enqueue(target,json.dumps(request,ensure_ascii=False),new_playlist=(owner,'Lista conectada pela TV'),detached=True)
@@ -2889,6 +2894,45 @@ class CatalogJobs:
             if row['kind'] in counts:
                 counts[row['kind']]=int(row['n'] or 0)
         return counts
+    def _refresh_failover_source(self,owner,source,transport):
+        """Anti-queda do refresh: DNS escolhida caiu/desativou, outra ativa
+        da MESMA revenda assume com a credencial salva só no servidor.
+
+        ``refresh_provider_urls(device, base_atual)`` (servidor) só devolve
+        candidatas se a base atual está cadastrada na revenda dona do
+        aparelho; lista explícita estranha ao cadastro não vaza credencial
+        para DNS de revenda. Atual ativa vai primeiro (sem flap: só troca
+        se ela não aceitar). 429 para sem tentar a próxima. Sem candidatas
+        ou com uma só igual à atual, o caminho antigo segue intacto.
+        Retorna (source, matched); matched='' = sem sonda nova.
+        """
+        if not self.refresh_provider_urls:return source,''
+        saved=source_from_m3u(source)
+        if not saved:return source,''
+        try:
+            candidates=self.refresh_provider_urls(owner.split(':',1)[0],saved['base'])
+        except Exception:
+            return source,''
+        urls=[]
+        for candidate in candidates or []:
+            try:candidate=base_url(candidate)
+            except (ValueError,TypeError):continue
+            if candidate not in urls:urls.append(candidate)
+        if not urls or urls==[saved['base']]:return source,''
+        request={'auth':saved['auth'],'urls':urls,'output':saved['output']}
+        if transport is None:
+            chosen,matched=resolve(request,self.opener)
+            return chosen,matched
+        def stop_resolution(error):
+            return isinstance(error,SyncRateLimit) or is_catalog_storage_pressure(error)
+        @contextlib.contextmanager
+        def probe(url):
+            with transport.open(url,route='xtream_auth',timeout=catalog_timeout(),
+                                seconds=max(60,catalog_timeout())) as stream:
+                yield stream
+        chosen,matched=resolve(request,probe,stop_on=stop_resolution)
+        return chosen,matched
+
     def process_one(self):
         # One import at a time per service. Single-process worker is required.
         if not self.guard.acquire(blocking=False):return False
@@ -3029,12 +3073,20 @@ class CatalogJobs:
                     elif request.get('type')!='provider':raise ValueError('Origem inválida')
                     elif 'group' in request:
                         if not self.scoped_provider_urls:raise ValueError('Provedor indisponível')
+                        # Refiltrar pelas ainda ativas, na ordem ATUAL do
+                        # painel; DNS digitada (preferred) ainda ativa vai
+                        # primeiro. Desativada/removida nunca recebe
+                        # credencial, mesmo enfileirada quando estava ativa.
                         current=self.scoped_provider_urls(job['owner'].split(':',1)[0],request['group'])
-                        enabled=set(request['urls'])
-                        request['urls']=[u for u in current if u in enabled]
+                        queued=set(request['urls'])
+                        request['urls']=[u for u in current if u in queued]
+                        preferred=request.get('preferred')
+                        if preferred in request['urls']:
+                            request['urls']=[preferred]+[u for u in request['urls'] if u!=preferred]
                     else:
-                        enabled={s['url'] for s in self.provider.config()['servers'] if s['enabled']}
-                        request['urls']=[u for u in request['urls'] if u in enabled]
+                        queued=set(request['urls'])
+                        request['urls']=[s['url'] for s in self.provider.config()['servers']
+                                         if s['enabled'] and s['url'] in queued]
                     if migration is None and refresh_base is None:
                         retry_request=dict(request)
                         if transport is None:
@@ -3056,6 +3108,13 @@ class CatalogJobs:
                                     raise
                             source,matched=resolve(request,authorized_probe,stop_on=stop_resolution)
                             retry_request=dict(request,urls=[matched])
+                    if refresh_base is not None:
+                        # Publicação continua atômica sobre a revisão
+                        # anterior: parcial nunca troca, conta/perfis/
+                        # progresso (chaveados no aparelho) não mudam; só
+                        # a base salva passa a ser a DNS que aceitou.
+                        source,matched=self._refresh_failover_source(
+                            job['owner'],source,transport)
                 validate_url(source)
                 if explicit_m3u:
                     panel_source=source
@@ -3332,7 +3391,7 @@ class CatalogJobs:
                     if explicit_m3u:self._remember_source(db,job,revision,source)
                     self._write_import_progress(db,job['id'],'ready',observed.received,observed.total,revision,counts=counters)
                     db.execute("UPDATE import_jobs SET state='ready',source='',count=?,message=?,updated=? WHERE id=?",
-                               (published['count'],'Migração de DNS concluída: conteúdo reimportado do novo servidor' if migration else ('DNS selecionado: '+matched) if matched else '',int(time.time()),job['id']))
+                               (published['count'],'Migração de DNS concluída: conteúdo reimportado do novo servidor' if migration else 'Servidor do provedor selecionado' if matched else '',int(time.time()),job['id']))
                 diagnostic_stage='m3u_download'
                 try:
                     if migration:self.verify_migration(job['owner'],migration)

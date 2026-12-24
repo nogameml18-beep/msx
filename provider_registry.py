@@ -228,17 +228,37 @@ class ProviderRegistry:
         # no primeiro DNS que aceita. DNS de outra revenda nunca entra aqui.
         return {'type':'provider','auth':auth,'output':output,'urls':urls}
 
+def _retry_after_seconds(value):
+    """Retry-After saneado (segundos ou data HTTP), teto de um dia."""
+    if isinstance(value,bool):return None
+    if isinstance(value,(int,float)) and value>=0:return min(86400,int(value))
+    if isinstance(value,str) and value.strip().isascii() and value.strip().isdigit():
+        return min(86400,int(value.strip()))
+    if isinstance(value,str) and len(value)<=100:
+        try:
+            from email.utils import parsedate_to_datetime
+            moment=parsedate_to_datetime(value.strip())
+            if moment is not None and moment.tzinfo is not None:
+                return max(0,min(86400,int(moment.timestamp()-time.time()+.999)))
+        except (ValueError,TypeError,OSError,OverflowError):
+            return None
+    return None
+
 class ProviderLoginError(ValueError):
     """Causa verdadeira do login recusado, sem vazar detalhe do provedor."""
     MESSAGES={
         'unauthorized':'Usuário ou senha recusados pelo provedor. Confira as credenciais da sua lista.',
         'account_inactive':'Sua conta no provedor está vencida ou inativa. Fale com quem vendeu a lista.',
         'provider_unavailable':'Nenhum servidor do provedor respondeu agora. Tente novamente em instantes.',
+        'blocked':'Cliente principal bloqueado no painel. Fale com quem vendeu o acesso.',
+        'expired':'A licença do cliente principal venceu. Renove o plano mensal no painel.',
+        'rate_limited':'O provedor limitou os pedidos (HTTP 429). Aguarde antes de tentar novamente.',
     }
-    def __init__(self,code,status=None,profiles_tried=None):
+    def __init__(self,code,status=None,profiles_tried=None,retry_after=None):
         self.code=code
         self.stage='xtream_auth'
         if status is not None:self.status=status
+        self.retry_after=_retry_after_seconds(retry_after)
         self.profiles_tried=sanitize_tried(profiles_tried)
         message=self.MESSAGES[code]
         if status in (403,406):
@@ -269,7 +289,7 @@ def resolve_account(request,opener,*,stop_on=None):
     revenda, e o worker refiltra pelas DNS ainda ativas antes de chamar.
     """
     auth=request['auth']
-    rejected=inactive=unavailable=False;last_status=None;profiles_tried=[]
+    rejected=inactive=unavailable=False;rejected_status=None;unavailable_status=None;profiles_tried=[]
     seen=set()
     for base in list(request['urls'])[:20]:
         if base in seen:continue
@@ -305,20 +325,33 @@ def resolve_account(request,opener,*,stop_on=None):
             return (base+'/get.php?'+provider_query(dict(auth,type='m3u_plus',output=request['output'])),
                     base,account)
         except Exception as error:
-            # A rate-limited sync must not try alternate registered DNS to
-            # avoid a Retry-After window. Other callers retain their policy.
+            # Quem chamou pode reter o erro cru (worker: SyncRateLimit com
+            # o prazo do SyncTransport). Sem isso, 429 para AQUI: nunca
+            # cascata para a próxima DNS nem martela dentro do Retry-After.
             if stop_on is not None and stop_on(error):raise
             for name in sanitize_tried(getattr(error,'profiles_tried',None)):
                 if name not in profiles_tried:profiles_tried.append(name)
-            if getattr(error,'status',None) in (401,403) and not sanitize_tried(getattr(error,'profiles_tried',None))[1:]:
-                # 403 já cascado por todos os perfis (WAF) não é senha
-                # errada: cai em provider_unavailable com a causa HTTP.
-                rejected=True;last_status=error.status
+            status=getattr(error,'status',None)
+            if status==429:
+                raise ProviderLoginError('rate_limited',429,profiles_tried,
+                    retry_after=getattr(error,'retry_after',None)) from None
+            if status in (401,403) and not sanitize_tried(getattr(error,'profiles_tried',None))[1:]:
+                # 401, ou 403 sem cascata de perfis: credencial recusada.
+                # 403 já cascado por todos os perfis (WAF) e 406 não são
+                # senha errada: indisponibilidade com a causa HTTP.
+                rejected=True;rejected_status=status
             else:
+                # Timeout/conexão/5xx/406/404/resposta inválida: esta DNS
+                # não decidiu; a próxima ativa da mesma revenda pode aceitar.
                 unavailable=True
-                if getattr(error,'status',None):last_status=error.status
+                if isinstance(status,int):unavailable_status=status
             # Never log remote messages or private query strings.
             continue
-    if inactive:raise ProviderLoginError('account_inactive',last_status,profiles_tried)
-    if rejected and not unavailable:raise ProviderLoginError('unauthorized',last_status,profiles_tried)
-    raise ProviderLoginError('provider_unavailable',last_status,profiles_tried)
+    # Erro final honesto: indisponibilidade em qualquer DNS impede afirmar
+    # senha errada ou conta inativa (a DNS que caiu poderia aceitar); o
+    # status reportado é o da indisponibilidade, não um 401 vizinho.
+    if unavailable:
+        raise ProviderLoginError('provider_unavailable',unavailable_status,profiles_tried)
+    if inactive:raise ProviderLoginError('account_inactive',None,profiles_tried)
+    if rejected:raise ProviderLoginError('unauthorized',rejected_status,profiles_tried)
+    raise ProviderLoginError('provider_unavailable',None,profiles_tried)

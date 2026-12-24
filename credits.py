@@ -546,6 +546,73 @@ def _delete_client_rows(db,codes):
     db.execute("DELETE FROM client_meta WHERE code IN ("+marks+")",tuple(codes))
     db.execute("DELETE FROM devices WHERE code IN ("+marks+")",tuple(codes))
 
+def _transfer_conflicts(db,target,viewer):
+    """Conflitos que impedem transferir clientes diretos ao superior.
+
+    Conferido ANTES de qualquer mutação (crédito, cliente, DNS): colisão
+    de login novo no destino nunca apaga o alias de ninguém, DNS já
+    cadastrado mas desativado no destino não é reativado em silêncio e
+    ``alias_only`` sem hash de usuário preservável não fura na troca de
+    grupo. Mesmo alias em provedores diferentes continua válido: o
+    escopo é só o grupo destino.
+    """
+    dest=viewer or 0
+    if _table_exists(db,"client_login_alias"):
+        cols={r[1] for r in db.execute("PRAGMA table_info(client_login_alias)")}
+        clash=db.execute(
+            """SELECT 1 FROM client_login_alias a
+               JOIN client_meta mine ON mine.code=a.code AND mine.group_id=?
+               JOIN client_login_alias b ON b.alias_norm=a.alias_norm
+                 AND b.code<>a.code
+               LEFT JOIN client_meta theirs ON theirs.code=b.code
+               WHERE COALESCE(theirs.group_id,0)=? LIMIT 1""",
+            (target,dest)).fetchone()
+        if clash:
+            raise ValueError(
+                "Conflito de login novo: um cliente transferido usa o mesmo "
+                "usuário de login de outro cliente do destino. Renomeie um "
+                "dos logins novos antes de excluir/transferir; nada foi alterado.")
+        if "real_username_hash" in cols:
+            unpreservable=db.execute(
+                """SELECT 1 FROM client_login_alias a
+                   JOIN client_meta mine ON mine.code=a.code AND mine.group_id=?
+                   WHERE a.enabled=1 AND a.mode='alias_only'
+                     AND a.real_account_hash<>'' AND a.real_username_hash=''
+                   LIMIT 1""",(target,)).fetchone()
+            # O endpoint pode ter recalculado real_account_hash já para o
+            # destino (marcando real_username_hash); sem isso, recusar é
+            # o caminho seguro em vez de furar o somente-novo.
+            if unpreservable:
+                raise ValueError(
+                    "Um cliente transferido usa somente login novo e a conta "
+                    "real dele não pôde ser conferida para preservar a "
+                    "proteção no destino. Abra o login novo desse cliente no "
+                    "painel e salve novamente antes de excluir; nada foi alterado.")
+    if viewer is not None and _table_exists(db,"reseller_dns"):
+        disabled=db.execute(
+            """SELECT 1 FROM reseller_dns mine
+               JOIN reseller_dns theirs ON theirs.group_id=? AND theirs.url=mine.url
+               WHERE mine.group_id=? AND mine.enabled=1 AND theirs.enabled=0
+               LIMIT 1""",(viewer,target)).fetchone()
+        if disabled:
+            raise ValueError(
+                "Um DNS ativo desta revenda já está cadastrado, mas desativado, "
+                "no destino. Ative ou remova esse DNS no destino antes de "
+                "excluir; nada foi alterado.")
+        incoming=db.execute(
+            """SELECT count(*) FROM reseller_dns mine WHERE mine.group_id=?
+               AND NOT EXISTS(SELECT 1 FROM reseller_dns theirs
+                              WHERE theirs.group_id=? AND theirs.url=mine.url)""",
+            (target,viewer)).fetchone()[0]
+        existing=db.execute(
+            "SELECT count(*) FROM reseller_dns WHERE group_id=?",
+            (viewer,)).fetchone()[0]
+        if existing+incoming>20:
+            raise ValueError(
+                "O destino já tem o limite de DNS e não cabe preservar os "
+                "servidores desta revenda. Libere espaço antes de excluir; "
+                "nada foi alterado.")
+
 def delete_reseller(db,target,viewer,data,actor,now):
     """Exclusão permanente de Master/Revenda.
 
@@ -569,6 +636,8 @@ def delete_reseller(db,target,viewer,data,actor,now):
     if not isinstance(request,str) or not re.fullmatch(r"[a-zA-Z0-9_-]{16,100}",request):
         raise ValueError("Identificador da operação inválido")
     seed=hashlib.sha256(request.encode()).hexdigest()[:24]
+    if mode=="transfer":
+        _transfer_conflicts(db,target,viewer)
     groups=impact["groups"] if mode=="cascade" else [target]
     credits_back,days_back=_collect_balances(db,groups,viewer,actor,now,seed)
     if mode=="transfer":
@@ -578,13 +647,16 @@ def delete_reseller(db,target,viewer,data,actor,now):
         else:
             db.execute("UPDATE reseller_parents SET parent_id=? WHERE parent_id=?",(viewer,target))
         db.execute("UPDATE client_meta SET group_id=? WHERE group_id=?",(viewer,target))
+        # Sem OR IGNORE+DELETE: colisão já foi recusada antes de mutar, e
+        # alias/autorização/conta do provedor sobem inteiros com o cliente.
+        # Hashes de conta casam também pelo hash de usuário (sem grupo),
+        # então alias_only/telas/sub continuam valendo no novo grupo.
         for table,column in (("client_login_alias","group_id"),
                              ("provider_login_allowed","group_id"),
                              ("provider_account_devices","group_id")):
             if _table_exists(db,table):
-                db.execute("UPDATE OR IGNORE "+table+" SET "+column+"=? WHERE "+column+"=?",
+                db.execute("UPDATE "+table+" SET "+column+"=? WHERE "+column+"=?",
                            (viewer or 0,target))
-                db.execute("DELETE FROM "+table+" WHERE "+column+"=?",(target,))
         # DNS da conta sobe para o superior quando não colide; o resto some.
         if viewer is not None and _table_exists(db,"reseller_dns"):
             db.execute("""UPDATE OR IGNORE reseller_dns SET group_id=?
