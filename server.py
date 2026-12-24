@@ -14302,13 +14302,31 @@ def msx_entry(user_agent):
 # Rotas públicas de entrada do Media Station X. O MSX (msx.benzac.de e os
 # aparelhos) busca start/plugin de outra origem, sem credenciais: CORS
 # aberto só nestas rotas /msx/*, nunca nas APIs autenticadas /api/*.
+# Cinema from 76074b1 (#210), isolated from /tv and the interaction plugin.
+_classic_template=(BASE/'msx_classic.html').read_text(encoding='utf-8').replace(
+    'WV_CLASSIC_MEDIA',_tv_media_versions)
+MSX_CLASSIC_BUILD=hashlib.sha256(_classic_template.encode()).hexdigest()[:10]
+ASSETS['msx-classic.html']=_classic_template.replace('WV_CLASSIC_BUILD',MSX_CLASSIC_BUILD)
+del _classic_template
+MSX_CLASSIC_ENTRY=msx_cinema_shell.CINEMA_PATH+'?v='+MSX_CLASSIC_BUILD+'&from=msx&classic=1'
+MSX_LAUNCH_PATH='/msx/launch.json'
+
+
+def msx_classic_launch(origin):
+    # The item remains usable if MSX skips the start action on restore.
+    link='link:'+origin+MSX_CLASSIC_ENTRY
+    return {'type':'pages','cache':False,'reuse':False,'headline':'WhoVision',
+            'action':link,'template':{'type':'default','layout':'0,0,8,2','color':'#542391'},
+            'items':[{'title':'Abrir WhoVision','action':link,'focus':True}]}
+
+
 MSX_START_PATH='/msx/start.json'
 MSX_PLUGIN_PATH='/msx/plugin.html'
-MSX_KNOWN_PATHS=frozenset((MSX_START_PATH,MSX_PLUGIN_PATH,
+MSX_KNOWN_PATHS=frozenset((MSX_START_PATH,MSX_LAUNCH_PATH,MSX_PLUGIN_PATH,
     msx_cinema_shell.CINEMA_PATH,'/msx/cinema-bg.png'))
 # start/plugin são bytes estáticos (sem banco/catálogo): respondem mesmo
 # durante o boot, para a TV abrir em vez de receber 503 na entrada.
-MSX_BOOT_EXEMPT_PATHS=frozenset((MSX_START_PATH,MSX_PLUGIN_PATH))
+MSX_BOOT_EXEMPT_PATHS=frozenset((MSX_START_PATH,MSX_LAUNCH_PATH,MSX_PLUGIN_PATH))
 MSX_CORS_HEADERS={'Access-Control-Allow-Origin':'*',
     'Access-Control-Allow-Methods':'GET, HEAD, OPTIONS'}
 
@@ -17464,7 +17482,9 @@ class Handler(BaseHTTPRequestHandler):
             if path==profile_cloud.PRESENCE_PATH:return self.send(405,{'error':'Método não autorizado'},headers={'Allow':'POST'})
             if path==profile_cloud.PATH:return self.profile_cloud_request()
             if path=='/api/build':
-                return self.send(200,{'tv':TV_BUILD,'cinema':MSX_CINEMA_BUILD},headers={'Cache-Control':'no-store'})
+                classic=parse_qs(urlsplit(self.path).query).get('classic')==['1']
+                return self.send(200,{'tv':TV_BUILD,'cinema':MSX_CLASSIC_BUILD if classic else MSX_CINEMA_BUILD},
+                                 headers={'Cache-Control':'no-store'})
             if path=='/api/android/version':
                 query=parse_qs(urlsplit(self.path).query,keep_blank_values=True)
                 values=query.get('versionCode')
@@ -17504,12 +17524,20 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/health':
                 status,payload=health_payload()
                 return self.send(status,payload)
-            if path=='/msx/start.json':
+            if path==MSX_LAUNCH_PATH:
+                return self.send(200,msx_classic_launch(self.origin()),'application/json; charset=utf-8')
+            if path==MSX_START_PATH:
                 windows=re.search(r'\b(?:windows|win32|win64|winnt|uwp|winrt)\b',self.headers.get('User-Agent',''),re.I)
                 ua=self.headers.get('User-Agent','')
+                mode=parse_qs(urlsplit(self.path).query,keep_blank_values=True).get('mode')
+                if (not msx_cinema_shell.excluded(ua) and not tv_known_native_only(ua)
+                        and mode not in (['json'],['plugin'])):
+                    start={'name':'WhoVision','version':'2.2.0',
+                           'parameter':'content:'+self.origin()+MSX_LAUNCH_PATH}
+                    return self.send(200,start,'application/json; charset=utf-8',
+                                     headers={'Cache-Control':'private, max-age=60, must-revalidate'})
                 versioned_entry=msx_entry(ua)
-                native=(not msx_cinema_shell.excluded(ua) and
-                        parse_qs(urlsplit(self.path).query,keep_blank_values=True).get('mode')==['json'])
+                native=not msx_cinema_shell.excluded(ua) and mode==['json']
                 entry='home' if windows or native else 'launch'
                 plugin=self.origin()+'/msx/plugin.html'
                 # Schema oficial do start do MSX: só name/version/parameter.
@@ -17854,10 +17882,12 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(200,TV_UNSUPPORTED_HTML,'text/html; charset=utf-8')
                 if parse_qs(urlsplit(self.path).query,keep_blank_values=True).get('from')!=['msx']:
                     return self.send(302,b'',headers={'Location':MSX_CINEMA_ENTRY})
-                etag='"'+MSX_CINEMA_BUILD+'"'
+                classic=parse_qs(urlsplit(self.path).query).get('classic')==['1']
+                asset='msx-classic.html' if classic else 'msx-cinema.html'
+                etag='"'+(MSX_CLASSIC_BUILD if classic else MSX_CINEMA_BUILD)+'"'
                 if http_delivery.matches_etag(self.headers.get('If-None-Match'),etag):
                     return self.send(304,b'','text/html; charset=utf-8',headers={'ETag':etag})
-                return self.send(200,ASSETS['msx-cinema.html'],'text/html; charset=utf-8',headers={'ETag':etag})
+                return self.send(200,ASSETS[asset],'text/html; charset=utf-8',headers={'ETag':etag})
             if path=='/tv' and tv_known_native_only(self.headers.get('User-Agent','')):
                 # These old engines cannot render the full shell; no legacy
                 # catalogue or host entry is exposed as a fallback.

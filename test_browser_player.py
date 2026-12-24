@@ -73,7 +73,7 @@ class BrowserTests(unittest.TestCase):
                       executeAction:a=>window.actions.push(a)
                     };window.actions=[];
                     """))
-                start=page.request.get(base+'/msx/start.json',headers={'User-Agent':ua}).json()
+                start=page.request.get(base+'/msx/start.json?mode=plugin',headers={'User-Agent':ua}).json()
                 action,url=start['parameter'].split('@')
                 self.assertEqual(action.split(':')[-1],'home' if 'Windows' in ua else 'launch')
                 page.goto(url)

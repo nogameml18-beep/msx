@@ -87,7 +87,7 @@ class LgFireStickParityTests(unittest.TestCase):
         self.assertNotRegex(css,r'display:flex[^{}]*grid-(?:row-|column-)?gap:')
         self.assertIn('height:198px;min-height:198px;max-height:198px',css)
 
-    def test_msx_start_versions_the_plugin_and_tv_together(self):
+    def test_msx_start_launches_directly_and_preserves_versioned_plugin(self):
         for path in ('/msx/start.json', '/tv'):
             with urlopen(Request(self.origin+path,headers={'User-Agent':LG})) as response:
                 if path.endswith('.json'):
@@ -101,7 +101,7 @@ class LgFireStickParityTests(unittest.TestCase):
                     self.assertEqual(response.headers['Pragma'],'no-cache')
         self.assertEqual(set(start),{'name','version','parameter'})
         self.assertRegex(server.MSX_CINEMA_ENTRY,r'^/msx/cinema\?v=[a-f0-9]{10}&from=msx$')
-        self.assertTrue(start['parameter'].endswith('/msx/plugin.html?v='+server.MSX_CINEMA_BUILD))
+        self.assertEqual(start['parameter'],'content:'+self.origin+'/msx/launch.json')
         self.assertIn("wvModernHost()?'"+server.MSX_CINEMA_ENTRY+"'",server.ASSETS['plugin.html'])
 
     def test_home_poster_survives_image_error_and_reports_real_size_in_settings(self):

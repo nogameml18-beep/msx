@@ -259,7 +259,7 @@ class ApiTests(unittest.TestCase):
             for host in (app,panel):
                 status,raw,_=request('GET','/msx/start.json',host)
                 self.assertEqual(status,200)
-                self.assertTrue(json.loads(raw)['parameter'].endswith('https://'+host+'/msx/plugin.html?v='+server.MSX_CINEMA_BUILD))
+                self.assertEqual(json.loads(raw)['parameter'],'content:https://'+host+'/msx/launch.json')
             self.assertEqual(request('GET','/tv',app)[0],200)
             self.assertEqual(request('GET','/admin',panel)[0],200)
             self.assertEqual(request('GET','/msx/start.json','evil.invalid',forwarded=app)[0],403)

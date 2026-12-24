@@ -10,6 +10,7 @@ from urllib.request import Request, urlopen
 
 from playwright.sync_api import expect
 
+import server
 import test_tv_home_profile_cache as fixture
 
 
