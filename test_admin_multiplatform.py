@@ -36,7 +36,7 @@ class MultiplatformTests(unittest.TestCase):
             row=db.execute('SELECT * FROM devices').fetchone()
             self.assertEqual((row['code'],row['tokenhash'],row['name'],row['expires']),('AABBCCDDEE','old-hash','Projetor',1234))
             self.assertEqual(multi.device_fields(row,1001),dict(platform='msx_generic',app_version=None,
-                ui_mode='auto',player_config=multi.PLAYER_DEFAULT,last_seen_at=1000,force_logout_at=None,status='active',expires_at=1234,parental_pin_enabled=False))
+                ui_mode='auto',player_config=multi.PLAYER_DEFAULT,last_seen_at=1000,force_logout_at=None,status='active',expires_at=1234,parental_pin_enabled=False,parental_pin_configured=False))
 
     def start_http(self):
         server.init(); server.init()
@@ -96,7 +96,9 @@ class MultiplatformTests(unittest.TestCase):
         self.assertEqual(cfg['player_config'],dict(multi.PLAYER_DEFAULT,buffer_mode='high'))
         action=f'/api/admin/devices/{mac}/actions'
         self.assertEqual(self.request('POST',action,{'action':'renew','plan':'annual','reason':'Solicitação anual','request_id':'year-fixture-00001'},cookie=cookie)[0],400)
-        self.assertEqual(self.request('POST',action,{'action':'reset_pin'},cookie=cookie)[0],501)
+        status,reset,_=self.request('POST',action,{'action':'reset_pin'},cookie=cookie)
+        self.assertEqual((status,reset['parental_pin_reset'],reset['parental_pin_configured'],
+                          reset['parental_pin_enabled']),(200,False,False,False))
         self.assertEqual(self.request('POST',action,{'action':'block'},cookie=cookie)[1]['status'],'blocked')
         self.assertEqual(self.request('POST',action,{'action':'unblock'},cookie=cookie)[1]['status'],'active')
         notice={'message':'Nova versão disponível','target':'android','active':True,'recommended_android_version':'2.0.0'}
@@ -106,6 +108,8 @@ class MultiplatformTests(unittest.TestCase):
         self.assertIsNone(self.request('GET',tv,bearer=token)[1]['app_notice'])
         _,summary,_=self.request('GET','/api/admin/dashboard/summary',cookie=cookie)
         self.assertEqual((summary['total_devices'],summary['active_devices'],summary['expiring_devices']),(2,1,1))
+        self.assertTrue(summary['capabilities']['reset_pin'])
+        self.assertTrue(summary['capabilities']['app_notice'])
         self.assertIsNone(summary['credits'])
         legacy=self.request('POST','/api/device/status',{'token':token})[1]
         self.assertEqual(set(legacy),{'code','mac','status','expires','revision'})

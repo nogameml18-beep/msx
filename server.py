@@ -17255,7 +17255,7 @@ class Handler(BaseHTTPRequestHandler):
                 # A MAC (virtual or Android) is an identifier only. Resolve
                 # the bearer first; a previously verified alias must belong
                 # to that very record, never to a second device.
-                row=c.execute('''SELECT d.*, a.native_mac AS trusted_native_mac
+                row=c.execute('''SELECT d.*, a.native_mac AS trusted_native_mac,'''+multi.parental_columns()+'''
                     FROM devices d LEFT JOIN android_device_cloud a ON a.device=d.code
                     WHERE d.tokenhash=?''',(digest(auth[1]),)).fetchone()
                 if not row:return self.send(401,{'error':'Dispositivo não autenticado'})
@@ -17323,12 +17323,12 @@ class Handler(BaseHTTPRequestHandler):
                 if queued:return self.send(202,queued)
         with self.activation_db(identity,code,data,plan) as c:
             if not self.client_access(identity,code,c):return self.send(403,{'error':'Cliente não autorizado'})
-            row=c.execute('SELECT * FROM devices WHERE code=?',(code,)).fetchone()
+            row=c.execute('SELECT d.*,'+multi.parental_columns()+' FROM devices d WHERE d.code=?',(code,)).fetchone()
             if not row:return self.send(404,{'error':'Dispositivo não encontrado'})
             self.require_mac_password(c,identity,code,data)
             linked=c.execute('SELECT group_id,category,archived FROM client_meta WHERE code=?',(code,)).fetchone()
             if linked and linked['archived']:raise ValueError('Restaure o cliente da lixeira primeiro')
-            action=None
+            action=None;pin_existed=None
             def set_block(blocked):
                 before=credits.monthly_memberships(c,code,now)
                 c.execute('UPDATE devices SET blocked=? WHERE code=?',(int(blocked),code))
@@ -17343,7 +17343,15 @@ class Handler(BaseHTTPRequestHandler):
                            'admin:'+str((c.execute('SELECT email FROM admin_identity WHERE singleton=1').fetchone() or {'email':'admin'})['email']))
                     billing=credits.monthly_activate(c,{'code':code,'request_id':data.get('request_id')},actor,now,identity.get('group_id'))
                 elif action=='reset_pin':
-                    return self.send(501,{'error':'PIN parental não disponível nesta versão'})
+                    # Escopo já conferido acima: admin ou revenda dona do
+                    # cliente (client_access + senha do MAC, se houver).
+                    if identity.get('delegated'):actor='admin (delegado)'
+                    elif identity['role']=='reseller':actor='reseller:'+str(identity['id'])
+                    else:actor='admin:'+str((c.execute('SELECT email FROM admin_identity WHERE singleton=1').fetchone() or {'email':'admin'})['email'])
+                    pin_existed=parental.admin_reset(c,code,actor,now)
+                    if linked and linked['group_id'] is not None:
+                        c.execute('INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)',
+                                  (linked['group_id'],actor,'PIN parental redefinido: '+code,now))
                 elif action=='force_logout':
                     c.execute('UPDATE devices SET force_logout_at=?,tokenhash=? WHERE code=?',
                               (now,digest(secrets.token_urlsafe(32)),code))
@@ -17368,16 +17376,19 @@ class Handler(BaseHTTPRequestHandler):
                     CATALOG_V3.select_playlist(code,playlist)
                 c.execute('UPDATE devices SET ui_mode=?,player_config=? WHERE code=?',
                           (mode,json.dumps(player,separators=(',',':')),code))
-            current=c.execute('SELECT * FROM devices WHERE code=?',(code,)).fetchone()
+            current=c.execute('SELECT d.*,'+multi.parental_columns()+' FROM devices d WHERE d.code=?',(code,)).fetchone()
             trusted=c.execute('SELECT native_mac FROM android_device_cloud WHERE device=?',(code,)).fetchone()
             public_mac=trusted['native_mac'] if trusted and trusted['native_mac'] else device_mac(code)
             result={'ok':True,'code':code,'mac':public_mac,'blocked':bool(current['blocked']),'expires':current['expires'],**multi.device_fields(current,now)}
             if credits.device_financial_blocked(c,code,now):result['status']='blocked'
             if action=='force_logout':
                 result.update(requires_client_support=True,command_queued=True)
+            if action=='reset_pin':
+                result['parental_pin_reset']=bool(pin_existed)
             if action=='renew':
                 result['replayed']=billing.get('replayed',False)
                 if identity['role']=='reseller':result['credits']=credits.balance(c,identity['group_id'])
+        if 'parental_pin_reset' in result:TV_MEDIA.release_device(code)
         return self.send(200,result)
 
     def multiplatform_summary(self):
@@ -17414,7 +17425,7 @@ class Handler(BaseHTTPRequestHandler):
             'distribution':{'msx':sum(n for k,n in platforms.items() if k.startswith('msx_')),
                             'android':sum(n for k,n in platforms.items() if k.startswith('android_'))},
             'capabilities':{'renew':monthly,'renew_annual':False,'renew_monthly':monthly,
-                            'reset_pin':False,'app_notice':identity['role']=='admin' and not identity.get('delegated'),
+                            'reset_pin':True,'app_notice':identity['role']=='admin' and not identity.get('delegated'),
                             'force_logout_enforced':False}})
 
     def profile_cloud_request(self,body=None):
@@ -17883,7 +17894,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not identity:return self.send(401,{'error':'Entre no painel'})
                 now=int(time.time())
                 with connect() as c:
-                    rows=c.execute("SELECT d.code,d.name,d.expires,d.blocked,(CASE WHEN json_valid(d.playlist) AND json_type(d.playlist)='array' THEN json_array_length(d.playlist) ELSE 0 END) AS playlist_count,d.seen,d.platform,d.platform_observed_at,d.app_version,d.ui_mode,d.player_config,d.last_seen_at,d.force_logout_at,(SELECT native_mac FROM android_device_cloud ac WHERE ac.device=d.code) AS native_mac,m.group_id,COALESCE(g.name,'WhoVision (eu)') AS reseller,COALESCE(m.category,'unclassified') AS category,COALESCE(m.contact,'') AS contact,COALESCE(m.customer_whatsapp,'') AS customer_whatsapp,COALESCE(m.notes,'') AS notes,COALESCE(m.archived,0) AS archived,EXISTS(SELECT 1 FROM provider_login_allowed a WHERE a.code=d.code AND a.group_id=COALESCE(m.group_id,0)) AS provider_login,EXISTS(SELECT 1 FROM device_mac_passwords p WHERE p.device=d.code) AS mac_password_protected FROM devices d LEFT JOIN client_meta m ON m.code=d.code LEFT JOIN client_groups g ON g.id=m.group_id ORDER BY d.seen DESC").fetchall()
+                    rows=c.execute("SELECT d.code,d.name,d.expires,d.blocked,(CASE WHEN json_valid(d.playlist) AND json_type(d.playlist)='array' THEN json_array_length(d.playlist) ELSE 0 END) AS playlist_count,d.seen,d.platform,d.platform_observed_at,d.app_version,d.ui_mode,d.player_config,d.last_seen_at,d.force_logout_at,(SELECT native_mac FROM android_device_cloud ac WHERE ac.device=d.code) AS native_mac,m.group_id,COALESCE(g.name,'WhoVision (eu)') AS reseller,COALESCE(m.category,'unclassified') AS category,COALESCE(m.contact,'') AS contact,COALESCE(m.customer_whatsapp,'') AS customer_whatsapp,COALESCE(m.notes,'') AS notes,COALESCE(m.archived,0) AS archived,EXISTS(SELECT 1 FROM provider_login_allowed a WHERE a.code=d.code AND a.group_id=COALESCE(m.group_id,0)) AS provider_login,EXISTS(SELECT 1 FROM device_mac_passwords p WHERE p.device=d.code) AS mac_password_protected,"+multi.parental_columns()+",pad.screens AS screens,pad.provider_expires AS provider_expires FROM devices d LEFT JOIN client_meta m ON m.code=d.code LEFT JOIN client_groups g ON g.id=m.group_id LEFT JOIN provider_account_devices pad ON pad.device=d.code AND pad.group_id=COALESCE(m.group_id,0) ORDER BY d.seen DESC").fetchall()
                     group=identity.get('group_id') if identity['role']=='reseller' else None
                     monthly_groups={r['group_id'] for r in rows if r['category']=='monthly'
                                     and (identity['role']!='reseller' or r['group_id']==group)}
@@ -17914,7 +17925,7 @@ class Handler(BaseHTTPRequestHandler):
                     lists_count=slot_counts.get(code,0)+int(code in primary_slots or (code not in removed and r['playlist_count']>0))
                     group=r['group_id']
                     suspended=r['category']=='monthly' and financial.get(group,False)
-                    result.append(dict(code=code,mac=r['native_mac'] or device_mac(code),name=r['name'],expires=r['expires'],blocked=bool(r['blocked']),count=n,direct_lists=x,lists_count=lists_count,has_catalog=bool(n or x),seen=r['seen'],group_id=r['group_id'],reseller=r['reseller'],category=r['category'],contact=r['contact'],customer_whatsapp=r['customer_whatsapp'],native_mac=r['native_mac'],whatsapp_draft=customer_wa.draft(r['name'],r['expires'],r['blocked'],r['customer_whatsapp'],now),notes=r['notes'],archived=bool(r['archived']),provider_login=bool(r['provider_login']),mac_password_protected=bool(r['mac_password_protected']),financial_blocked=bool(suspended),platform_observed_at=r['platform_observed_at'],**multi.device_fields(r,now)))
+                    result.append(dict(code=code,mac=r['native_mac'] or device_mac(code),name=r['name'],expires=r['expires'],blocked=bool(r['blocked']),count=n,direct_lists=x,lists_count=lists_count,has_catalog=bool(n or x),seen=r['seen'],group_id=r['group_id'],reseller=r['reseller'],category=r['category'],contact=r['contact'],customer_whatsapp=r['customer_whatsapp'],native_mac=r['native_mac'],whatsapp_draft=customer_wa.draft(r['name'],r['expires'],r['blocked'],r['customer_whatsapp'],now),notes=r['notes'],archived=bool(r['archived']),provider_login=bool(r['provider_login']),mac_password_protected=bool(r['mac_password_protected']),financial_blocked=bool(suspended),platform_observed_at=r['platform_observed_at'],screens=r['screens'] if type(r['screens']) is int and r['screens']>=1 else None,provider_expires=r['provider_expires'] if type(r['provider_expires']) is int and r['provider_expires']>0 else None,**multi.device_fields(r,now)))
                 return self.send(200,result)
             if path in ('/media/hls.min.js','/media/mpegts.min.js','/media/hls.LICENSE','/media/mpegts.LICENSE'):
                 asset=BASE/'vendor'/path.rsplit('/',1)[1]

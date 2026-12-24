@@ -64,14 +64,27 @@ def status(row,now):
     return 'active' if row['expires']>now else 'expired'
 
 
+def parental_columns(alias='d'):
+    """Colunas do estado real do PIN para device_fields(); alias é o da
+    tabela devices na consulta do chamador (constante interna)."""
+    return (f"EXISTS(SELECT 1 FROM parental_policy p WHERE p.device={alias}.code AND p.cleared=0)"
+            f" AS parental_pin_configured,"
+            f"EXISTS(SELECT 1 FROM parental_policy p WHERE p.device={alias}.code AND p.cleared=0 AND p.enabled=1)"
+            f" AS parental_pin_enabled")
+
+
 def device_fields(row,now):
     try:config=player_config(json.loads(row['player_config']))
     except (TypeError,ValueError):config=dict(PLAYER_DEFAULT)
+    keys=row.keys() if hasattr(row,'keys') else ()
+    enabled=bool(row['parental_pin_enabled']) if 'parental_pin_enabled' in keys else False
+    configured=bool(row['parental_pin_configured']) if 'parental_pin_configured' in keys else enabled
     return {'platform':row['platform'] if row['platform'] in PLATFORMS else 'msx_generic',
             'app_version':row['app_version'],'ui_mode':row['ui_mode'] if row['ui_mode'] in UI_MODES else 'auto',
             'player_config':config,'last_seen_at':max(row['last_seen_at'] or 0,row['seen']),
             'force_logout_at':row['force_logout_at'],'status':status(row,now),
-            'expires_at':row['expires'],'parental_pin_enabled':False}
+            'expires_at':row['expires'],'parental_pin_enabled':enabled,
+            'parental_pin_configured':configured}
 
 
 def notice(db,platform=None):
