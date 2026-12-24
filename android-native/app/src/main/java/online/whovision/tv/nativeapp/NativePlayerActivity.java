@@ -1905,11 +1905,13 @@ public final class NativePlayerActivity extends Activity {
         activeLiveFormat=fixtureMedia==null?NativeRecoveryPolicy.detectFormat(url,"auto".equals(candidate.format)?sourceHint():candidate.format):"auto";
         liveAttemptStarted=SystemClock.elapsedRealtime();bufferingSince=liveAttemptStarted;failed=false;recovering=false;
         if(errorCard!=null)errorCard.setVisibility(View.GONE);
-        if(player!=null){player.stop();player.clearMediaItems();}
+        // Ordinary Media3-to-Media3 zaps reuse the prepared player and
+        // retain the last frame. Release the decoder only for a real engine switch.
+        if(player!=null&&!"exo".equals(candidate.engine)){player.stop();player.clearMediaItems();}
         closeAlternate(()->{
             if(epoch!=engineEpoch||isFinishing()||player==null)return;
             if("exo".equals(candidate.engine)){
-                view.setVisibility(View.VISIBLE);applyLiveZoom();player.setMediaItem(mediaItem(url,activeLiveFormat));player.prepare();player.setPlayWhenReady(foreground||resumePlay);return;
+                view.setVisibility(View.VISIBLE);applyLiveZoom();player.setMediaItem(mediaItem(url,activeLiveFormat));if(player.getPlaybackState()==Player.STATE_IDLE)player.prepare();player.setPlayWhenReady(foreground||resumePlay);return;
             }
             view.setVisibility(View.INVISIBLE);
             try{
