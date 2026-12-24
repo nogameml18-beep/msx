@@ -214,6 +214,41 @@ class ClientDetailRealApi(unittest.TestCase):
                 self.assertEqual(tuple(db.execute('SELECT expires,playlist FROM devices WHERE code=?',(code,)).fetchone()),original)
             browser.close()
 
+    def test_authenticated_version_refreshes_open_detail_without_losing_draft(self):
+        import http.client,json
+        origin=f'http://127.0.0.1:{self.http.server_port}'
+        mac='02:12:34:56:78:9A'
+        with sync_playwright() as pw:
+            browser=pw.chromium.launch(executable_path=os.getenv('WV_CHROMIUM_PATH') or None)
+            page=browser.new_page(viewport=dict(width=390,height=844))
+            page.goto(origin+'/admin')
+            page.locator('#email').fill('admin@example.invalid')
+            page.locator('#password').fill(server.PASSWORD)
+            page.locator('#loginForm button').click()
+            expect(page.locator('.metrics')).to_be_visible()
+            response=page.request.post(origin+'/api/admin/update',data=dict(action='activate',code=mac,
+                m3u_url='https://example.invalid/catalog',name='Versão teste',days=30))
+            self.assertEqual(response.status,200,response.text())
+            server.PUBLIC='https://tv.whovision.invalid'
+            con=http.client.HTTPConnection('127.0.0.1',self.http.server_port,timeout=5)
+            try:
+                con.request('POST','/api/android/device/session',body=json.dumps({'native_mac':mac,'action':'open'}),
+                    headers={'Content-Type':'application/json','Origin':server.PUBLIC})
+                res=con.getresponse();opened=json.loads(res.read());self.assertEqual(res.status,200)
+            finally:con.close();server.PUBLIC=''
+            page.reload();page.locator('[data-nav=clients]').click()
+            page.locator('[data-client-action=detail]').click()
+            expect(page.locator('#detailInstalledVersion')).to_have_text('Não informada')
+            page.locator('#detailNotes').fill('Rascunho não salvo')
+            response=page.request.post(origin+'/api/device/status',data=dict(token=opened['token'],native_mac=mac,
+                platform='android_mobile',app_version='2.0.18-native-preview-debug',supports_v3=True,supports_xtream=True))
+            self.assertEqual(response.status,200,response.text())
+            expect(page.locator('#detailInstalledVersion')).to_have_text('2.0.18-native-preview-debug',timeout=12000)
+            expect(page.locator('#detailPlatformValue')).to_have_text('Android Mobile')
+            expect(page.locator('#detailNotes')).to_have_value('Rascunho não salvo')
+            expect(page.locator('#detailNotes')).to_be_focused()
+            browser.close()
+
     def test_auto_trial_appears_in_open_panel_without_reload(self):
         origin=f'http://127.0.0.1:{self.http.server_port}'
         with sync_playwright() as pw:

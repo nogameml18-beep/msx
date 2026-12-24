@@ -21388,6 +21388,10 @@ class Handler(BaseHTTPRequestHandler):
                 android_mac=android_cloud.normalize_native_mac(d['native_mac']) if 'native_mac' in d else None
                 catalog=CATALOG_V3
                 diagnostics=d.get('entry_diagnostics') is True
+                reported_platform=d.get('platform')
+                native_report=bool(android_mac and reported_platform in ('android_tv','android_mobile') and 'app_version' in d)
+                try:reported_version=multi.version(d.get('app_version')) if native_report else None
+                except ValueError:reported_version=None
                 def authorized_status(c):
                     r=c.execute("""SELECT d.*,COALESCE(m.archived,0) AS archived,m.group_id AS owner_group
                         FROM devices d LEFT JOIN client_meta m ON m.code=d.code
@@ -21405,6 +21409,15 @@ class Handler(BaseHTTPRequestHandler):
                     self.require_api_rate('entry',r['code'])
                     sub=sub_devices.by_tokenhash(touch,digest(token))
                     if sub and sub['parent_code']!=r['code']:sub=None
+                    # Report the actual installed version in the first
+                    # authenticated heartbeat, independent of catalogue readiness.
+                    # No device row may be attributed by a caller-supplied MAC alone.
+                    if native_report:
+                        trusted=touch.execute('SELECT native_mac FROM android_device_cloud WHERE device=?',(r['code'],)).fetchone()
+                        if not sub and trusted and trusted['native_mac']==android_mac and reported_version:
+                            touch.execute("""UPDATE devices SET platform=?,app_version=?,platform_observed_at=?,last_seen_at=?
+                                WHERE code=? AND tokenhash=? AND EXISTS(SELECT 1 FROM android_device_cloud WHERE device=devices.code AND native_mac=?)""",
+                                (reported_platform,reported_version,now,now,r['code'],digest(token),android_mac))
                     if sub:
                         sub_devices.touch(touch,sub['id'],now,
                             platform=d.get('platform') if isinstance(d.get('platform'),str) else None,
@@ -21543,6 +21556,18 @@ class Handler(BaseHTTPRequestHandler):
                         return self.send(200,result,headers={'Cache-Control':'no-store'})
                     if a:
                         result.update({'catalog_v3':True,'revision':a['id'],'count':a['count'],'catalog_mode':a['mode'],'playlist_id':owner})
+                        if d.get('auto_refresh') is True and not sub:
+                            # Run outside the HTTP request, and recheck the
+                            # same live bearer/license/selection before enqueue.
+                            scope_code=r['code'];scope_hash=digest(token)
+                            def refresh_authorized():
+                                with connect() as refresh_db:
+                                    row=refresh_db.execute("""SELECT d.expires,d.blocked,COALESCE(m.archived,0) AS archived
+                                        FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE d.code=? AND d.tokenhash=?""",(scope_code,scope_hash)).fetchone()
+                                    checked=int(time.time())
+                                    return bool(row and not row['blocked'] and not row['archived'] and row['expires']>checked
+                                        and not credits.device_financial_blocked(refresh_db,scope_code,checked))
+                            catalog.schedule_background_refresh(scope_code,owner,a['id'],refresh_authorized)
                         if a['mode']=='xtream' and d.get('playlist_expiry') is True:
                             result['playlist_exp_date']=PLAYLIST_EXPIRY.lookup(catalog,owner,a['id'])
                         if d.get('home_warmup') is True and d.get('supports_v3') is True and (a['mode']!='xtream' or d.get('supports_xtream') is True):

@@ -508,6 +508,64 @@ class LoginAliasTests(unittest.TestCase):
             # Check budget does not affect authorized open and vice versa.
             self.assertEqual(self.mac_post(endpoint,dict(check,action='open'))[0],200)
 
+    def test_native_status_reports_installed_version_before_catalog_ready(self):
+        from unittest.mock import patch
+        admin=self.admin()
+        self.add_dns(admin,'http://good.example.invalid',0)
+        status,_,_=self.post('/api/admin/update',{'action':'activate','code':MAC1,'days':30,
+            'category':'monthly','name':'Version test',
+            'm3u_url':'http://good.example.invalid/catalog?username=alice&password=fixture'},admin)
+        self.assertEqual(status,200)
+        code,opened=self.mac_post('/api/android/device/session',{'action':'open','native_mac':MAC1})
+        self.assertEqual(code,200)
+        def version():
+            with server.connect() as db:return db.execute('SELECT app_version FROM devices WHERE code=?',(opened['code'],)).fetchone()[0]
+        data={'token':opened['token'],'native_mac':MAC1,'platform':'android_mobile','app_version':'2.0.18-native-preview-debug','supports_v3':True,'supports_xtream':True}
+        with patch.object(server.CATALOG_V3,'activation_snapshot',return_value=(opened['code'],None,'[]','waiting',0)):
+            self.assertEqual(self.mac_post('/api/device/status',data)[0],200)
+        self.assertEqual(version(),data['app_version'])
+        self.assertEqual(self.mac_post('/api/device/status',dict(data,native_mac=MAC2,app_version='9.9.9'))[0],403)
+        self.assertEqual(version(),data['app_version'])
+        self.assertEqual(self.mac_post('/api/device/status',dict(data,token='wrong',app_version='9.9.9'))[0],401)
+        self.assertEqual(version(),data['app_version'])
+
+    def test_authenticated_startup_refreshes_stale_selected_catalog_once_in_background(self):
+        import contextlib,io,os,time
+        from unittest.mock import patch
+        admin=self.admin()
+        self.add_dns(admin,'http://good.example.invalid',0)
+        status,_,_=self.post('/api/admin/update',{'action':'activate','code':MAC1,'days':30,
+            'category':'monthly','name':'Auto refresh fixture',
+            'm3u_url':'http://good.example.invalid/catalog?username=alice&password=fixture'},admin)
+        self.assertEqual(status,200)
+        code,opened=self.mac_post('/api/android/device/session',{'action':'open','native_mac':MAC1})
+        self.assertEqual(code,200)
+        catalog=server.CATALOG_V3;owner=opened['code'];original=catalog.store.summary(owner)
+        with catalog.store.connect() as db:
+            db.execute('UPDATE import_jobs SET updated=1 WHERE owner=?',(owner,))
+            db.execute('UPDATE catalog_versions SET created=1 WHERE owner=?',(owner,))
+        payload={'token':opened['token'],'native_mac':MAC1,'supports_v3':True,'supports_xtream':True,'auto_refresh':True}
+        with patch.dict(os.environ,{'WV_CATALOG_BACKGROUND_REFRESH_SECONDS':'900'}):
+            # Immediate status remains the prior published catalogue.
+            for _ in range(3):
+                status,current=self.mac_post('/api/device/status',payload)
+                self.assertEqual(status,200);self.assertEqual(current['revision'],original['version'])
+            deadline=time.monotonic()+3
+            while catalog._auto_refresh_pending and time.monotonic()<deadline:time.sleep(.01)
+            with catalog.store.connect() as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM import_jobs WHERE owner=? AND state='queued'",(owner,)).fetchone()[0],1)
+            @contextlib.contextmanager
+            def defective(_):yield io.BytesIO(b'invalid')
+            with patch.object(catalog,'opener',defective):
+                self.assertTrue(catalog.process_one())
+            self.assertEqual(catalog.store.summary(owner)['version'],original['version'])
+            catalog._auto_refresh_recent.clear()
+            self.assertEqual(self.mac_post('/api/device/status',payload)[0],200)
+            deadline=time.monotonic()+3
+            while catalog._auto_refresh_pending and time.monotonic()<deadline:time.sleep(.01)
+            with catalog.store.connect() as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM import_jobs WHERE owner=? AND state='queued'",(owner,)).fetchone()[0],0)
+
     def test_alias_validation_and_panel_markers(self):
         admin, group, code, cliente = self.cliente_com_lista()
         for extra, needle in (
