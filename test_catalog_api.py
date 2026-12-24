@@ -1290,8 +1290,10 @@ class ApiTests(unittest.TestCase):
         self.assertGreater(state['expires'],int(server.time.time()))
         self.assertEqual(state['catalog_mode'],'xtream')
         self.assertNotIn('provider_login',state)
-        # Com lista pronta vinculada, o formulário não troca a lista.
-        self.assertEqual(self.post('/api/device/provider/connect',payload)[0],403)
+        # Reconexão da mesma conta: ready sem trocar a lista; outra
+        # conta não toma aparelho já vinculado.
+        self.assertEqual(self.post('/api/device/provider/connect',payload)[0],200)
+        self.assertEqual(self.post('/api/device/provider/connect',{**payload,'username':'bob'})[0],403)
         self.assertEqual(self.post('/api/admin/provider-login',auth,admin)[0],400)
 
     def test_dns_removal_guard_and_unknown_sources(self):

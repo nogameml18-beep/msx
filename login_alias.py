@@ -19,6 +19,7 @@ import hashlib
 import hmac
 import re
 import secrets
+import sqlite3
 
 ALIAS_RE = re.compile(r'[a-z0-9][a-z0-9._-]{2,31}')
 MODES = ('both', 'alias_only')
@@ -39,11 +40,24 @@ def migrate(db):
         mode TEXT NOT NULL DEFAULT 'both' CHECK(mode IN ('both','alias_only')),
         enabled INTEGER NOT NULL DEFAULT 1,
         real_account_hash TEXT NOT NULL DEFAULT '',
+        real_username_hash TEXT NOT NULL DEFAULT '',
         created_at INTEGER NOT NULL DEFAULT 0,
         updated_at INTEGER NOT NULL DEFAULT 0,
         last_used_at INTEGER NOT NULL DEFAULT 0)""")
-    db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS client_login_alias_scope
-        ON client_login_alias(group_id,alias_norm)""")
+    # Legado sem a coluna do hash de usuário (transferência entre grupos):
+    # adiciona sem apagar nada; linhas antigas são preenchidas no próximo
+    # login/painel, e a transferência confere antes de mutar.
+    cols={r[1] for r in db.execute('PRAGMA table_info(client_login_alias)')}
+    if 'real_username_hash' not in cols:
+        db.execute("ALTER TABLE client_login_alias ADD COLUMN "
+                   "real_username_hash TEXT NOT NULL DEFAULT ''")
+    try:
+        db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS client_login_alias_scope
+            ON client_login_alias(group_id,alias_norm)""")
+    except sqlite3.IntegrityError:
+        # Duplicidade legada não pode travar o boot: a unicidade continua
+        # conferida na escrita (set_alias/transferência) pelo dono atual.
+        pass
 
 
 def normalize_alias(value):
@@ -94,7 +108,7 @@ def get(db, code):
 
 
 def set_alias(db, code, group, alias_value, password, mode, enabled,
-              real_account_hash, now):
+              real_account_hash, now, real_username_hash=''):
     """Cria/atualiza o alias do cliente. ``password=None`` mantém a atual."""
     alias = normalize_alias(alias_value)
     if mode not in MODES:
@@ -122,17 +136,20 @@ def set_alias(db, code, group, alias_value, password, mode, enabled,
     db.execute(
         """INSERT INTO client_login_alias
            (code,group_id,alias,alias_norm,salt,password_hash,mode,enabled,
-            real_account_hash,created_at,updated_at,last_used_at)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+            real_account_hash,real_username_hash,created_at,updated_at,last_used_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
            ON CONFLICT(code) DO UPDATE SET
              group_id=excluded.group_id,alias=excluded.alias,
              alias_norm=excluded.alias_norm,salt=excluded.salt,
              password_hash=excluded.password_hash,mode=excluded.mode,
              enabled=excluded.enabled,
              real_account_hash=excluded.real_account_hash,
+             real_username_hash=CASE WHEN excluded.real_username_hash<>''
+                 THEN excluded.real_username_hash ELSE real_username_hash END,
              updated_at=excluded.updated_at""",
         (code, group, alias, alias, salt, password_hash, mode,
          1 if enabled else 0, real_account_hash or '',
+         real_username_hash or '',
          current['created_at'] if current else now, now,
          current['last_used_at'] if current else 0))
     return get(db, code)
@@ -179,22 +196,47 @@ def verify(db, group, username, password):
     return row
 
 
-def traditional_blocked(db, group, real_account_hash):
-    """Modo ``alias_only`` ativo para esta conta real da lista?"""
-    if not real_account_hash:
+def traditional_blocked(db, group, real_account_hash, real_username_hash=''):
+    """Modo ``alias_only`` ativo para esta conta real da lista?
+
+    Casa pelo hash escopado no grupo atual OU pelo hash do usuário real
+    (independente de grupo): transferir o cliente de revenda não pode
+    furar o ``alias_only`` só porque o hash antigo era de outro grupo.
+    O escopo continua sendo o grupo dono atual (``client_meta``).
+    """
+    if not real_account_hash and not real_username_hash:
         return False
+    cols={r[1] for r in db.execute('PRAGMA table_info(client_login_alias)')}
+    username_clause=("OR (a.real_username_hash<>'' AND a.real_username_hash=?)"
+                     if 'real_username_hash' in cols else '')
+    params=[real_account_hash or '']
+    if username_clause:
+        params.append(real_username_hash or '')
+    params.append(group)
     return bool(db.execute(
         """SELECT 1 FROM client_login_alias a
            LEFT JOIN client_meta m ON m.code=a.code
            WHERE a.enabled=1 AND a.mode='alias_only'
-             AND a.real_account_hash=? AND COALESCE(m.group_id,0)=?""",
-        (real_account_hash, group)).fetchone())
+             AND (a.real_account_hash=? """ + username_clause + """)
+             AND COALESCE(m.group_id,0)=?""",
+        params).fetchone())
 
 
-def touch(db, code, group, real_account_hash, now):
-    db.execute(
-        """UPDATE client_login_alias
-           SET last_used_at=?,group_id=?,
-               real_account_hash=CASE WHEN ?<>'' THEN ? ELSE real_account_hash END
-           WHERE code=?""",
-        (now, group, real_account_hash or '', real_account_hash or '', code))
+def touch(db, code, group, real_account_hash, now, real_username_hash=''):
+    cols={r[1] for r in db.execute('PRAGMA table_info(client_login_alias)')}
+    if 'real_username_hash' in cols:
+        db.execute(
+            """UPDATE client_login_alias
+               SET last_used_at=?,group_id=?,
+                   real_account_hash=CASE WHEN ?<>'' THEN ? ELSE real_account_hash END,
+                   real_username_hash=CASE WHEN ?<>'' THEN ? ELSE real_username_hash END
+               WHERE code=?""",
+            (now, group, real_account_hash or '', real_account_hash or '',
+             real_username_hash or '', real_username_hash or '', code))
+    else:
+        db.execute(
+            """UPDATE client_login_alias
+               SET last_used_at=?,group_id=?,
+                   real_account_hash=CASE WHEN ?<>'' THEN ? ELSE real_account_hash END
+               WHERE code=?""",
+            (now, group, real_account_hash or '', real_account_hash or '', code))
