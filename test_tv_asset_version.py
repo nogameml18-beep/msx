@@ -14,7 +14,7 @@ class TvAssetVersionTests(unittest.TestCase):
 
     def test_tv_revalidates_markup_and_versions_dynamic_engine_urls(self):
         root=f'http://127.0.0.1:{self.http.server_port}'
-        for route in ('/tv','/tv?from=msx'):
+        for route in ('/tv','/tv?from=msx','/msx/cinema?from=msx&classic=1'):
             with self.subTest(route=route), urlopen(root+route) as response:
                 values = response.headers.get_all('Cache-Control')
                 self.assertEqual(len(values),1)

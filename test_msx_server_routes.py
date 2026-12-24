@@ -61,10 +61,12 @@ class MsxServerRoutesTests(unittest.TestCase):
         self.assertEqual(set(start), {'name', 'version', 'parameter'})
         self.assertNotIn('tvUrl', start)
         self.assertEqual(start['name'], 'WhoVision')
-        self.assertTrue(start['parameter'].startswith(
-            'content:request:interaction:launch@http://127.0.0.1:'))
-        self.assertTrue(start['parameter'].endswith(
-            '/msx/plugin.html?v=' + server.MSX_CINEMA_BUILD))
+        origin = f'http://127.0.0.1:{self.http.server_port}'
+        self.assertEqual(start['parameter'], 'content:'+origin+'/msx/launch.json')
+        _, _, body = self.request('GET', '/msx/start.json?mode=plugin', {'User-Agent': TIZEN})
+        self.assertEqual(json.loads(body)['parameter'],
+                         'content:request:interaction:launch@'+origin+
+                         '/msx/plugin.html?v='+server.MSX_CINEMA_BUILD)
 
     def test_start_modo_json_e_windows_home(self):
         _, _, body = self.request('GET', '/msx/start.json?mode=json',
@@ -114,7 +116,7 @@ class MsxServerRoutesTests(unittest.TestCase):
                 self.assertEqual(headers['Pragma'], 'no-cache')
 
     def test_head_igual_ao_get_sem_corpo(self):
-        for path in ('/msx/start.json',
+        for path in ('/msx/start.json', '/msx/launch.json',
                      '/msx/plugin.html?v=' + server.MSX_CINEMA_BUILD,
                      '/msx/plugin.html', '/msx/cinema?from=msx',
                      '/msx/cinema-bg.png', '/msx/inexistente'):
@@ -135,7 +137,7 @@ class MsxServerRoutesTests(unittest.TestCase):
                                      len(get_body))
 
     def test_options_preflight_cors(self):
-        for path in ('/msx/start.json', '/msx/plugin.html', '/msx/cinema'):
+        for path in ('/msx/start.json', '/msx/launch.json', '/msx/plugin.html', '/msx/cinema'):
             with self.subTest(path=path):
                 status, headers, body = self.request('OPTIONS', path, {
                     'Origin': 'https://msx.benzac.de',
@@ -174,12 +176,13 @@ class MsxServerRoutesTests(unittest.TestCase):
         status, _, body = self.request('GET', '/msx/start.json',
                                        {'Host': APP, 'User-Agent': TIZEN})
         self.assertEqual(status, 200)
-        self.assertIn('https://' + APP + '/msx/plugin.html',
+        self.assertEqual('content:https://' + APP + '/msx/launch.json',
                       json.loads(body)['parameter'])
 
     def test_boot_gate_isenta_start_e_plugin(self):
         server.BOOT_STATE.update(state='starting', stage='catalog_schema')
         self.assertIsNone(server.boot_gate('/msx/start.json'))
+        self.assertIsNone(server.boot_gate('/msx/launch.json'))
         self.assertIsNone(server.boot_gate('/msx/plugin.html'))
         self.assertIsNotNone(server.boot_gate('/msx/cinema'))
         self.assertIsNotNone(server.boot_gate('/tv'))

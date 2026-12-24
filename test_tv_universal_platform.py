@@ -40,7 +40,10 @@ class UniversalTvPlatformTests(unittest.TestCase):
             with self.subTest(ua=ua):
                 start = json.loads(self.response('/msx/start.json', ua))
                 native = 'Windows' in ua
-                self.assertIn(':interaction:' + ('home' if native else 'launch') + '@', start['parameter'])
+                if html and not server.msx_cinema_shell.excluded(ua):
+                    self.assertEqual(start['parameter'], 'content:'+self.origin+'/msx/launch.json')
+                else:
+                    self.assertIn(':interaction:' + ('home' if native else 'launch') + '@', start['parameter'])
                 page = self.response('/tv?from=msx', ua)
                 if html:
                     self.assertIn('id="topNav"', page)

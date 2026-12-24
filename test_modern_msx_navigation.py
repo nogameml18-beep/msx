@@ -24,7 +24,7 @@ class ModernMsxNavigationTests(unittest.TestCase):
                 init:function(){},executeAction:function(a){window.actions.push(a)}};
             window.requestMsx=function(id){return new Promise(function(done){handler.handleRequest(id,{},done)})};
             """))
-        start=page.request.get(self.origin+'/msx/start.json',headers={'User-Agent':ua}).json()['parameter']
+        start=page.request.get(self.origin+'/msx/start.json?mode=plugin',headers={'User-Agent':ua}).json()['parameter']
         request, plugin=start.split('@')
         page.goto(plugin)
         if failed_probe:

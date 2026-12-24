@@ -29,8 +29,7 @@ class MsxCinemaScopeTests(unittest.TestCase):
         self.assertNotIn('wvMsxCinemaEnhancements', self.read('/tv?from=msx')[0])
         for ua in (TIZEN, LG, 'Linux Android AFTM Media Station X'):
             start = json.loads(self.read('/msx/start.json', ua)[0])
-            # Schema oficial do start: sem tvUrl; o Cinema é a entrada
-            # versionada que o plugin abre a partir do parameter.
+            self.assertTrue(start['parameter'].endswith('/msx/launch.json'))
             self.assertEqual(set(start), {'name', 'version', 'parameter'})
             self.assertRegex(server.MSX_CINEMA_ENTRY,
                              r'^/msx/cinema\?v=[a-f0-9]{10}&from=msx$')
@@ -43,7 +42,7 @@ class MsxCinemaScopeTests(unittest.TestCase):
     def test_explicit_json_does_not_replace_modern_start_or_excluded_hosts(self):
         modern = json.loads(self.read('/msx/start.json')[0])
         native = json.loads(self.read('/msx/start.json?mode=json')[0])
-        self.assertIn('interaction:launch@', modern['parameter'])
+        self.assertTrue(modern['parameter'].endswith('/msx/launch.json'))
         self.assertIn('interaction:home@', native['parameter'])
         self.assertRegex(native['parameter'], r'/msx/plugin\.html\?v=[a-f0-9]{10}&mode=json$')
         self.assertNotIn('tvUrl', native)
