@@ -1,10 +1,5 @@
-"""Compatibilidade MSX TVs antigas: polyfills ES6 + fallback TVX.
-
-Plugin/cinema rodam em Samsung/LG antigas sem Object.assign etc.
-Injeta polyfills antes de qualquer script e, se tvx-plugin externo
-não carregar, define shim mínimo postMessage para callback chegar.
-"""
-POLYFILL = """<script>
+"""Polyfills das TVs antigas e comunicação local do plugin com o MSX."""
+POLYFILL = """<script type="text/javascript">
 (function(){'use strict';
 if(!Object.assign){Object.assign=function(t){if(t==null)throw new TypeError('assign');var o=Object(t);for(var i=1;i<arguments.length;i++){var s=arguments[i];if(s==null)continue;for(var k in s){if(Object.prototype.hasOwnProperty.call(s,k))o[k]=s[k]}}return o}}
 if(!Array.prototype.includes){Array.prototype.includes=function(v){return this.indexOf(v)!==-1}}
@@ -17,27 +12,72 @@ if(!String.prototype.padStart){String.prototype.padStart=function(n,c){var s=Str
 })();
 </script>"""
 
-FALLBACK = """<script>
-(function(){'use strict';
-if(window.TVXPluginTools&&window.TVXInteractionPlugin)return;
-var handler=null;
-window.TVXInteractionPlugin={
- setupHandler:function(h){handler=h},
- init:function(){try{if(handler&&handler.init)handler.init()}catch(e){}
-   try{if(handler&&handler.ready)handler.ready()}catch(e){}
-   try{parent.postMessage(JSON.stringify({type:'interaction',action:'init'}),'*')}catch(e){}},
- executeAction:function(a){try{parent.postMessage(JSON.stringify({type:'interaction',action:a}),'*')}catch(e){}}
-};
-window.TVXPluginTools={onReady:function(cb){try{cb()}catch(e){
-  try{document.body.innerHTML='<div style="color:#fff;font:28px Arial;padding:60px">WhoVision: erro ao iniciar na TV ('+(e&&e.message||e)+'). Feche e abra novamente.</div>'}catch(_){}}}};
-window.addEventListener('message',function(ev){
- var d=ev.data;try{if(typeof d==='string')d=JSON.parse(d)}catch(e){return}
- if(!d||!handler||!handler.handleRequest)return;
- var id=d.id||d.requestId||d.action||'home';
- handler.handleRequest(id,d.data||{},function(content){
-   try{parent.postMessage(JSON.stringify({type:'interaction',id:id,content:content}),'*')}catch(e){}
- });
-});
+SDK_TAG = '<script src="https://msx.benzac.de/js/tvx-plugin.min.js"></script>'
+
+# The interaction iframe only needs init, data, requests and executeAction.
+# Keep these local so a CDN outage cannot block the very first MSX request.
+FALLBACK = r"""<script type="text/javascript">
+(function(){
+ 'use strict';
+ if(window.TVXPluginTools&&window.TVXInteractionPlugin)return;
+ if(window.parent===window){
+  // Standalone SDK host, outside the interaction iframe.
+  window.TVXPluginTools={onReady:function(cb){
+   var sdk=document.createElement('script');
+   sdk.src='https://msx.benzac.de/js/tvx-plugin.min.js';
+   sdk.onload=function(){if(window.TVXInteractionPlugin)cb()};
+   document.head.appendChild(sdk)
+  }};
+  return
+ }
+ var host=window.parent,origin='',handler=null,started=false;
+ function allowed(value){
+  // The embedded Android and TV apps can run from a local document.
+  return value==='null'||value==='file://'||value==='https://appassets.androidplatform.net'||
+   /^https?:\/\/(?:msx\.benzac\.de|msxapp\.de|localhost(?::[0-9]+)?)$/.test(value)
+ }
+ function send(action,data){
+  var target=!origin||origin==='null'||origin==='file://'?'*':origin;
+  host.postMessage({type:'interactionPlugin',sender:'plugin',target:'app',
+   action:action,data:data==null?null:data},target)
+ }
+ function deliver(item){
+  if(!item||typeof item!=='object')return;
+  if(typeof item.requestId==='string'&&item.requestId&&typeof item.dataId==='string'&&item.dataId){
+   var replied=false;
+   handler.handleRequest(item.dataId,item.data,function(content){
+    if(replied)return;
+    replied=true;
+    send('response:'+item.requestId,content)
+   })
+  }else if(item.event){handler.handleEvent(item)}
+  else{handler.handleData(item)}
+ }
+ function receive(event){
+  if(event.source!==host||!allowed(event.origin)||(origin&&event.origin!==origin))return;
+  var msg=event.data;
+  if(!msg||msg.type!=='interactionPlugin')return;
+  if(msg.init===1){
+   if(origin)return;
+   origin=event.origin;
+   handler.ready();
+   if(Array.isArray(msg.data))msg.data.forEach(deliver);
+   else deliver(msg.data)
+  }else if(origin)deliver(msg.data)
+ }
+ window.TVXPluginTools={onReady:function(cb){cb()}};
+ window.TVXInteractionPlugin={
+  setupHandler:function(h){handler=h},
+  init:function(){
+   if(started||!handler)return;
+   started=true;
+   handler.init();
+   window.addEventListener('message',receive,false);
+   send('interaction:init')
+  },
+  isReady:function(){return !!origin},
+  executeAction:function(action,data){if(!origin)return false;send(action,data);return true}
+ };
 })();
 </script>"""
 
@@ -50,11 +90,5 @@ def with_legacy_compat(html):
         html = html.replace('<head>', '<head>' + marker + POLYFILL, 1)
     else:
         html = marker + POLYFILL + html
-    # fallback logo após script externo tvx (ou antes do fechamento head)
-    idx = html.find('tvx-plugin.min.js')
-    if idx != -1:
-        end = html.find('</script>', idx)
-        if end != -1:
-            html = html[:end + 9] + FALLBACK + html[end + 9:]
-            return html
-    return html.replace('</head>', FALLBACK + '</head>', 1)
+    # Never impersonate a ready interaction plugin on /tv or /msx/cinema.
+    return html.replace(SDK_TAG, FALLBACK, 1)
