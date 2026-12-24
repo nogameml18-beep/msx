@@ -46,7 +46,7 @@ APP_PREFIXES = (
     "/api/presence",
     "/api/build", "/media/", "/download",
 )
-SHARED_PATHS = ("/", "/health", "/robots.txt", "/sitemap.xml", "/favicon.ico")
+SHARED_PATHS = ("/", "/ajuda", "/health", "/robots.txt", "/sitemap.xml", "/favicon.ico")
 
 
 def classify(path):
@@ -108,92 +108,139 @@ def security_headers(path, https):
     return headers
 
 
+def _landing_shell(title, description, canonical, body, pwa=False):
+    return (
+        "<!doctype html><html lang=\"pt-BR\"><head><meta charset=\"utf-8\">"
+        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">"
+        f"<title>{title}</title><meta name=\"description\" content=\"{description}\">"
+        f"<link rel=\"canonical\" href=\"{canonical}\">"
+        "<meta property=\"og:type\" content=\"website\">"
+        f"<meta property=\"og:title\" content=\"{title}\">"
+        f"<meta property=\"og:description\" content=\"{description}\">"
+        f"<meta property=\"og:url\" content=\"{canonical}\">"
+        + (admin_pwa.HEAD if pwa else "") +
+        "<style>*{box-sizing:border-box}body{margin:0;min-height:100vh;color:#f7f5ff;"
+        "background:radial-gradient(900px 520px at 85% -10%,#3b1470 0,transparent 60%),"
+        "radial-gradient(720px 460px at 0 0,#1b0f3a 0,transparent 55%),#07080b;"
+        "font:16px/1.6 Inter,system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif}"
+        ".wrap{width:min(1120px,100%);margin:0 auto;padding:22px clamp(16px,4vw,42px) 52px}"
+        "header{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;padding:8px 0 30px}"
+        ".brand{font-size:1.65rem;font-weight:900;letter-spacing:-.045em;color:#fff;text-decoration:none}.brand b{color:#c6acff}"
+        ".headActions{display:flex;gap:9px;align-items:center;flex-wrap:wrap}"
+        ".btn{display:inline-flex;align-items:center;justify-content:center;min-height:48px;padding:11px 19px;"
+        "border:1px solid #454b60;border-radius:999px;background:#171b29;color:#f7f5ff;text-decoration:none;font-weight:800;"
+        "transition:transform .18s ease,border-color .18s ease,background .18s ease}"
+        ".btn:hover{transform:translateY(-1px);border-color:#9276cc}.btn.primary{background:linear-gradient(105deg,#6d28d9,#c026d3);border-color:transparent;color:#fff}"
+        ".helpBtn{width:48px;padding:0;font-size:1.3rem;background:#2a2142;border-color:#7252b5}"
+        ".hero{max-width:760px;padding:28px 0 34px}.tag{color:#c6acff;font-size:.72rem;font-weight:850;letter-spacing:.16em;text-transform:uppercase}"
+        "h1{margin:12px 0;font-size:clamp(2.35rem,6vw,4.4rem);line-height:1.02;letter-spacing:-.05em}"
+        ".sub{margin:0 0 26px;color:#bcc1d4;font-size:1.08rem;max-width:640px}.cta{display:flex;gap:11px;flex-wrap:wrap}"
+        "section{margin-top:34px}h2{margin:0 0 16px;font-size:1.45rem;letter-spacing:-.025em}"
+        ".grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}"
+        "article{display:grid;align-content:start;gap:12px;min-height:168px;padding:20px;border:1px solid #343a4f;border-radius:22px;"
+        "background:linear-gradient(155deg,#1a1e2e,#121522 72%);box-shadow:0 14px 36px #05070d33}"
+        ".icon{display:grid;place-items:center;width:46px;height:46px;border:1px solid #5d477d;border-radius:15px;background:#2a2142;color:#e2cfff;font-weight:850}"
+        "article h3{margin:0;font-size:1.05rem;line-height:1.3;letter-spacing:-.01em}article p{margin:0;color:#bcc1d4;font-size:.94rem;line-height:1.5}"
+        "ul.devices{display:flex;flex-wrap:wrap;gap:9px;list-style:none;margin:0;padding:0}"
+        "ul.devices li{border:1px solid #3b4053;border-radius:999px;padding:8px 14px;background:#141827;color:#e9e6f5;font-weight:650}"
+        "footer{margin-top:44px;border-top:1px solid #2c3040;padding-top:20px;color:#aeb4c8;font-size:.92rem}footer strong{color:#f2efff}"
+        "a:focus-visible{outline:3px solid #e3c6ff;outline-offset:3px}"
+        "@media(max-width:900px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}"
+        "@media(max-width:560px){.wrap{padding-top:16px}header{padding-bottom:20px}.headActions{width:100%}.headActions .btn{flex:1}.headActions .helpBtn{flex:0 0 48px}"
+        ".hero{padding-top:18px}.cta .btn{flex:1 1 100%}.grid{grid-template-columns:minmax(0,1fr)}article{min-height:0}}"
+        "@media(prefers-reduced-motion:reduce){.btn{transition:none}.btn:hover{transform:none}}"
+        "</style></head><body><div class=\"wrap\">" + body + "</div></body></html>"
+    )
+
+
+def _landing_header(primary_label, primary_href):
+    return (
+        "<header><a class=\"brand\" href=\"/\">Who<b>Vision</b></a>"
+        "<nav class=\"headActions\" aria-label=\"Atalhos\">"
+        "<a class=\"btn helpBtn\" href=\"/ajuda\" aria-label=\"Ajudas e Links\" title=\"Ajudas e Links\">?</a>"
+        f"<a class=\"btn primary\" href=\"{primary_href}\">{primary_label}</a>"
+        "</nav></header>"
+    )
+
+
+def _landing_cards(cards):
+    return "".join(
+        f"<article><span class=\"icon\" aria-hidden=\"true\">{icon}</span><h3>{title}</h3><p>{text}</p></article>"
+        for icon, title, text in cards
+    )
+
+
 def landing_html(kind):
     """Área inicial oficial, sem formulário de senha e sem dado inventado."""
     if kind == "panel":
         return _panel_landing()
-    title = "WhoVision"
-    heading = "WhoVision"
-    text = "Aplicativo de TV e catálogo WhoVision para Android, Fire TV, LG, Samsung e Media Station X."
-    action = '<a href="/tv">Abrir o aplicativo</a> <a href="/download">Baixar o aplicativo Android</a>'
-    return (
-        "<!doctype html><html lang=\"pt-BR\"><meta charset=\"utf-8\">"
-        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        f"<title>{title}</title>"
-        "<style>body{margin:0;min-height:100vh;display:grid;place-items:center;"
-        "background:#07080b;color:#f5f5f7;font:16px system-ui,Arial,sans-serif}"
-        "main{max-width:560px;padding:32px;text-align:center}"
-        "h1{font-size:34px;margin:0 0 12px}p{color:#b9b9c4;line-height:1.6}"
-        "a{display:inline-block;margin:8px 4px;padding:12px 20px;border-radius:999px;"
-        "background:linear-gradient(105deg,#6d28d9,#d946ef);color:#fff;"
-        "text-decoration:none;font-weight:700}</style>"
-        f"<main><h1>{heading}</h1><p>{text}</p>{action}</main></html>"
+    panel = "https://" + PANEL_HOST
+    cards = _landing_cards((
+        ("▶", "Android e Fire TV", "Aplicativo oficial para celular, TV e Fire TV Stick."),
+        ("TV", "Smart TVs", "LG webOS e Samsung Tizen pelo aplicativo da TV."),
+        ("MSX", "Media Station X", "Use tv.whovision.online no Start Parameter, com HTTPS."),
+        ("?", "Ajudas e Links", "Tutoriais curtos de login, painel e solução de problemas."),
+    ))
+    body = (
+        _landing_header("Entrar no painel", panel + "/admin")
+        + "<main><div class=\"hero\"><div class=\"tag\">Aplicativo oficial</div>"
+        "<h1>WhoVision na sua TV</h1>"
+        "<p class=\"sub\">Filmes, séries e canais da sua lista, em um só aplicativo.</p>"
+        "<div class=\"cta\"><a class=\"btn primary\" href=\"/tv\">Abrir o aplicativo</a>"
+        "<a class=\"btn\" href=\"/download\">Baixar o aplicativo Android</a></div></div>"
+        f"<section aria-label=\"Dispositivos suportados\"><h2>Onde assistir</h2><div class=\"grid\">{cards}</div></section>"
+        "</main><footer><strong>Domínio oficial:</strong> " + APP_HOST +
+        ". Painel administrativo em " + PANEL_HOST + ".</footer>"
+    )
+    return _landing_shell(
+        "WhoVision | Aplicativo oficial",
+        "Aplicativo WhoVision para Android, Fire TV, LG, Samsung e Media Station X.",
+        "https://" + APP_HOST + "/",
+        body,
     )
 
 
 def _panel_landing():
     app = "https://" + APP_HOST
     panel = "https://" + PANEL_HOST
-    cards = "".join(
-        f"<article><h3>{t}</h3><p>{d}</p></article>" for t, d in (
-            ("Clientes e dispositivos", "Ative e gerencie clientes e aparelhos com plano mensal de 30 dias."),
-            ("Revendas e créditos", "Controle revendas, créditos e vencimentos em um só lugar."),
-            ("DNS e código do provedor", "Cadastre a DNS do servidor e conecte o cliente pelo código do provedor, usuário e senha."),
-            ("Listas e catálogo", "Listas M3U/Xtream sincronizadas, com capas e guia vindos da própria lista."),
-        ))
+    cards = _landing_cards((
+        ("◎", "Clientes e dispositivos", "Ativação mensal e aparelhos em um só lugar."),
+        ("◆", "Revendas e créditos", "Master, Revenda e créditos mensais."),
+        ("⌘", "DNS e código do provedor", "O cliente conecta sem digitar a DNS."),
+        ("≣", "Listas e catálogo", "Capas e guia vindos da própria lista."),
+    ))
     devices = "".join(f"<li>{d}</li>" for d in (
         "Android (celular e TV)", "Amazon Fire TV Stick", "LG webOS",
         "Samsung Tizen", "Media Station X (MSX)"))
-    return (
-        "<!doctype html><html lang=\"pt-BR\"><head><meta charset=\"utf-8\">"
-        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        "<title>WhoVision | Painel administrativo</title>"
-        "<meta name=\"description\" content=\"Área oficial do painel administrativo WhoVision para administradores e revendedores autorizados.\">"
-        f"<link rel=\"canonical\" href=\"{panel}/\">"
-        "<meta property=\"og:type\" content=\"website\">"
-        "<meta property=\"og:title\" content=\"WhoVision | Painel administrativo\">"
-        "<meta property=\"og:description\" content=\"Gestão de clientes, revendas, créditos, DNS e código do provedor.\">"
-        f"<meta property=\"og:url\" content=\"{panel}/\">"
-        + admin_pwa.HEAD +
-        "<style>*{box-sizing:border-box}body{margin:0;background:radial-gradient(900px 500px at 80% -10%,#3b1470 0,transparent 60%),radial-gradient(700px 420px at 0 0,#1b0f3a 0,transparent 55%),#07080b;color:#f5f5f7;font:16px/1.6 system-ui,Arial,sans-serif}"
-        "a{color:inherit}.wrap{max-width:1080px;margin:0 auto;padding:24px 20px 48px}"
-        "header{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:10px 0 28px;flex-wrap:wrap}"
-        ".brand{font-size:26px;font-weight:800;letter-spacing:-.02em}.brand b{color:#c084fc}"
-        ".hero{padding:36px 0 30px;max-width:720px}.tag{color:#c084fc;font-weight:700;letter-spacing:.14em;font-size:12px;text-transform:uppercase}"
-        "h1{font-size:clamp(34px,6vw,56px);line-height:1.05;margin:12px 0;letter-spacing:-.03em}"
-        ".sub{color:#b9b9c4;font-size:18px;margin:0 0 26px}"
-        ".cta{display:flex;gap:12px;flex-wrap:wrap}.btn{display:inline-block;padding:14px 24px;border-radius:999px;text-decoration:none;font-weight:700;border:1px solid #3a3a4a}"
-        ".btn.primary{background:linear-gradient(105deg,#6d28d9,#d946ef);border-color:transparent;color:#fff}"
-        ".btn:focus-visible,a:focus-visible{outline:3px solid #fff;outline-offset:3px}"
-        "section{margin-top:38px}h2{font-size:24px;margin:0 0 16px}"
-        ".grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px}"
-        "article{background:#101018;border:1px solid #23232f;border-radius:18px;padding:20px}"
-        "article h3{margin:0 0 8px;font-size:17px}article p{margin:0;color:#b9b9c4}"
-        "ul.devices{display:flex;flex-wrap:wrap;gap:10px;list-style:none;margin:0;padding:0}"
-        "ul.devices li{border:1px solid #2c2c3c;border-radius:999px;padding:8px 14px;color:#e7e7ee}"
-        "footer{margin-top:44px;border-top:1px solid #1e1e2a;padding-top:20px;color:#9a9aa8;font-size:14px}"
-        "footer strong{color:#e7e7ee}</style></head><body><div class=\"wrap\">"
-        "<header><div class=\"brand\">Who<b>Vision</b></div>"
-        "<a class=\"btn primary\" href=\"/admin\">Entrar no painel</a></header>"
-        "<main><div class=\"hero\"><div class=\"tag\">Painel administrativo oficial</div>"
+    body = (
+        _landing_header("Entrar no painel", "/admin")
+        + "<main><div class=\"hero\"><div class=\"tag\">Painel administrativo oficial</div>"
         "<h1>Gestão WhoVision em um só lugar</h1>"
-        "<p class=\"sub\">Área oficial para administradores e revendedores autorizados gerenciarem clientes, revendas, créditos, DNS e código do provedor.</p>"
-        "<div class=\"cta\"><a class=\"btn primary\" href=\"/admin\">Entrar no painel</a>"
-        f"<a class=\"btn\" href=\"{app}/tv\">Abrir o aplicativo</a>"
+        "<p class=\"sub\">Clientes, revendas, créditos, DNS e código do provedor.</p>"
+        "<div class=\"cta\">"
+        f"<a class=\"btn primary\" href=\"{app}/tv\">Abrir o aplicativo</a>"
         f"<a class=\"btn\" href=\"{app}/download\">Baixar o aplicativo</a></div></div>"
         f"<section aria-label=\"Recursos do painel\"><h2>Recursos do painel</h2><div class=\"grid\">{cards}</div></section>"
         f"<section aria-label=\"Dispositivos suportados\"><h2>Dispositivos suportados</h2><ul class=\"devices\">{devices}</ul></section>"
         "</main><footer><p><strong>Domínio oficial:</strong> " + PANEL_HOST +
         ". Só digite sua senha neste endereço. O aplicativo fica em " + APP_HOST +
-        ".</p><p>WhoVision · Painel administrativo</p></footer></div></body></html>"
+        ".</p><p>WhoVision · Painel administrativo</p></footer>"
     )
+    return _landing_shell(
+        "WhoVision | Painel administrativo",
+        "Área oficial do painel administrativo WhoVision para administradores e revendedores autorizados.",
+        panel + "/",
+        body,
+        pwa=True,
+    )
+
 
 ROBOTS = "User-agent: *\nAllow: /$\nDisallow: /admin\nDisallow: /api/\nDisallow: /tv\nDisallow: /msx/\n"
 
 
 def sitemap(kind):
     host = PANEL_HOST if kind == "panel" else APP_HOST
-    paths = ["/", "/admin"] if kind == "panel" else ["/", "/download"]
+    paths = ["/", "/ajuda", "/admin"] if kind == "panel" else ["/", "/ajuda", "/download"]
     urls = "".join(f"<url><loc>https://{host}{p}</loc></url>" for p in paths)
     return (
         '<?xml version="1.0" encoding="UTF-8"?>'
