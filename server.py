@@ -17482,7 +17482,9 @@ class Handler(BaseHTTPRequestHandler):
             # Unexpected exceptions formerly escaped to do_GET's silent 500.
             # Log only a fixed stage + class; never URLs/tickets/credentials,
             # request headers or exception text. Do not weaken relay checks.
-            print('WV_TV_MEDIA_INTERNAL '+json.dumps({'stage':unexpected_stage,'exception':type(error).__name__}),flush=True)
+            import traceback
+            last=traceback.extract_tb(error.__traceback__)[-1]
+            print('WV_TV_MEDIA_INTERNAL '+json.dumps({'stage':unexpected_stage,'exception':type(error).__name__,'module':Path(last.filename).name,'function':last.name,'line':last.lineno}),flush=True)
             if started:self.close_connection=True;return
             return fail(500,'INTERNAL_TRANSPORT','Falha interna no transporte de mídia')
 
@@ -20699,7 +20701,13 @@ class Handler(BaseHTTPRequestHandler):
                     headers={'Retry-After':str(delay)})
             return self.send(400,{'error':str(e)[:150]})
         except (ValueError,TypeError,OverflowError) as e:return self.send(400,{'error':str(e)[:150]})
-        except Exception:return self.send(500,{'error':'Erro interno'})
+        except Exception as error:
+            if path in ('/api/device/catalog/play','/api/device/xtream/play','/api/device/msx/series/details'):
+                import traceback
+                last=traceback.extract_tb(error.__traceback__)[-1]
+                print('WV_MEDIA_API_INTERNAL '+json.dumps({'route':path,'exception':type(error).__name__,
+                    'module':Path(last.filename).name,'function':last.name,'line':last.lineno}),flush=True)
+            return self.send(500,{'error':'Erro interno'})
 
 def _db_readable(path):
     # Leitura rápida e somente-leitura; banco corrompido/trancado não é "ok".
