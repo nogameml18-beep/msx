@@ -19562,6 +19562,11 @@ class Handler(BaseHTTPRequestHandler):
                     elif catalog is not None:
                         row=c.execute('SELECT revision FROM media.android_playlist_revisions WHERE device=?',(r['code'],)).fetchone()
                         if row:media_revision=row[0]
+                        # Pending/expired with a linked list: report counts
+                        # only (no catalog grant) so the app can say the
+                        # truth and poll until panel activation lands.
+                        if diagnostics:
+                            fast=catalog.entry_fast_status(r['code'],db=c)
                 result={'code':r['code'],'mac':android_mac or device_mac(r['code']),'status':status,'expires':r['expires'],
                         'revision':digest(legacy_playlist) if status=='active' else ''}
                 if status=='active' and parental_generation:result['parental_generation']=parental_generation
@@ -19585,6 +19590,8 @@ class Handler(BaseHTTPRequestHandler):
                                   pairing_state='awaiting_claim' if pin_available else
                                   'awaiting_activation' if status=='pending' and not android_mac else 'not_required')
                 if fast is not None:result.update(playlist_rev=fast['playlist_rev'],playlist_status=fast['status'],items_count=fast['items_count'],playlist_error_code=fast.get('error_code'))
+                if diagnostics and catalog is not None:
+                    result['playlist_linked']=bool(r['playlist']!='[]' or catalog.playlist_rows(r['code']) or (fast and fast['items_count']>0))
                 if catalog_failure is not None:result['catalog_failure']=catalog_failure
                 if pending_selection:result['bootstrap_pending_selection']=True
                 if gate_pending:result['catalog_gate_pending']=True
