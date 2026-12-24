@@ -278,6 +278,100 @@ class LoginAliasTests(unittest.TestCase):
             status,data=self.mac_connect(code,username=alias,password=password,mac=MAC1)
             self.assertEqual(status,401);self.assertNotIn('token',data)
 
+    def test_reserved_local_alias_never_leaks_failed_credentials_to_provider(self):
+        from unittest.mock import patch
+        admin, group, provider, cliente = self.cliente_com_lista()
+        self.assertEqual(self.set_alias(admin, cliente, alias='local-login-fixture',
+            password='fixture-local-password')[0], 200)
+        # Wrong passwords for a locally reserved username must produce local
+        # authorization refusal, even if a provider responds 406 or is down.
+        with patch.object(server, 'provider_probe', side_effect=server.ProviderLoginError('provider_unavailable',status=406)) as probe:
+            for mac in (MAC1, MAC2):
+                status, data = self.mac_connect(provider, username='local-login-fixture',
+                    password='fixture-wrong-password', mac=mac)
+                self.assertEqual((status, data.get('error_code')), (401, 'unauthorized'))
+                self.assertNotIn('token', data)
+            self.assertEqual(self.post('/api/admin/login-alias',
+                {'action':'disable', 'code':cliente}, admin)[0], 200)
+            status, data = self.mac_connect(provider, username='local-login-fixture',
+                password='fixture-local-password', mac=MAC1)
+            self.assertEqual((status, data.get('error_code')), (401, 'unauthorized'))
+            self.assertNotIn('token', data)
+            probe.assert_not_called()
+
+    def test_panel_activated_main_alias_reconnects_without_import(self):
+        from unittest.mock import patch
+        admin = self.admin()
+        # Create the account/list in the panel, not through provider login.
+        provider = self.add_dns(admin, 'http://good.example.invalid', 0)['code']
+        status, result, _ = self.post('/api/admin/update', {
+            'action':'activate','code':MAC1,'days':30,'category':'monthly','name':'Fixture panel activation',
+            'm3u_url':'http://good.example.invalid/catalog?username=alice&password=fixture'}, admin)
+        self.assertEqual(status, 200, result)
+        cliente = self.bound(MAC1)['code']
+        self.assertEqual(self.set_alias(admin, cliente, alias='local-login-fixture',
+            password='fixture-local-password')[0], 200)
+        status, first = self.mac_post('/api/android/device/session', {'action':'open', 'native_mac':MAC1})
+        self.assertEqual(status, 200, first)
+        self.assertEqual(self.mac_post('/api/android/device/session', {'action':'open','native_mac':MAC1})[0], 409)
+        with patch.object(server, 'provider_probe', side_effect=AssertionError('unexpected upstream call')) as probe:
+            status, second = self.mac_connect(provider, username='local-login-fixture',
+                password='fixture-local-password', mac=MAC1)
+            self.assertEqual((status, second.get('state')), (200, 'ready'))
+            self.assertEqual(second['code'], cliente)
+            self.assertNotEqual(first['token'], second['token'])
+            probe.assert_not_called()
+
+    def test_panel_list_rejects_unrelated_login_without_provider_probe(self):
+        from unittest.mock import patch
+        admin = self.admin()
+        provider = self.add_dns(admin, 'http://good.example.invalid', 0)['code']
+        status, result, _ = self.post('/api/admin/update', {
+            'action':'activate','code':MAC1,'days':30,'category':'monthly','name':'Fixture panel activation',
+            'm3u_url':'http://good.example.invalid/catalog?username=alice&password=fixture'}, admin)
+        self.assertEqual(status, 200, result)
+        status, first = self.mac_post('/api/android/device/session', {'action':'open', 'native_mac':MAC1})
+        self.assertEqual(status, 200, first)
+        # No local alias or provider account record was configured. Even a
+        # valid but unrelated provider account cannot claim this catalogue.
+        with patch.object(server, 'provider_probe', return_value={'max_connections':2}) as probe:
+            for username,password in (('unknown-local-login','fixture-password'),('alice','wrong-fixture')):
+                status, result = self.mac_connect(provider,username=username,password=password)
+                self.assertEqual((status,result.get('error_code')), (401,'unauthorized'))
+                self.assertNotIn('token',result)
+            probe.assert_not_called()
+        self.assertEqual(self.mac_post('/api/device/status', {'token':first['token'],'native_mac':MAC1})[0],200)
+        # Correct original credentials still require normal upstream authorization.
+        with patch.object(server,'provider_probe',side_effect=server.ProviderLoginError('provider_unavailable',status=406)) as probe:
+            status,result=self.mac_connect(provider)
+            self.assertEqual(status,503)
+            probe.assert_called_once()
+        with patch.object(server,'provider_probe',return_value={'max_connections':2}) as probe:
+            status,result=self.mac_connect(provider)
+            self.assertEqual((status,result.get('state')),(200,'ready'))
+            probe.assert_called_once()
+
+    def test_panel_source_change_during_auth_does_not_rotate_session(self):
+        from unittest.mock import patch
+        admin = self.admin()
+        provider = self.add_dns(admin, 'http://good.example.invalid', 0)['code']
+        status, _, _ = self.post('/api/admin/update', {
+            'action':'activate','code':MAC1,'days':30,'category':'monthly','name':'Fixture panel activation',
+            'm3u_url':'http://good.example.invalid/catalog?username=alice&password=fixture'}, admin)
+        self.assertEqual(status,200)
+        cliente=self.bound(MAC1)['code']
+        status, first=self.mac_post('/api/android/device/session',{'action':'open','native_mac':MAC1})
+        self.assertEqual(status,200)
+        def change_source(*args):
+            server.CATALOG_V3.enqueue(cliente,'http://good.example.invalid/catalog?username=other&password=other-fixture')
+            self.assertTrue(server.CATALOG_V3.process_one())
+            return {'max_connections':2}
+        with patch.object(server,'provider_probe',side_effect=change_source):
+            status,result=self.mac_connect(provider)
+            self.assertEqual((status,result.get('state')),(409,'list_changed'))
+            self.assertNotIn('token',result)
+        self.assertEqual(self.mac_post('/api/device/status',{'token':first['token'],'native_mac':MAC1})[0],200)
+
     def test_alias_validation_and_panel_markers(self):
         admin, group, code, cliente = self.cliente_com_lista()
         for extra, needle in (
