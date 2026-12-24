@@ -1,5 +1,6 @@
 """Monthly admin shell. Existing authenticated APIs keep ownership and billing rules."""
 import admin_pwa
+import help_page
 from credits_page import DEVICE_IDENTIFIER_ATTRS, DEVICE_IDENTIFIER_JS
 from mac_admin_password_page import SCRIPT as MAC_PASSWORD_SCRIPT
 
@@ -262,11 +263,42 @@ button.danger{color:var(--red);border-color:#75465c;background:#362332}
 @media(max-width:700px){.subActions button{flex:1}}
 @media(prefers-reduced-motion:reduce){.subSlot{box-shadow:none}}
 
+
+/* Cards premium e legíveis: menos texto, hierarquia clara e superfícies consistentes. */
+body{font-family:Inter,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;text-rendering:optimizeLegibility}
+h1,h2,h3{letter-spacing:-.025em}h2{font-size:1.22rem;line-height:1.3}h3{line-height:1.35}
+small{font-size:.86rem;line-height:1.45}.sectionLabel{font-size:.72rem;letter-spacing:.13em}
+.appHead{position:sticky;top:0;z-index:9;background:#11131ee8;-webkit-backdrop-filter:blur(16px) saturate(1.35);backdrop-filter:blur(16px) saturate(1.35)}
+#helpBtn{flex:0 0 auto;display:grid;place-items:center;width:46px;height:46px;min-height:46px;padding:0;border-radius:50%;background:#2a2142;border-color:#7252b5;color:#fff;font-size:1.3rem;font-weight:850}
+#helpBtn[aria-current="page"]{background:#7447cc;border-color:#c6acff;box-shadow:0 0 0 3px #7447cc33}
+.loginTop{display:flex;align-items:center;justify-content:space-between;gap:14px}
+.loginHelp{display:grid;place-items:center;width:44px;height:44px;border:1px solid #7252b5;border-radius:50%;background:#2a2142;color:#fff;text-decoration:none;font-size:1.25rem;font-weight:850}
+.card{border-color:#343a4f;border-radius:20px;background:linear-gradient(155deg,#1a1e2e,#121522 74%);box-shadow:0 14px 36px #05070d2e}
+.metric{min-height:104px;padding:16px;border-radius:18px;background:linear-gradient(155deg,#1c2031,#141827 74%);box-shadow:0 10px 28px #05070d26}
+.metric .metricLabel{font-size:.94rem;line-height:1.35}.metric strong{font-size:2rem;line-height:1.1}
+.balance,.monitoringCard,.subCard,.detailHero{border-radius:22px}
+.balance{background:radial-gradient(circle at 100% 0%,#6042a0 0,transparent 55%),linear-gradient(140deg,#3b2465,#201833 75%)}
+.clientPremium{background:linear-gradient(150deg,#241c3a,#14121c 68%)}
+.monitoringCard{background:radial-gradient(ellipse at 100% 0,#2e2150 0,transparent 55%),linear-gradient(150deg,#1d1a2c,#14131d 70%)}
+.subCard{background:radial-gradient(ellipse at 0 0,#33255c 0,transparent 55%),linear-gradient(150deg,#1d1a2c,#14131d 75%)}
+.detailHero{background:radial-gradient(ellipse at 100% 0,#423067 0,transparent 57%),#191b2a}
+.clientPremium,.resellerPremium{border-radius:20px;padding:18px!important;box-shadow:0 14px 36px #05070d30}
+.clientFacts>div,.resellerBalance>div,.detailFacts>div,.codeFacts>div{border-radius:14px;padding:12px}
+.clientFacts small,.resellerBalance small,.detailFacts small,.codeFacts small{font-size:.74rem;letter-spacing:.055em}
+.badge{font-size:.78rem;padding:4px 9px}.clientValidity small{font-size:.88rem}
+.monitoringRow,.subRow,.playlistEntry,.entry{border-radius:16px}
+.pageHead p{max-width:680px;font-size:.96rem;line-height:1.55}
+#nav button{font-size:.98rem}
+::-webkit-scrollbar{width:8px;height:8px}::-webkit-scrollbar-track{background:transparent}::-webkit-scrollbar-thumb{background:#3b4053;border-radius:999px}::-webkit-scrollbar-thumb:hover{background:#7252b5}
+.helpBack{justify-self:start}
+@media(max-width:700px){#helpBtn{width:44px;height:44px;min-height:44px}.appHead{gap:8px}.accountRole{max-width:34vw;overflow:hidden;text-overflow:ellipsis}
+#nav button{font-size:.72rem}.metric{min-height:98px;padding:14px}.metric strong{font-size:1.8rem}.clientPremium,.resellerPremium{padding:15px!important}}
+@media(max-width:355px){.accountRole{display:none}.mobileBrand{font-size:1.08rem}}
 """
 
 BODY = """
 <section id="login"><div class="card stack login-card"><form id="loginForm" class="stack">
-<div class="brand">Who<b>Vision</b></div><div><h1>Entrar no painel</h1><p class="subtle">Administração WhoVision</p></div>
+<div class="loginTop"><div class="brand">Who<b>Vision</b></div><a class="loginHelp" href="/ajuda" aria-label="Ajudas e Links" title="Ajudas e Links">?</a></div><div><h1>Entrar no painel</h1><p class="subtle">Administração WhoVision</p></div>
 <label>Usuário ou e-mail<input id="email" type="text" autocomplete="username" required placeholder="seu-usuario ou voce@exemplo.com"></label>
 <label>Senha<input id="password" type="password" autocomplete="current-password" required></label>
 <button class="primary">Entrar</button><p id="loginMsg" role="status" data-error></p>
@@ -280,7 +312,7 @@ BODY = """
 <button type="button" data-nav="resellers"><span class="navIcon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><path d="M3 10h18L18 4H6zM5 10v10h14V10m-9 10v-5h4v5"/></svg></span>Revendas</button>
 <button type="button" data-nav="settings" aria-label="Configurações"><span class="navIcon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M4.9 4.9l2.1 2.1m10 10 2.1 2.1m0-14.2-2.1 2.1m-10 10-2.1 2.1"/></svg></span><span class="navFull">Configurações</span><span class="navShort">Ajustes</span></button>
 </nav>
-<header class="appHead"><div class="brand mobileBrand">Who<b>Vision</b></div><div class="topContext"><span class="contextMark" aria-hidden="true">◈</span><span>Área de trabalho <b id="currentPage"></b></span></div><div class="account"><span id="accountRole" class="accountRole"></span><small class="identity" id="accountEmail"></small></div><button type="button" id="profileBtn" aria-label="Meu perfil" title="Meu perfil"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6 8-6s8 2 8 6"/></svg></button></header>
+<header class="appHead"><div class="brand mobileBrand">Who<b>Vision</b></div><div class="topContext"><span class="contextMark" aria-hidden="true">◈</span><span>Área de trabalho <b id="currentPage"></b></span></div><div class="account"><span id="accountRole" class="accountRole"></span><small class="identity" id="accountEmail"></small></div><button type="button" id="helpBtn" aria-label="Ajudas e Links" title="Ajudas e Links">?</button><button type="button" id="profileBtn" aria-label="Meu perfil" title="Meu perfil"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6 8-6s8 2 8 6"/></svg></button></header>
 <main id="page" aria-label="Área de trabalho"></main><p id="toast" role="status" aria-live="polite"></p>
 </div>
 <aside id="syncCenter" hidden aria-label="Sincronização de listas"></aside><dialog id="operation" aria-labelledby="operationTitle"></dialog>
@@ -319,7 +351,7 @@ window.addEventListener('load',async()=>{
 });
 const labels={active:'Ativo',soon:'A vencer',expired:'Vencido',blocked:'Bloqueado',pending:'Pendente'};
 const platforms={android_mobile:'Android Mobile',android_tv:'Android TV',msx_lg:'LG',msx_samsung:'Samsung',msx_roku:'Roku (MSX)',msx:'MSX',msx_generic:'MSX',msx_fire_tv:'Fire TV'};
-const pageTitles={home:'Visão geral',clients:'Clientes',activate:'Ativação mensal',resellers:'Revendas',settings:'Configurações'};
+const pageTitles={home:'Visão geral',clients:'Clientes',activate:'Ativação mensal',resellers:'Revendas',settings:'Configurações',help:'Ajudas e Links'};
 const choice=[['all','Todos'],['active','Ativos'],['soon','A vencer'],['expired','Vencidos'],['blocked','Bloqueados'],['pending','Pendentes']];
 const operationTypes=[['all','Todas as operações'],['credit_add','Créditos adicionados'],['credit_remove','Créditos recolhidos'],['activation_monthly','Ativações'],['renewal','Renovações'],['monthly_credit_add','Créditos mensais adicionados'],['monthly_credit_renewal','Débito mensal de 30 dias'],['monthly_expiry_adjust','Ajuste de validade']];
 const historyName={activation_annual:'Ativação (histórico)',activation_monthly:'Ativação mensal',renewal:'Renovação',credit_add:'Crédito adicionado',credit_remove:'Crédito recolhido',monthly_credit_add:'Recarga mensal',monthly_credit_renewal:'Débito mensal',monthly_expiry_adjust:'Ajuste de vencimento'};
@@ -350,8 +382,10 @@ function routeState(){
  if(path==='/admin/resellers')return{page:'resellers',resellerView:'network'};
  if(path==='/admin/credits')return{page:'resellers',resellerView:'history'};
  if(path==='/admin/settings')return{page:'settings'};
+ if(path==='/admin/ajuda')return{page:'help'};
  const view=q.get('view');
  if(view==='settings')return{page:'settings'};
+ if(view==='ajuda'||view==='help')return{page:'help'};
  if(view==='clients')return{page:'clients',client:q.get('client')||null};
  if(view==='activate')return{page:'activate'};
  if(view==='resellers'||view==='groups')return{page:'resellers',resellerView:q.get('finance')==='history'?'history':'network'};
@@ -362,6 +396,7 @@ function urlFor(state){
  if(state.page==='activate')return '/admin/monthly';
  if(state.page==='resellers')return state.resellerView==='history'?'/admin/credits':'/admin/resellers';
  if(state.page==='settings')return '/admin/settings';
+ if(state.page==='help')return '/admin/ajuda';
  return '/admin';
 }
 function pushHistory(){
@@ -575,12 +610,14 @@ function draw(){
  $('currentPage').textContent=pageTitles[page]||'';
  document.title=(selectedClientCode?'Ficha do cliente':pageTitles[page]||'Painel')+' · '+((account&&account.brand_name)||'WhoVision');
  document.querySelectorAll('[data-nav]').forEach(b=>{if(b.dataset.nav===page)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});
+ const helpButton=$('helpBtn');if(helpButton){if(page==='help')helpButton.setAttribute('aria-current','page');else helpButton.removeAttribute('aria-current')}
  if(page!=='home')stopMonitoring();
  if(page==='home')drawHome();
  if(page==='clients'){const d=devices.find(x=>x.code===selectedClientCode);if(d)drawClientDetail(d);else{selectedClientCode=null;drawClients()}}
  if(page==='activate')drawActivation();
  if(page==='resellers')drawResellers(epoch)
  if(page==='settings')drawSettings(epoch)
+ if(page==='help')drawHelp()
 }
 function openClients(value='all',search='',owner=''){
  filter=value;query=search;groupFilter=owner;clientPage=1;show('clients')
@@ -594,6 +631,11 @@ const metricIcons={
  pending:'<circle cx="12" cy="12" r="9"/><path d="M8 12h8"/>'
 };
 function metricIcon(key){return '<svg class="metricIcon" aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">'+metricIcons[key]+'</svg>'}
+function drawHelp(){
+ $('page').innerHTML='<div class="stack"><button type="button" class="helpBack" id="helpBack">← Voltar</button>'+HELP_HTML+'</div>';
+ if(window.wvBindHelp)window.wvBindHelp($('page'));
+ $('helpBack').onclick=()=>{if(history.length>1)history.back();else show('home')};
+}
 function platformDistribution(){
  const totals=new Map();
  for(const d of devices){
@@ -601,7 +643,7 @@ function platformDistribution(){
   totals.set(name,(totals.get(name)||0)+1);
  }
  const rows=Array.from(totals.entries()).sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0],'pt-BR'));
- return '<section class="card distributionCard"><div class="sectionHead"><div><h2>Distribuição por plataforma</h2><small>Todos os aparelhos cadastrados</small></div><span class="analyticsIcon" aria-hidden="true">▥</span></div>'+
+ return '<section class="card distributionCard"><div class="sectionHead"><div><h2>Plataformas</h2></div><span class="analyticsIcon" aria-hidden="true">▥</span></div>'+
  '<div class="platformChart">'+(rows.map(([name,count])=>{
   const share= Math.round(count*100/devices.length);
   return '<div class="platformRow" data-platform-count="'+count+'"><div class="platformLabel"><span>'+esc(name)+'</span><b>'+num(count)+'</b></div><div class="chartTrack" role="img" aria-label="'+esc(name)+': '+share+'% dos aparelhos"><span style="width:'+share+'%"></span></div></div>';
@@ -734,9 +776,8 @@ document.addEventListener('visibilitychange',()=>{
 });
 function monitoringCard(){
  return '<section class="card monitoringCard" id="monitoringCard" aria-labelledby="monitoringTitle">'+
-  '<div class="monitoringHead"><div><span class="sectionLabel">TEMPO REAL</span><h2 id="monitoringTitle">Monitoramento</h2>'+
-  '<small id="monitoringUpdated">Atualização automática a cada 10 s</small></div>'+
-  '<div class="monitoringTotalBox"><span class="monitoringDot" aria-hidden="true"></span><strong id="monitoringTotal">—</strong>'+
+  '<div class="monitoringHead"><div><span class="sectionLabel">TEMPO REAL</span><h2 id="monitoringTitle">Monitoramento</h2></div>'+
+  '<small id="monitoringUpdated" hidden></small><div class="monitoringTotalBox"><span class="monitoringDot" aria-hidden="true"></span><strong id="monitoringTotal">—</strong>'+
   '<small id="monitoringTotalLabel">clientes online</small></div></div>'+
   '<div class="monitoringError" id="monitoringError" role="alert" hidden><span>Não foi possível atualizar o monitoramento agora.</span>'+
   '<button type="button" id="monitoringRetry">Tentar novamente</button></div>'+
@@ -748,13 +789,13 @@ function drawHome(){
  const balance=account.role==='admin'?'Ilimitado':Number.isFinite(raw)?num(raw):'—';
  const counts={all:devices.length,active:0,soon:0,expired:0,blocked:0,pending:0};
  for(const d of devices){const state=status(d);counts[state]++;if(soon(d))counts.soon++}
- const metrics=[['all','Total de clientes','Todos os aparelhos'],['active','Ativos','Com validade vigente'],['soon','Vencendo em 3 dias','Incluídos nos ativos'],['expired','Vencidos','Validade encerrada'],['blocked','Bloqueados','Acesso suspenso'],['pending','Pendentes','Sem validade definida']];
+ const metrics=[['all','Total de clientes'],['active','Ativos'],['soon','Vencendo em 3 dias'],['expired','Vencidos'],['blocked','Bloqueados'],['pending','Pendentes']];
  const recent=devices.filter(d=>seen(d)>0).slice().sort((a,b)=>seen(b)-seen(a)).slice(0,6);
- $('page').innerHTML='<div class="stack">'+heading('Início','Acompanhe clientes, acessos e validade.','<div class="inline">'+btn('+ Ativar mensal','id="quickActivate"',true)+btn('Instalar','id="installPanel" data-install aria-label="Instalar WhoVision Web"')+'</div>')+
+ $('page').innerHTML='<div class="stack">'+heading('Início','','<div class="inline">'+btn('+ Ativar mensal','id="quickActivate"',true)+btn('Instalar','id="installPanel" data-install aria-label="Instalar WhoVision Web"')+'</div>')+
   '<div class="dashboardOverview"><section class="card balance"><div><span class="sectionLabel">CARTEIRA DA CONTA</span><h2>Saldo de créditos</h2></div><strong>'+esc(balance)+'</strong><small class="planChip"><span aria-hidden="true">●</span> Plano mensal · 30 dias</small></section>'+
-  '<section class="dashboardStats" aria-label="Situação dos clientes"><div class="sectionHead"><h2>Visão geral</h2><small>Toque para consultar</small></div>'+
-  '<div class="metrics">'+metrics.map(([f,n,detail])=>'<button class="metric" type="button" data-filter="'+f+'"><span class="metricTop"><span class="metricLabel">'+n+'</span>'+metricIcon(f)+'</span><strong>'+num(counts[f])+'</strong><small>'+detail+'</small></button>').join('')+'</div></section></div>'+
-  '<div class="dashboardLower"><section class="card accessCard"><div class="sectionHead"><h2>Últimos acessos</h2><small>Até 6 aparelhos</small></div><div class="recent">'+(recent.map(d=>'<button type="button" data-recent="'+esc(d.code)+'"><span><b>'+esc(d.name||'Sem nome')+'</b><br><small>'+esc(mac(d))+' · '+esc(time(seen(d)))+'</small></span><span class="badge">'+esc(platform(d))+'</span></button>').join('')||empty('Nenhum acesso registrado.'))+'</div></section>'+platformDistribution()+'</div>'+monitoringCard()+'</div>';
+  '<section class="dashboardStats" aria-label="Situação dos clientes"><div class="sectionHead"><h2>Clientes</h2></div>'+
+  '<div class="metrics">'+metrics.map(([f,n])=>'<button class="metric" type="button" data-filter="'+f+'" aria-label="'+n+': '+num(counts[f])+'"><span class="metricTop"><span class="metricLabel">'+n+'</span>'+metricIcon(f)+'</span><strong>'+num(counts[f])+'</strong></button>').join('')+'</div></section></div>'+
+  '<div class="dashboardLower"><section class="card accessCard"><div class="sectionHead"><h2>Últimos acessos</h2></div><div class="recent">'+(recent.map(d=>'<button type="button" data-recent="'+esc(d.code)+'"><span><b>'+esc(d.name||'Sem nome')+'</b><br><small>'+esc(mac(d))+' · '+esc(time(seen(d)))+'</small></span><span class="badge">'+esc(platform(d))+'</span></button>').join('')||empty('Nenhum acesso registrado.'))+'</div></section>'+platformDistribution()+'</div>'+monitoringCard()+'</div>';
  $('quickActivate').onclick=()=>{activationDraft=null;show('activate')};
  startMonitoring();
 }
@@ -767,7 +808,7 @@ function visibleClients(){
    compact&&[d.mac,d.native_mac].filter(Boolean).some(m=>mark(m).replace(/[:-]/g,'').includes(compact))))
 }
 function drawClients(){
- $('page').innerHTML='<div class="stack">'+heading('Clientes','Encontre um aparelho pelo nome, MAC ou revenda.',btn('Lixeira ('+num(archivedDevices.length)+')','id="clientTrash" class="trashTop"'))+
+ $('page').innerHTML='<div class="stack">'+heading('Clientes','',btn('Lixeira ('+num(archivedDevices.length)+')','id="clientTrash" class="trashTop"'))+
   '<section class="card searchCard"><div class="searchFields"><label>Buscar cliente<input id="search" type="search" placeholder="Nome, MAC ou revenda" autocomplete="off" value="'+esc(query)+'"></label>'+
   (account.role==='admin'?'<label>Revenda<select id="groupFilter">'+opt('','Todas as revendas',groupFilter)+opt('owner','WhoVision',groupFilter)+groups.map(g=>opt(g.id,g.name,groupFilter)).join('')+'</select></label>':'')+'</div>'+
   '<div class="filterbar" aria-label="Situação">'+choice.map(([v,t])=>btn(t,'data-filter="'+v+'" aria-pressed="'+(v===filter)+'"')).join('')+'</div></section>'+
@@ -784,9 +825,9 @@ function clientCard(d){
  return '<article class="card client clientPremium" data-client="'+esc(d.code)+'"><div class="clientHead">'+
   '<div class="clientName"><span class="clientAvatar" aria-hidden="true">'+esc(String(d.name||'?').trim().slice(0,1).toUpperCase()||'?')+'</span><div class="clientOpenText"><b>'+esc(d.name||'Sem nome')+'</b><small>'+esc(group(d))+'</small></div></div>'+
   '<span class="badge clientStatus" data-status="'+state+'"><i aria-hidden="true"></i>'+esc(labels[state])+'</span></div>'+
-  '<div class="clientFacts"><div class="clientMacFact"><small>MAC DO APARELHO</small><div><b class="mono">'+esc(mac(d))+'</b>'+btn('Copiar','data-client-action="copy-mac" class="copyMac" aria-label="Copiar MAC"')+'</div></div>'+
+  '<div class="clientFacts"><div class="clientMacFact"><small>MAC</small><div><b class="mono">'+esc(mac(d))+'</b>'+btn('Copiar','data-client-action="copy-mac" class="copyMac" aria-label="Copiar MAC"')+'</div></div>'+
   '<div><small>LISTAS</small><b class="clientListNumber" data-client-lists>'+esc(count)+'</b></div>'+
-  '<div><small>APLICATIVO / SISTEMA</small><b>'+esc(detailPlatform(d))+'</b>'+(d.platform_observed_at?'<small title="Plataforma informada em sessão autenticada">'+esc(date(d.platform_observed_at))+'</small>':'')+'</div></div>'+
+  '<div><small>APARELHO</small><b>'+esc(detailPlatform(d))+'</b></div></div>'+
   '<div class="clientValidity"><small>Validade: '+esc(date(d.expires))+'</small>'+(Number(d.sub_count)>0?'<span class="badge" data-status="active">'+num(d.sub_count)+'/'+num(d.max_sub_devices||4)+' sub-dispositivos'+(Number(d.sub_online)>0?' · '+num(d.sub_online)+' online':'')+'</span>':'')+(d.category==='trial'?'<span class="badge" data-status="active">Teste grátis</span>':'')+(soon(d)?'<span class="badge" data-status="soon">A vencer</span>':'')+'</div>'+
   '<div class="clientPrimaryActions"><button type="button" class="primary premiumEdit" data-client-action="detail" aria-label="Editar cliente">'+editIcon+' Editar cliente</button>'+
   '<button type="button" class="clientTrashAction" data-client-action="archive" aria-label="Excluir cliente" title="Mover para lixeira">'+trashIcon+'</button></div>'+
@@ -1238,7 +1279,7 @@ function openActivation(d){
 function drawActivation(){
  const d=activationDraft||{};
  const attrs='required '+DEVICE_PATTERN+' placeholder="Ex.: 06:D5:D4:BB:50:70" value="'+esc(d.code||'')+'"';
- $('page').innerHTML='<div class="stack">'+heading('Ativação mensal','Libere ou renove o acesso por 30 dias.')+
+ $('page').innerHTML='<div class="stack">'+heading('Ativação mensal','30 dias.')+
   '<form id="activateForm" class="card form" autocomplete="off">'+field('activationCode','MAC do aparelho','text',attrs)+
   field('m3uUrl','Lista M3U (URL)','url','required maxlength="4000" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://servidor…/"')+
   field('customer','Nome do cliente (opcional)','text','maxlength="100" value="'+esc(d.name||'')+'"')+
@@ -1700,7 +1741,7 @@ async function settingsAction(payload,button){
  if(button)await busyButton(button,run);else await run();
 }
 function drawSettings(epoch){
- $('page').innerHTML='<div class="stack">'+heading('Configurações','Código do provedor e servidores DNS.')+
+ $('page').innerHTML='<div class="stack">'+heading('Configurações','')+
   '<div id="settingsBody" class="stack" aria-live="polite"><p class="card">Carregando configurações…</p></div></div>';
  const noticeLoad=account&&account.role==='admin'
   ?api('app-notice').then(data=>{appNotice=data;appNoticeError=''})
@@ -1979,6 +2020,7 @@ document.addEventListener('click',e=>{
  if(b.dataset.deleteReseller){const w=network.find(x=>String(x.group_id)===b.dataset.deleteReseller);if(w)busyButton(b,async()=>{try{await deleteReseller(w)}catch(err){tell(err.message)}});return}
  if(b.dataset.move){const w=network.find(x=>String(x.group_id)===b.dataset.wallet);if(w)moveCredits(w,b.dataset.move)}
 });
+$('helpBtn').onclick=()=>show('help');
 $('profileBtn').onclick=()=>openProfile();
 $('loginForm').onsubmit=e=>{
  e.preventDefault();busyButton(e.submitter||$('loginForm').querySelector('button'),async()=>{
@@ -2012,10 +2054,12 @@ load().catch(()=>{});
 def render():
     import json
     attrs = json.dumps(DEVICE_IDENTIFIER_ATTRS.strip(), ensure_ascii=False).replace("</", "<\\/")
-    script = DEVICE_IDENTIFIER_JS + '\nconst DEVICE_PATTERN='+attrs+';\n'+SCRIPT
+    help_html = json.dumps(help_page.help_fragment(), ensure_ascii=False).replace('</', '<\\/')
+    script = (DEVICE_IDENTIFIER_JS + '\nconst DEVICE_PATTERN='+attrs+';\nconst HELP_HTML='+help_html+';\n'
+              + SCRIPT + '\n' + help_page.HELP_SCRIPT)
     html = ('<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'
             + admin_pwa.HEAD +
-            '<title>WhoVision | Painel</title><style>'+STYLE+'</style></head><body>'+BODY+
+            '<title>WhoVision | Painel</title><style>'+STYLE+help_page.HELP_CSS+'</style></head><body>'+BODY+
             '<script>'+MAC_PASSWORD_SCRIPT+'</script><script>'+script+'</script></body></html>')
     return html

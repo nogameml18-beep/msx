@@ -20,6 +20,7 @@ import admin_multiplatform as multi
 import android_device_cloud as android_cloud
 import android_ota
 import host_routing
+import help_page
 import admin_pwa
 from android_ota_ui import apply as with_android_ota
 import movie_favorites
@@ -18754,13 +18755,33 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/robots.txt':return self.send(200,host_routing.ROBOTS,'text/plain; charset=utf-8')
             if path=='/sitemap.xml':return self.send(200,host_routing.sitemap(_surface),'application/xml; charset=utf-8')
             if path=='/' and _surface:return self.send(200,host_routing.landing_html(_surface),'text/html; charset=utf-8')
+            if path=='/ajuda':return self.send(200,help_page.help_html(host_routing.PANEL_HOST,host_routing.APP_HOST,_surface),'text/html; charset=utf-8')
             if path=='/download':
                 info=android_version()
                 version=info.get('versionName') or ''
                 url=info.get('apkUrl') or ''
                 detail=('Versão '+str(version)+'. ') if version else ''
-                link=('<p><a href="'+url+'">Baixar WhoVision para Android</a></p>') if url.startswith('https://') else '<p>Download temporariamente indisponível.</p>'
-                page='<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>WhoVision | Download oficial</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#07080b;color:#f5f5f7;font:16px system-ui,Arial,sans-serif}main{max-width:560px;padding:32px;text-align:center}p{color:#b9b9c4;line-height:1.6}a{display:inline-block;padding:12px 20px;border-radius:999px;background:linear-gradient(105deg,#6d28d9,#d946ef);color:#fff;text-decoration:none;font-weight:700}</style><main><h1>Download oficial WhoVision</h1><p>'+detail+'Aplicativo oficial para Android e Fire TV. Instale apenas a partir desta página oficial.</p>'+link+'</main></html>'
+                link=('<a class="primary" href="'+url+'">Baixar WhoVision para Android</a>') if url.startswith('https://') else '<p>Download temporariamente indisponível.</p>'
+                page=('<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">'
+                      '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'
+                      '<title>WhoVision | Download oficial</title><style>*{box-sizing:border-box}'
+                      'body{margin:0;min-height:100vh;color:#f7f5ff;background:radial-gradient(820px 500px at 85% -10%,#3b1470 0,transparent 60%),#07080b;'
+                      'font:16px/1.6 Inter,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif}'
+                      '.wrap{width:min(920px,100%);margin:0 auto;padding:22px clamp(16px,4vw,42px) 52px}'
+                      'header{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:8px 0 42px}'
+                      '.brand{font-size:1.65rem;font-weight:900;letter-spacing:-.045em;color:#fff;text-decoration:none}.brand b{color:#c6acff}'
+                      '.help{display:grid;place-items:center;width:48px;height:48px;border:1px solid #7252b5;border-radius:999px;background:#2a2142;color:#fff;text-decoration:none;font-size:1.3rem;font-weight:850}'
+                      'main{max-width:620px;padding:30px;border:1px solid #343a4f;border-radius:26px;background:linear-gradient(155deg,#1a1e2e,#121522 72%);box-shadow:0 18px 48px #05070d40}'
+                      '.tag{color:#c6acff;font-size:.72rem;font-weight:850;letter-spacing:.16em;text-transform:uppercase}'
+                      'h1{margin:10px 0;font-size:clamp(2rem,6vw,3.4rem);line-height:1.05;letter-spacing:-.045em}p{color:#bcc1d4;margin:0 0 24px}'
+                      '.primary{display:inline-flex;align-items:center;justify-content:center;min-height:52px;padding:13px 22px;border-radius:999px;'
+                      'background:linear-gradient(105deg,#6d28d9,#c026d3);color:#fff;text-decoration:none;font-weight:850}'
+                      'a:focus-visible{outline:3px solid #e3c6ff;outline-offset:3px}@media(max-width:560px){main{padding:24px}.primary{width:100%}}'
+                      '</style></head><body><div class="wrap"><header><a class="brand" href="/">Who<b>Vision</b></a>'
+                      '<a class="help" href="/ajuda" aria-label="Ajudas e Links" title="Ajudas e Links">?</a></header>'
+                      '<main><span class="tag">Download oficial</span><h1>WhoVision para Android</h1>'
+                      '<p>'+detail+'Para Android e Fire TV. Instale somente a partir desta página oficial.</p>'+link+
+                      '</main></div></body></html>')
                 return self.send(200,page,'text/html; charset=utf-8')
             if path=='/api/device/network-probe':return self.serve_network_probe()
             if path.startswith(TV_MEDIA_PREFIX):return self.serve_tv_media(path)
@@ -19023,6 +19044,9 @@ class Handler(BaseHTTPRequestHandler):
                 if not self.identity():return self.send(401,'Entre primeiro em /admin.','text/plain; charset=utf-8')
                 return self.send(200,ASSETS['admin.html'],'text/html; charset=utf-8')
             if path=='/admin/settings':
+                if not self.identity():return self.send(401,'Entre primeiro em /admin.','text/plain; charset=utf-8')
+                return self.send(200,ASSETS['admin.html'],'text/html; charset=utf-8')
+            if path=='/admin/ajuda':
                 if not self.identity():return self.send(401,'Entre primeiro em /admin.','text/plain; charset=utf-8')
                 return self.send(200,ASSETS['admin.html'],'text/html; charset=utf-8')
             if path=='/admin/credits':
