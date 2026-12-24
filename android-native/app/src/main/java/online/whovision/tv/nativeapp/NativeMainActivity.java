@@ -63,7 +63,7 @@ public final class NativeMainActivity extends Activity {
     private NativeProfiles profiles;private String profile="principal";private final String presenceId=UUID.randomUUID().toString().replace("-","");
     // "Quem vai assistir?" full screen after login: picker stays until a
     // profile is chosen (last one highlighted, never skipped).
-    private boolean profilePickerVisible=false,profileChosen=false,profileEditing=false,profileChoosing=false;private long profileChoiceEpoch;private TextView profileStatus;private final ExecutorService profileIo=Executors.newSingleThreadExecutor(),profileFetchIo=Executors.newSingleThreadExecutor();private String pickerSignature="",pickerNote="";
+    private boolean profilePickerVisible=false,profileChosen=false,profileEditing=false,profileChoosing=false;private long profileChoiceEpoch;private String profileRetryId="";private boolean profileRetryOverride;private TextView profileStatus;private final ExecutorService profileIo=Executors.newSingleThreadExecutor(),profileFetchIo=Executors.newSingleThreadExecutor();private String pickerSignature="",pickerNote="";
     private long cacheCreated=0;private boolean validatingSession,revisionRecoveryPending;private boolean settingsBusy,refreshingPlaylist;private final Runnable revalidateTick=new Runnable(){public void run(){if(session!=null){verifySession();main.postDelayed(this,90000);}}};
     private long lastProgress=0;private JSONObject playing;private NativeApi.Session playingSession;private String playingProfile="";
     private final Runnable presenceTick=new Runnable(){public void run(){final NativeApi.Session s=session;final String p=profile;if(s!=null&&profiles!=null){io.submit(()->{try{JSONObject r=api.profilePresence(s,p,presenceId,"heartbeat");if(!r.optBoolean("active"))api.profilePresence(s,p,presenceId,"claim");}catch(Exception ignored){}});main.postDelayed(this,45000);}}};private String mac="",tab="home",category="",categoryKey="",categoryName="Todos",query="";
@@ -262,7 +262,7 @@ public final class NativeMainActivity extends Activity {
         v.setOnClickListener(x->click.run());return v;
     }
     private void showActivation(String state){
-        closeSearch();stopEntrySync();activationVisible=true;profilePickerVisible=false;tv=isTv();main.removeCallbacks(activationPoll);main.postDelayed(activationPoll,5000);buildRoot();
+        closeSearch();stopEntrySync();profileChoiceEpoch++;profileChoosing=false;profileRetryId="";activationVisible=true;profilePickerVisible=false;tv=isTv();main.removeCallbacks(activationPoll);main.postDelayed(activationPoll,5000);buildRoot();
         root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{0xff1d1034,0xff110d1c,BG}));
         ScrollView scroll=hiddenScroll();scroll.setFillViewport(true);scroll.setVerticalScrollBarEnabled(false);
         LinearLayout box=linear(LinearLayout.VERTICAL);box.setPadding(dp(10),dp(20),dp(10),dp(18));scroll.addView(box,new ViewGroup.LayoutParams(-1,-2));
@@ -479,12 +479,14 @@ public final class NativeMainActivity extends Activity {
                     // Old cursors/categories and tokens cannot be replayed against a new revision.
                     // Retain the selected profile and tab, without entry sync or app restart.
                     generation++;busy=false;refreshingPlaylist=false;closeSearch();releaseEmbeddedPreview();session=verified;clearCatalogCache();profiles=null;
+                    profileChoiceEpoch++;profileChoosing=!profileRetryId.isEmpty();
                     images.scope(artScope(verified));category="";categoryKey="";categoryName="Todos";after=0;pageStack.clear();categories=new JSONArray();collectionOpen=false;
                     collectionEnriched.clear();collectionTried.clear();continueEnriched.clear();continueTried.clear();
                     if(profileChosen&&!profilePickerVisible){showShell();load();refreshProfiles(false);}
                     else{profileEditing=false;refreshProfiles(true);}
                 }else{
                     boolean wasUnlocked=previous.parentalUnlocked();
+                    finishProfileRevisionRetry("Catálogo ainda em atualização. Toque no perfil para tentar novamente.");
                     previous.updateMetadataFrom(verified);
                     if(wasUnlocked&&!previous.parentalUnlocked()){
                         closeSearch();clearCatalogCache();category="";categoryKey="";categoryName="Todos";after=0;pageStack.clear();
@@ -500,8 +502,8 @@ public final class NativeMainActivity extends Activity {
             boolean retry=revisionRecoveryPending;revisionRecoveryPending=false;validatingSession=false;
             if(session!=previous||isFinishing())return;
             if(e.status==401||e.status==403||e.status==409){NativeLiveSession.revoke(previous);generation++;busy=false;refreshingPlaylist=false;session=null;clearCatalogCache();profiles=null;images.clear();if(e.status==401)store.pause();main.removeCallbacks(presenceTick);showActivation(activationMessage(e));}
-            else if(retry&&!profilePickerVisible)showCatalogError(tab,"Não foi possível atualizar o catálogo agora. Tente novamente.");
-        });}catch(Exception e){main.post(()->{boolean retry=revisionRecoveryPending;revisionRecoveryPending=false;validatingSession=false;if(retry&&session==previous&&!isFinishing()&&!profilePickerVisible){busy=false;showCatalogError(tab,"Não foi possível atualizar o catálogo agora. Tente novamente.");}});}});
+            else {finishProfileRevisionRetry("Não foi possível atualizar a lista. Toque no perfil para tentar novamente.");if(retry&&!profilePickerVisible)showCatalogError(tab,"Não foi possível atualizar o catálogo agora. Tente novamente.");}
+        });}catch(Exception e){main.post(()->{boolean retry=revisionRecoveryPending;revisionRecoveryPending=false;validatingSession=false;if(session==previous&&!isFinishing()){finishProfileRevisionRetry("Não foi possível atualizar a lista. Toque no perfil para tentar novamente.");if(retry&&!profilePickerVisible){busy=false;showCatalogError(tab,"Não foi possível atualizar o catálogo agora. Tente novamente.");}}});}});
     }
     private boolean activationRetryable(Exception e){
         if(e instanceof NativeApi.ApiError){NativeApi.ApiError a=(NativeApi.ApiError)e;
@@ -653,11 +655,19 @@ public final class NativeMainActivity extends Activity {
             boolean changed=!profilesSignature(fresh).equals(profilesSignature(profiles));boolean recordsChanged=profiles==null||!fresh.records.toString().equals(profiles.records.toString());
             profiles=fresh;persistProfilesCache(fresh);
             if(!fresh.names.containsKey(profile))profile="principal";
+            if(choose&&profilePickerVisible&&!profileRetryId.isEmpty()){
+                String id=profileRetryId;boolean override=profileRetryOverride;profileRetryId="";profileChoosing=false;
+                pickerNote="";showProfilePicker();
+                if(fresh.names.containsKey(id))chooseProfile(id,override,false);
+                else if(profileStatus!=null){profileStatus.setText("Este perfil não está mais disponível. Escolha outro perfil.");profileStatus.setVisibility(View.VISIBLE);}
+                return;
+            }
             if(profilePickerVisible){pickerNote="";if(changed||pickerSignature.isEmpty())showProfilePicker();}
             else if(choose&&!profileChosen){showProfilePicker();}
             else if(fresh.names.containsKey(profile)){main.removeCallbacks(presenceTick);main.postDelayed(presenceTick,45000);if(recordsChanged&&!busy&&"home".equals(tab)&&cachedHome!=null){renderHomePreservingScroll();}}
         });}catch(Exception e){main.post(()->{if(session!=s||isFinishing())return;
             if(profilePickerVisible){
+                finishProfileRevisionRetry("Não foi possível recuperar os perfis. Toque no perfil para tentar novamente.");
                 if(profiles==null){pickerNote="error";showProfilePicker();}
                 else{pickerNote="Perfis salvos neste aparelho. Sem sincronização agora — o catálogo abre normalmente.";showProfilePicker();}
             }else if(!choose){Toast.makeText(this,"Perfis na nuvem indisponíveis. Catálogo acessível; histórico não será alterado.",Toast.LENGTH_LONG).show();}
@@ -821,7 +831,13 @@ public final class NativeMainActivity extends Activity {
         if(!cells.isEmpty())edit.setNextFocusDownId((focusTarget==null?cells.get(0):focusTarget).getId());
         if(tv&&focusTarget!=null)focusTarget.requestFocus();
     }
-    private void chooseProfile(String id,boolean override){
+    private void finishProfileRevisionRetry(String note){
+        if(profileRetryId.isEmpty())return;
+        profileRetryId="";profileChoosing=false;
+        if(profileStatus!=null){profileStatus.setText(note);profileStatus.setVisibility(View.VISIBLE);}
+    }
+    private void chooseProfile(String id,boolean override){chooseProfile(id,override,true);}
+    private void chooseProfile(String id,boolean override,boolean allowRevisionRetry){
         final NativeApi.Session s=session;if(s==null||profiles==null||profileChoosing)return;final String previous=profile;final long request=++profileChoiceEpoch;
         profileChoosing=true;if(profileStatus!=null){profileStatus.setText("Abrindo "+profiles.names.get(id)+"…");profileStatus.setVisibility(View.VISIBLE);}
         profileIo.submit(()->{try{
@@ -833,7 +849,19 @@ public final class NativeMainActivity extends Activity {
                 profile=id;profileChosen=true;profileEditing=false;saveLastProfile(id);images.scope(artScope(s));collectionEnriched.clear();collectionTried.clear();continueEnriched.clear();continueTried.clear();main.removeCallbacks(presenceTick);main.postDelayed(presenceTick,45000);showShell();load();refreshProfiles(false);maybeShowExpiry(s);
                 if(!previous.equals(id))profileIo.submit(()->{try{api.profilePresence(s,previous,presenceId,"release");}catch(Exception ignored){}});
             });
-        }catch(Exception e){main.post(()->{if(request==profileChoiceEpoch&&session==s){profileChoosing=false;if(profileStatus!=null){profileStatus.setText("Não foi possível validar. Toque no perfil para tentar novamente.");profileStatus.setVisibility(View.VISIBLE);}else Toast.makeText(this,"Não foi possível selecionar o perfil. Tente novamente.",Toast.LENGTH_LONG).show();}});}});
+        }catch(Exception e){main.post(()->{if(request==profileChoiceEpoch&&session==s&&!isFinishing()){
+            if(e instanceof NativeApi.ApiError){NativeApi.ApiError failure=(NativeApi.ApiError)e;
+                if(failure.revisionConflict()&&allowRevisionRetry){
+                    // Presence is revision-bound, just like the catalogue. Revalidate the
+                    // license/list first, fetch fresh profiles, then retry once; no bypass.
+                    profileRetryId=id;profileRetryOverride=override;
+                    if(profileStatus!=null){profileStatus.setText("Atualizando catálogo e perfis…");profileStatus.setVisibility(View.VISIBLE);}
+                    recoverRevision();return;
+                }
+                if(failure.status==401||failure.status==403){profileChoosing=false;if(profileStatus!=null){profileStatus.setText("Acesso recusado. Verificando licença…");profileStatus.setVisibility(View.VISIBLE);}verifySession(true);return;}
+            }
+            profileChoosing=false;if(profileStatus!=null){profileStatus.setText("Não foi possível validar. Toque no perfil para tentar novamente.");profileStatus.setVisibility(View.VISIBLE);}else Toast.makeText(this,"Não foi possível selecionar o perfil. Tente novamente.",Toast.LENGTH_LONG).show();
+        }});}});
     }
     private void premiumProfileConflict(String id){
         LinearLayout box=linear(LinearLayout.VERTICAL);Dialog dialog=sheet("Perfil em uso",box,420);
