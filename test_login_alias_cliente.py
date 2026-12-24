@@ -469,6 +469,45 @@ class LoginAliasTests(unittest.TestCase):
             db.execute('UPDATE devices SET blocked=0,expires=1 WHERE code=?',(first['code'],))
         self.assertEqual(self.mac_post(endpoint,opener)[0],403)
 
+    def test_activation_check_every_five_seconds_is_read_only_and_rechecks_binding(self):
+        import secrets
+        from unittest.mock import patch
+        admin=self.admin()
+        self.add_dns(admin,'http://good.example.invalid',0)
+        endpoint='/api/android/device/session'
+        proof=secrets.token_urlsafe(32)
+        check={'action':'check','native_mac':MAC1,'installation_proof':proof}
+        self.assertEqual(self.mac_post(endpoint,check)[0],404)
+        status,_,_=self.post('/api/admin/update',{'action':'activate','code':MAC1,'days':30,
+            'category':'monthly','name':'Poll fixture',
+            'm3u_url':'http://good.example.invalid/catalog?username=alice&password=fixture'},admin)
+        self.assertEqual(status,200)
+        device=self.bound(MAC1)['code']
+        def snapshot():
+            with server.connect() as db:
+                d=db.execute('SELECT tokenhash,expires,seen FROM devices WHERE code=?',(device,)).fetchone()
+                c=db.execute('SELECT session_claimed_at FROM android_device_cloud WHERE device=?',(device,)).fetchone()
+                return tuple(d)+tuple(c)
+        before=snapshot()
+        with patch.object(server,'provider_probe',side_effect=AssertionError('no provider calls')), patch.object(server.TV_MEDIA,'release_device',wraps=server.TV_MEDIA.release_device) as release:
+            # 12 checks per minute must not consume the six claim attempts or rotate anything.
+            for _ in range(12):
+                code,result=self.mac_post(endpoint,check)
+                self.assertEqual((code,result),(200,{'state':'ready'}))
+            self.assertEqual(snapshot(),before)
+            release.assert_not_called()
+            code,opened=self.mac_post(endpoint,dict(check,action='open'))
+            self.assertEqual(code,200);self.assertEqual(opened['code'],device)
+            claimed=snapshot()
+            self.assertEqual(self.mac_post(endpoint,dict(check,installation_proof=secrets.token_urlsafe(32)))[0],409)
+            self.assertEqual(self.mac_post(endpoint,check),(200,{'state':'ready'}))
+            self.assertEqual(snapshot(),claimed)
+            self.assertEqual(release.call_count,1)
+            self.assertEqual(self.mac_post(endpoint,check),(200,{'state':'ready'}))
+            self.assertEqual(self.mac_post(endpoint,check)[0],429)
+            # Check budget does not affect authorized open and vice versa.
+            self.assertEqual(self.mac_post(endpoint,dict(check,action='open'))[0],200)
+
     def test_alias_validation_and_panel_markers(self):
         admin, group, code, cliente = self.cliente_com_lista()
         for extra, needle in (
