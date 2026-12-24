@@ -22,8 +22,8 @@ artwork_thumbs, tv_media_relay e server.download_catalog):
   seguintes ao mesmo host (catálogo, EPG, capa, stream, login) começam
   por ele. Se ele voltar a dar 406/403-WAF, é invalidado e a cascata
   recomeça a partir dos demais.
-- Cookies que o provedor setar (ex.: sessão do painel/WAF) são guardados
-  por origem e reenviados só para essa origem, limitados em tamanho/TTL.
+- Cookies que o provedor setar ficam isolados por operação e origem.
+  Não compartilhamos cookies de sessão entre clientes ou requisições.
 """
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -181,6 +181,11 @@ class _Memory:
 
 
 MEMORY = _Memory()
+
+
+def new_request_cookie_jar():
+    """Session cookies are never shared between independent requests/accounts."""
+    return _Memory(limit=8)
 
 
 def cascade_order(url, memory=MEMORY):

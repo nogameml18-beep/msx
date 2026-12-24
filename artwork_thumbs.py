@@ -188,6 +188,7 @@ def _download_once(u,credentials,deadline):
     # 406/403-WAF cascata; 429 nunca.
     original=u
     profile_order=http_profiles.cascade_order(u.geturl())
+    request_cookies=http_profiles.new_request_cookie_jar()
     profiles_tried=[]
     for profile_index,profile_name in enumerate(profile_order):
         u=original
@@ -210,7 +211,7 @@ def _download_once(u,credentials,deadline):
                 current_accept='image/*',current_encoding='identity',
                 current_connection='close',accept_kind='image',
                 allow_encoding=('gzip','deflate'),
-                cookie=http_profiles.MEMORY.cookie_header(http_profiles.origin_key(u.geturl())))
+                cookie=request_cookies.cookie_header(http_profiles.origin_key(u.geturl())))
             # Fallback IPv4/IPv6 pinado: AAAA morto não apaga a capa se
             # o A responde (e vice-versa), sem tocar IP não-público.
             connection=None;response=None;last_error=None
@@ -236,7 +237,7 @@ def _download_once(u,credentials,deadline):
                 try:_set_cookies=response.msg.get_all('Set-Cookie')
                 except Exception:_set_cookies=None
                 if isinstance(_set_cookies,(list,tuple)):
-                    http_profiles.MEMORY.store_cookies(http_profiles.origin_key(u.geturl()),_set_cookies)
+                    request_cookies.store_cookies(http_profiles.origin_key(u.geturl()),_set_cookies)
                 if response.status in _REDIRECTS:
                     location=response.getheader('Location')
                     if not isinstance(location,str) or not location or re.search(r'[\x00-\x20\x7f-\x9f\\]',location):return None

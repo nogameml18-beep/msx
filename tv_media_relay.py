@@ -744,6 +744,7 @@ def upstream(url,range_header=None,*,progressive=False,live=False,is_segment=Fal
     # Mesmo perfil/cache do catálogo neste host; 406/403-WAF cascata,
     # 429 nunca. Cookie só volta para a origem que o setou.
     profile_order=http_profiles.cascade_order(url)
+    request_cookies=http_profiles.new_request_cookie_jar()
     profile_index=0;profiles_tried=[];hop=0
     try:
         for _round in range(32):
@@ -756,7 +757,7 @@ def upstream(url,range_header=None,*,progressive=False,live=False,is_segment=Fal
                 profile_name,current_user_agent='WhoVision-Media/1.0',
                 current_encoding='identity',allow_encoding=(),
                 current_connection='keep-alive' if live or is_segment else 'close',
-                cookie=http_profiles.MEMORY.cookie_header(http_profiles.origin_key(current)))
+                cookie=request_cookies.cookie_header(http_profiles.origin_key(current)))
             if range_header:
                 headers['Range']=range_header
             response=None;last_error=None
@@ -808,7 +809,7 @@ def upstream(url,range_header=None,*,progressive=False,live=False,is_segment=Fal
             try:_set_cookies=response.msg.get_all('Set-Cookie')
             except Exception:_set_cookies=None
             if isinstance(_set_cookies,(list,tuple)):
-                http_profiles.MEMORY.store_cookies(http_profiles.origin_key(current),_set_cookies)
+                request_cookies.store_cookies(http_profiles.origin_key(current),_set_cookies)
             if response.status in (301,302,303,307,308):
                 locations=[v for k,v in response.getheaders() if k.lower()=='location']
                 if hop==3 or len(locations)!=1 or not locations[0] or len(locations[0])>4000 or any(c.isspace() or ord(c)<32 for c in locations[0]):
