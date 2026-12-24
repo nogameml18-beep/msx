@@ -279,3 +279,64 @@ Fontes oficiais:
 [App Publishing](https://developer.roku.com/dev/docs/channel-publishing-guide),
 [Certification criteria](https://developer.roku.com/dev/docs/certification),
 [App Behavior Analysis](https://developer.roku.com/dev/docs/channel-behavior-analysis-tool).
+
+## Funcionalidades H2 (frente MainActivity, mobile + TV)
+
+Adaptadas da referência enviada por Kauan, com identidade roxa
+WhoVision e as regras fixas (Home só Top 10 Filmes + Top 10 Séries +
+Continuar real, sem canais ao vivo na Home, nada fictício):
+
+- **Navegação (decisão)**: os 5 destinos da referência na mesma ordem
+  (Início/Ao vivo/Filmes/Séries/Futebol) **mais Minha lista como aba
+  real** entre Séries e Futebol — 6 destinos. No mobile é uma faixa
+  inferior rolável horizontalmente com itens de largura fixa
+  (ícone+rótulo empilhados), com o item ativo rolado para a vista;
+  6 colunas iguais cortariam "Minha lista"/"Futebol" em 360dp. Na TV
+  os 6 ficam no topo com cadeia D-pad esquerda/direita explícita.
+  Minha lista não fica escondida no avatar/configurações (também há
+  atalho nas Configurações).
+- **Header**: logo à esquerda; relógio + data atualizando a cada 15s;
+  busca global, configurações (⚙) e avatar do perfil (inicial) à
+  direita, botões separados. O relógio/data também aparece no título
+  do catálogo/Ao Vivo/Minha lista.
+- **Home**: hero full-bleed com backdrop real inteiro (sem crop, sem
+  letterbox preto — degradê roxo da marca atrás), badge `TOP N ·
+  Filme/Série` com o rank real (sem "da semana": o ranking do backend
+  é editorial/recência, não contagem semanal), título grande,
+  ano/categoria, Assistir em destaque, Mais informações e coração de
+  favorito (Minha lista). Carrossel automático (6s, pausa após toque)
+  entre Top 1 Filme, Top 1 Série, `hero_candidates` e o restante dos
+  Top 10, com dots tocáveis/focáveis no D-pad. Depois Continuar
+  assistindo (cards paisagem 16:9, título, `T:E` quando o registro
+  traz temporada/episódio, "Faltam X min" e barra de progresso; toque
+  retoma), Top 10 Filmes e Top 10 Séries numerados (número só vazado).
+- **Minha lista**: aba real com Favoritos + Continuar assistindo do
+  perfil ativo (mesma coleção na nuvem dos atalhos de Configurações),
+  capas reais (enriquecimento de metadados limitado, nunca inventado),
+  progresso e botão Remover em cada card (favorito sai da nuvem;
+  continuar é marcado como concluído na nuvem).
+- **Organizar**: Filmes/Séries Padrão (A–Z)/Z–A/Recentes; Ao vivo
+  Xtream Padrão/A–Z/Z–A (A–Z/Z–A dentro da categoria selecionada —
+  escolhendo de "Todos", o app pede a categoria antes); Ao vivo M3U só
+  Padrão (ordem da lista). Valores verificados no servidor:
+  `catalog/vod-browse` aceita `az/za/recent` (não há ordem "provider"
+  ali, por isso Padrão = A–Z, rotulado assim); `xtream/page` aceita
+  `provider/az/za` e rejeita `recent` no Ao vivo; `catalog/page` (M3U)
+  não tem parâmetro de ordem. A ordem entra na chave de cache em
+  memória e a página em disco só guarda a ordem padrão.
+- **EPG**: programação agrupada por dia (Hoje, Amanhã e próximos dias
+  com data real), pedindo `days=7` + fuso do aparelho. Limite do
+  backend: `days` é limitado a 1..7 dias corridos (hoje + até 6) e
+  `days[]` só traz dias com programas reais — a UI mostra só esses,
+  sem inventar dias vazios. EPG continua 100% da lista.
+- **Detalhes**: Relacionados reais de `related_category`/
+  `related_year` do payload de metadados (dedup entre as duas
+  prateleiras e contra o próprio título; sem payload, sem seção).
+  Trailer só aparece se um campo real de trailer https existir no
+  payload — hoje o backend não envia esse campo, então não há botão.
+
+Limites do backend nesta frente (cliente apenas, sem tocar servidor):
+sem ordem "provider" em Filmes/Séries, sem `recent` no Ao vivo, sem
+ordenação no Ao vivo M3U, EPG máximo de 7 dias corridos, sem campo de
+trailer e favoritos/continuar sem capa no registro (capa vem de
+metadados reais, limitada a 24 buscas por abertura da Minha lista).

@@ -117,8 +117,43 @@ check("catalogShouldRetry" in parity and "catalogFailure" in parity,
       "retry unico transiente e causa real do catalogo")
 check("persistFirstPage" in main and "prefetchCatalog" in main and "prefetchNext" in main,
       "primeira pagina/categorias em cache e prefetch com capas")
-check("liveSecondaryLabel" in main and "liveGuideDialog" in main and "Hoje" in main and "Amanhã" in main,
-      "Ao Vivo titulo uma vez e programacao Hoje/Amanha da lista")
+check("liveSecondaryLabel" in main and "liveGuideDialog" in main
+      and "addGuideSections" in main and "epgDayLabel" in parity
+      and "Hoje" in parity and "Amanhã" in parity,
+      "Ao Vivo titulo uma vez e programacao agrupada por dia da lista")
+# H2: nav 6 destinos (referencia 5 + Minha lista aba real), faixa
+# rolavel no mobile, topo D-pad na TV, busca/config/avatar separados
+check('"mylist"' in main and '"Minha lista"' in main and "NAV_COUNT = 6" in parity
+      and "navScrollable" in parity,
+      "nav 6 destinos com Minha lista aba real, faixa rolavel mobile")
+check("globalSearchDialog" in main and "Configurações" in main
+      and "Trocar perfil" in main and "clockTick" in main and "clockLabel" in main,
+      "header logo+relogio/data+busca+config+avatar")
+check("loadMyList" in main and "renderCollection" in main
+      and "removeProgress" in main and "enrichCollection" in main,
+      "Minha lista Favoritos+Continuar capas/progresso/remover (cloud)")
+# H2: organizar so com ordens que o backend aceita, cache com ordem
+check("sortOptions" in parity and "sortDialog" in main
+      and '"provider"' in parity and '"recent"' in parity
+      and "put(order)" in main,
+      "organizar Padrao/A-Z/Z-A/Recentes conforme backend, cache key com ordem")
+check('"order",order' in api and "Ordenação inválida" in api,
+      "api envia order validado (vod-browse e xtream/page)")
+# H2: hero carrossel Top 10/hero_candidates, dots, coracao, sem crop
+check("buildHeroItems" in main and "heroTick" in main and "heroBadge" in parity
+      and "Mais informações" in main and "Destaque " in main,
+      "hero carrossel Top 1/Top 10 + hero_candidates com dots e coracao")
+check("continueCard" in main and "continueRemainingLabel" in parity
+      and "episodeLabel" in parity,
+      "continuar paisagem com T:E, faltam min e barra de progresso")
+# H2: EPG Hoje+7 so dias reais; relacionados reais; trailer condicional
+check("epgSchedule" in api and '"days",7' in api and "liveGuideDays" in main,
+      "EPG pede janela de 7 dias e mostra so dias reais retornados")
+check("related_category" in main and "related_year" in main
+      and "addRelatedRails" in main,
+      "detalhes com relacionados reais do payload")
+check("trailerUrl" in parity and "addTrailerButton" in main,
+      "trailer so com campo real https (sem campo, sem botao)")
 check("pageStack" in main and "de " in main,
       "paginacao fixa com faixa/total (sem flutuante)")
 

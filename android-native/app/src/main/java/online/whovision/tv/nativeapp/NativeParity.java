@@ -211,29 +211,40 @@ final class NativeParity {
             && allowedArt != null && !allowedArt.isEmpty();
     }
 
-    // ---- Bottom/top navigation (Futebol must never be cut) ----
-    /** Width available to each of the 5 nav items, in dp, after the root
-     *  padding (14+14) and the per-item margins (2+2 each). */
-    static int navItemWidthDp(int widthDp) {
-        return Math.max(0, (widthDp - 28) / 5 - 4);
+    // ---- Navigation: 6 destinations, never a cut label ----
+    /** Início/Ao vivo/Filmes/Séries/Minha lista/Futebol. Decision (H2):
+     *  the reference bottom bar keeps its 5 destinations in order and
+     *  Minha lista joins as a real tab in a horizontally scrollable
+     *  strip on mobile (fixed-width items, active item scrolled into
+     *  view) instead of hiding inside avatar/settings; on TV the same
+     *  6 sit on top with an explicit D-pad left/right chain. Six equal
+     *  columns would give ~53dp per item at 360dp and cut "Minha
+     *  lista"/"Futebol", so mobile items keep a fixed readable width
+     *  and the strip scrolls. */
+    static final int NAV_COUNT = 6;
+    static int navItemWidthDp(int widthDp, boolean tv) {
+        if (tv) return Math.max(0, (widthDp - 28) / NAV_COUNT - 4);
+        return widthDp >= 700 ? 92 : 78;
     }
-    /** Mobile stacks icon over label: "⚽  Futebol" on one line needs
-     *  ~78dp at 12sp but a 360dp phone gives each item only ~62dp, so the
-     *  old single-line button ellipsised Futebol. Stacked, the label alone
-     *  ("Futebol"/"Ao vivo", 7 chars) fits from 320dp up. TV keeps the
-     *  horizontal icon+label because each item is far wider. */
+    /** Mobile stacks icon over label; TV keeps icon+label on one line
+     *  because each top item is far wider. */
     static boolean navStacked(int widthDp, boolean tv) { return !tv; }
     static int navLabelSp(int widthDp, boolean tv) {
-        if (tv) return 16;
-        return widthDp < 340 ? 10 : 11;
+        if (tv) return 15;
+        return widthDp >= 700 ? 11 : 10;
     }
-    /** Conservative label width estimate (0.62em average glyph + padding). */
+    /** Conservative label width estimate (0.62em average glyph + padding)
+     *  for the longest label, "Minha lista". */
     static boolean navLabelFits(int widthDp, boolean tv) {
-        String longest = "Futebol";
+        String longest = "Minha lista";
         int labelSp = navLabelSp(widthDp, tv);
         double needed = longest.length() * labelSp * 0.62 + 4;
         if (!navStacked(widthDp, tv)) needed += 22; // icon + gap on TV
-        return needed <= navItemWidthDp(widthDp);
+        return needed <= navItemWidthDp(widthDp, tv);
+    }
+    /** True when the mobile strip must scroll to show every destination. */
+    static boolean navScrollable(int widthDp, boolean tv) {
+        return !tv && NAV_COUNT * (navItemWidthDp(widthDp, false) + 4) > widthDp - 28;
     }
 
     // ---- Details synopsis: never an infinite "carregando" ----
@@ -312,12 +323,112 @@ final class NativeParity {
         return foldC.equals(foldN) ? "" : c;
     }
 
-    /** 0 = today, 1 = tomorrow, -1 = other day, in the device zone. */
+    /** 0 = today .. 7 = today+7, -1 = outside the guide window, in the
+     *  device zone. The backend accepts days=1..7 (today + up to 6 more
+     *  calendar days in days[]); the client groups whatever real rows
+     *  arrive by this offset and only renders days that exist. */
     static int epgDayOffset(long startSec, long nowSec, int zoneOffsetSec) {
         if (startSec <= 0) return -1;
         long day = Math.floorDiv(startSec + zoneOffsetSec, 86400L);
         long today = Math.floorDiv(nowSec + zoneOffsetSec, 86400L);
         long diff = day - today;
-        return diff == 0 ? 0 : diff == 1 ? 1 : -1;
+        return diff >= 0 && diff <= 7 ? (int) diff : -1;
+    }
+
+    /** Day heading: Hoje/Amanhã, then the real weekday/date the caller
+     *  formatted from the programme epoch (never an invented date). */
+    static String epgDayLabel(int offset, String formattedDate) {
+        if (offset == 0) return "Hoje";
+        if (offset == 1) return "Amanhã";
+        return formattedDate == null ? "" : formattedDate.trim();
+    }
+
+    // ---- Organizar (sort): only orders the backend really accepts ----
+    /** Verified against the server in this repo (do not invent values):
+     *  catalog/vod-browse (Filmes/Séries, M3U and Xtream) accepts
+     *  az/za/recent/year/rating — there is no "provider" order there,
+     *  so Padrão is the current default az and is labelled as such.
+     *  xtream/page (Ao vivo Xtream) accepts provider/az/za and rejects
+     *  recent for live; az/za need a selected category there.
+     *  catalog/page (Ao vivo M3U) has no order parameter at all: the
+     *  list order is the only order, offered honestly as Padrão. */
+    static String[][] sortOptions(String family, String mode) {
+        if ("movie".equals(family) || "series".equals(family)) {
+            return new String[][]{
+                {"az", "Padrão (A–Z)"}, {"za", "Z–A"}, {"recent", "Recentes"}};
+        }
+        if ("live".equals(family) || "sport".equals(family)) {
+            if ("xtream".equals(mode)) {
+                return new String[][]{
+                    {"provider", "Padrão"}, {"az", "A–Z"}, {"za", "Z–A"}};
+            }
+            return new String[][]{{"provider", "Padrão (ordem da lista)"}};
+        }
+        return new String[][]{{"az", "Padrão (A–Z)"}};
+    }
+    static String defaultOrder(String family, String mode) {
+        return sortOptions(family, mode)[0][0];
+    }
+    /** Sanitize a stored/chosen order to one the backend accepts here. */
+    static String validOrder(String family, String mode, String order) {
+        for (String[] option : sortOptions(family, mode)) {
+            if (option[0].equals(order)) return order;
+        }
+        return defaultOrder(family, mode);
+    }
+    static String sortLabel(String family, String mode, String order) {
+        for (String[] option : sortOptions(family, mode)) {
+            if (option[0].equals(order)) return option[1];
+        }
+        return sortOptions(family, mode)[0][1];
+    }
+
+    // ---- Hero carousel (real Top 10 / hero_candidates only) ----
+    /** Badge from the real rank; rank 0 = hero candidate outside the
+     *  Top 10, labelled only by kind. Never "da semana": the backend
+     *  ranking is editorial/recency, not a weekly views count. */
+    static String heroBadge(int rank, boolean series) {
+        String kind = series ? "Série" : "Filme";
+        return rank >= 1 && rank <= 10 ? "TOP " + rank + " · " + kind : kind;
+    }
+    /** Next carousel index with wrap-around; -1 when empty. */
+    static int heroNext(int current, int count, int delta) {
+        if (count <= 0) return -1;
+        int next = (current + delta) % count;
+        return next < 0 ? next + count : next;
+    }
+
+    // ---- Continue watching labels (real progress only) ----
+    /** "Faltam 42 min" / "Faltam 1 h 05 min"; empty when the remaining
+     *  time is unknown or already finished. */
+    static String continueRemainingLabel(double positionSec, double durationSec) {
+        if (durationSec <= 0 || positionSec < 0) return "";
+        long remaining = Math.round(durationSec - positionSec);
+        if (remaining <= 0) return "";
+        long minutes = Math.max(1, (remaining + 59) / 60);
+        if (minutes < 60) return "Faltam " + minutes + " min";
+        return "Faltam " + (minutes / 60) + " h "
+            + String.format(Locale.ROOT, "%02d", minutes % 60) + " min";
+    }
+    /** "T2:E5" only when both numbers are real; empty otherwise. */
+    static String episodeLabel(int season, int episode) {
+        return season > 0 && episode > 0 ? "T" + season + ":E" + episode : "";
+    }
+
+    // ---- Trailer: only a real https field, never an invented button ----
+    /** First candidate that is a plain https URL without credentials.
+     *  The current metadata payload has no trailer field, so this
+     *  returns empty and the UI shows no trailer button. */
+    static String trailerUrl(String... candidates) {
+        if (candidates != null) for (String candidate : candidates) {
+            if (candidate == null) continue;
+            String url = candidate.trim();
+            if (!url.startsWith("https://") || url.length() > 2048) continue;
+            String rest = url.substring("https://".length());
+            if (rest.isEmpty() || rest.contains("@") || rest.contains(" ")
+                    || rest.contains("\n") || !rest.contains(".")) continue;
+            return url;
+        }
+        return "";
     }
 }

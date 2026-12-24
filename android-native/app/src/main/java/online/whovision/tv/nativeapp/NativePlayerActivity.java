@@ -120,9 +120,11 @@ public final class NativePlayerActivity extends Activity {
     private PlayerView view;
     private LinearLayout playerHeader,errorCard,osdBar,guidePanel,loadingChip;
     private View panelScrim,audioBox,subtitleBox,previousBox;
+    private View episodesBox,nextBox,relatedBox,seekHint;
     private TextView playerState,programTitle,programNext,titleView,categoryView;
     private TextView errorDetail,timeNow,timeEnd,playCaption,favoriteCaption;
-    private Button retryButton,fillButton,playButton,favoriteButton;
+    private TextView clockTimeView,clockDateView,seekHintText;
+    private Button retryButton,fillButton,playButton,favoriteButton,speedButton;
     private final List<TextView> aspectCaptions=new ArrayList<>();
     private final List<Button> aspectButtons=new ArrayList<>();
     private ProgressBar programBar;
@@ -140,6 +142,18 @@ public final class NativePlayerActivity extends Activity {
     private long saved, lastDuration, lastSeekAt, lastSentAt, lastSentPosition = -1, lastSentDuration;
     private int interceptedDpadKey = KeyEvent.KEYCODE_UNKNOWN;
     private boolean resumePlay = true, failed, live, tv, validSource, foreground, scrubbing, initializedOnce;
+    // H2: velocidade VOD, episódios da série (cache da lista real),
+    // troca de episódio/relacionado e acúmulo do duplo toque.
+    private float playbackSpeed = 1f;
+    private List<JSONObject> episodesCache;
+    private boolean episodesLoading, episodesFailed;
+    private String panelKind = "";
+    private int episodeGeneration;
+    private boolean progressDetached;
+    private long lastDoubleTapAt;
+    private int doubleTapSide, doubleTapCount;
+    private final Runnable hideSeekHint=new Runnable(){public void run(){
+        if(seekHint!=null)seekHint.setVisibility(View.GONE);}};
 
     private final Runnable hideOsd=new Runnable(){public void run(){
         if(guidePanel!=null&&guidePanel.getVisibility()==View.VISIBLE)return;
@@ -149,7 +163,7 @@ public final class NativePlayerActivity extends Activity {
     private final Runnable loadingTick=new Runnable(){public void run(){
         updateLoadingChip();handler.postDelayed(this,200);}};
     private final Runnable osdTick=new Runnable(){public void run(){
-        refreshOsdClock();handler.postDelayed(this,500);}};
+        updateClockCapsule();refreshOsdClock();handler.postDelayed(this,500);}};
     private final Runnable programTick=new Runnable(){public void run(){
         if(programBar!=null&&programEnd>programStart&&programStart>0)
             programBar.setProgress((int)Math.round(
@@ -189,6 +203,8 @@ public final class NativePlayerActivity extends Activity {
             lastDuration = Math.max(0L, state.getLong("duration", 0L));
             resumePlay = state.getBoolean("resume_play", true);
             fillScreen = state.getBoolean("fill_screen", false);
+            playbackSpeed = NativeLiveSession.nearestSpeed(
+                state.getFloat("playback_speed", 1f));
         }
         progressReceiver = getIntent().getParcelableExtra("progress_receiver");
         if(liveHolder!=null&&raw!=null)cacheAuthorized(liveHolder.index,raw);
@@ -211,6 +227,10 @@ public final class NativePlayerActivity extends Activity {
         hideBars();
         refreshProgram();
         refreshFavorite();
+        refreshVodButtons();
+        // Prefetch real da lista: overlay de episódios abre instantâneo e
+        // o botão Próximo só aparece quando há próximo episódio de verdade.
+        if(!live)loadEpisodes();
         handler.postDelayed(programTick,30000);
         handler.post(loadingTick);
         handler.post(osdTick);
@@ -274,9 +294,11 @@ public final class NativePlayerActivity extends Activity {
         playerHeader.setBackground(new GradientDrawable(
             GradientDrawable.Orientation.TOP_BOTTOM,new int[]{0xf0080710,0xb00b0711,0x000b0711}));
         LinearLayout top=new LinearLayout(this);top.setGravity(Gravity.CENTER_VERTICAL);
-        Button back=action("‹  Voltar",false,()->{publishProgress();finish();});
+        // Mobile: só ícone (sem botão textual); TV mantém o rótulo p/ D-pad.
+        Button back=action(tv?"‹  Voltar":"‹",false,()->{publishProgress();finish();});
         back.setContentDescription("Voltar ao catálogo");
-        top.addView(back,new LinearLayout.LayoutParams(-2,dp(48)));
+        if(!tv)back.setTextSize(24);
+        top.addView(back,new LinearLayout.LayoutParams(tv?-2:dp(52),dp(48)));
         LinearLayout titleBox=new LinearLayout(this);titleBox.setOrientation(LinearLayout.VERTICAL);
         titleBox.setPadding(dp(16),0,dp(10),0);
         titleBox.addView(label("WhoVision",tv?15:12,0xffcdafff,true));
@@ -302,6 +324,24 @@ public final class NativePlayerActivity extends Activity {
         playerState.setPadding(dp(11),dp(7),dp(11),dp(7));
         playerState.setBackground(shape(live?0xffa21d3b:0xff36235c,14,0));
         top.addView(playerState,new LinearLayout.LayoutParams(-2,-2));
+        // Cápsula relógio + data (identidade roxa), atualizada no tick
+        // do OSD; some junto com o OSD, sem cobrir o vídeo.
+        LinearLayout clockCapsule=new LinearLayout(this);
+        clockCapsule.setOrientation(LinearLayout.VERTICAL);
+        clockCapsule.setGravity(Gravity.CENTER);
+        clockCapsule.setPadding(dp(12),dp(5),dp(12),dp(5));
+        clockCapsule.setBackground(shape(0xcc241f38,16,0xffae89f8));
+        clockTimeView=label("",tv?17:15,Color.WHITE,true);
+        clockTimeView.setGravity(Gravity.CENTER);
+        clockDateView=label("",tv?11:10,0xffcdafff,false);
+        clockDateView.setGravity(Gravity.CENTER);
+        clockDateView.setMaxLines(1);
+        clockCapsule.addView(clockTimeView);
+        clockCapsule.addView(clockDateView);
+        LinearLayout.LayoutParams clockParams=new LinearLayout.LayoutParams(-2,-2);
+        clockParams.leftMargin=dp(8);
+        top.addView(clockCapsule,clockParams);
+        updateClockCapsule();
         playerHeader.addView(top);
         stage.addView(playerHeader,new FrameLayout.LayoutParams(-1,-2,Gravity.TOP));
         buildOsd(stage);
@@ -397,15 +437,21 @@ public final class NativePlayerActivity extends Activity {
             seekBar.setThumbTintList(android.content.res.ColorStateList.valueOf(0xffe3d2ff));
             seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
                 public void onProgressChanged(SeekBar bar,int progress,boolean fromUser){
-                    if(fromUser&&player!=null&&player.getDuration()>0&&timeNow!=null)
-                        timeNow.setText(clock(player.getDuration()*progress/1000));
+                    if(fromUser&&player!=null&&player.getDuration()>0){
+                        // Tempo alvo do scrub, sem aplicar até soltar.
+                        long target=player.getDuration()*progress/1000;
+                        if(timeNow!=null)timeNow.setText(clock(target));
+                        showSeekTarget(target,target-player.getCurrentPosition());
+                    }
                 }
                 public void onStartTrackingTouch(SeekBar bar){scrubbing=true;handler.removeCallbacks(hideOsd);}
                 public void onStopTrackingTouch(SeekBar bar){
                     scrubbing=false;
                     if(player!=null&&player.getDuration()>0
                             &&player.isCurrentMediaItemSeekable()){
-                        player.seekTo(player.getDuration()*bar.getProgress()/1000);
+                        long target=player.getDuration()*bar.getProgress()/1000;
+                        player.seekTo(target);
+                        showSeekTarget(target,0);
                         publishProgress();
                     }
                     pokeOsd();
@@ -455,10 +501,25 @@ public final class NativePlayerActivity extends Activity {
             row.addView(circular("›","Canal +",()->zap(1)));
         }
         if(!live){
+            // H2: episódios/próximo/relacionados só com dado real da lista
+            // (visibilidade resolvida em refreshVodButtons).
+            episodesBox=circular("☰","Episódios",this::toggleEpisodes);
+            episodesBox.setVisibility(View.GONE);row.addView(episodesBox);
+            nextBox=circular("⏭","Próximo",this::playNextEpisode);
+            nextBox.setVisibility(View.GONE);row.addView(nextBox);
+            relatedBox=circular("✦","Relacionados",this::toggleRelated);
+            relatedBox.setVisibility(View.GONE);row.addView(relatedBox);
             audioBox=circular("♪","Áudio",()->trackDialog(C.TRACK_TYPE_AUDIO));
             audioBox.setVisibility(View.GONE);row.addView(audioBox);
             subtitleBox=circular("CC","Legenda",()->trackDialog(C.TRACK_TYPE_TEXT));
             subtitleBox.setVisibility(View.GONE);row.addView(subtitleBox);
+        }
+        if(!live){
+            Button[] speedOut=new Button[1];
+            row.addView(circular(NativeLiveSession.speedLabel(playbackSpeed),
+                "Velocidade",this::speedDialog,speedOut));
+            speedButton=speedOut[0];
+            if(speedButton!=null)speedButton.setTextSize(tv?17:14);
         }
         row.addView(circular("⛶","Zoom",this::toggleFill));
         row.addView(circular("⚙","Qualidade",this::qualityDialog));
@@ -481,6 +542,33 @@ public final class NativePlayerActivity extends Activity {
         FrameLayout.LayoutParams gp=new FrameLayout.LayoutParams(guideWidth,-1,Gravity.END);
         gp.topMargin=dp(tv?96:82);gp.bottomMargin=dp(10);gp.rightMargin=dp(10);
         stage.addView(guidePanel,gp);
+        // Cápsula do tempo alvo do seek (scrub/duplo toque/D-pad): mostra
+        // para onde vai antes/durante o salto, some sozinha.
+        LinearLayout hint=new LinearLayout(this);
+        hint.setOrientation(LinearLayout.HORIZONTAL);
+        hint.setGravity(Gravity.CENTER_VERTICAL);
+        hint.setPadding(dp(18),dp(10),dp(18),dp(10));
+        hint.setBackground(shape(0xcc241f38,24,0xffae89f8));
+        seekHintText=label("",tv?20:17,Color.WHITE,true);
+        hint.addView(seekHintText);
+        hint.setVisibility(View.GONE);
+        seekHint=hint;
+        FrameLayout.LayoutParams hp=new FrameLayout.LayoutParams(-2,-2,
+            Gravity.CENTER_HORIZONTAL|Gravity.BOTTOM);
+        hp.bottomMargin=dp(tv?150:126);
+        stage.addView(hint,hp);
+    }
+    private void showSeekHint(String text){
+        if(seekHint==null||seekHintText==null)return;
+        seekHintText.setText(text);
+        seekHint.setVisibility(View.VISIBLE);
+        handler.removeCallbacks(hideSeekHint);
+        handler.postDelayed(hideSeekHint,900);
+    }
+    private void showSeekTarget(long targetMs,long deltaMs){
+        String delta=deltaMs==0?"":(deltaMs>0?"  +":"  −")
+            +clock(Math.abs(deltaMs));
+        showSeekHint((deltaMs<0?"⏪ ":"⏩ ")+clock(targetMs)+delta);
     }
     private void buildLoadingChip(FrameLayout stage){
         loadingChip=new LinearLayout(this);loadingChip.setOrientation(LinearLayout.HORIZONTAL);
@@ -519,7 +607,7 @@ public final class NativePlayerActivity extends Activity {
                 ||guidePanel.getVisibility()!=View.VISIBLE))
             osdBar.setVisibility(shown);
         if(!visible&&getCurrentFocus()!=null)getCurrentFocus().clearFocus();
-        if(visible)refreshOsdClock();
+        if(visible){updateClockCapsule();refreshOsdClock();}
     }
     private void showOsd(){setOsdVisible(true);pokeOsd();}
     private void pokeOsd(){
@@ -541,13 +629,24 @@ public final class NativePlayerActivity extends Activity {
                 @Override public boolean onDoubleTap(MotionEvent e){
                     if(live||player==null)return true;
                     int width=Math.max(1,view.getWidth());
-                    if(e.getX()<width*0.38f)seek(false,0);
-                    else if(e.getX()>width*0.62f)seek(true,0);
-                    else togglePlay();
+                    if(e.getX()<width*0.38f)doubleTapSeek(false);
+                    else if(e.getX()>width*0.62f)doubleTapSeek(true);
+                    else{doubleTapCount=0;togglePlay();}
                     showOsd();return true;
                 }
             });
         view.setOnTouchListener((v,event)->gestures.onTouchEvent(event));
+    }
+    private void updateClockCapsule(){
+        if(clockTimeView==null||clockDateView==null)return;
+        long now=System.currentTimeMillis();
+        String time=NativeLiveSession.clockTime(now);
+        if(!time.equals(clockTimeView.getText().toString()))
+            clockTimeView.setText(time);
+        String date=NativeLiveSession.clockDate(now);
+        if(!date.equals(clockDateView.getText().toString()))
+            clockDateView.setText(date);
+        clockTimeView.setContentDescription("Agora são "+time+", "+date);
     }
     private void refreshOsdClock(){
         if(player==null)return;
@@ -623,6 +722,7 @@ public final class NativePlayerActivity extends Activity {
         showOsd();
     }
     private void closePanels(){
+        panelKind="";
         if(guidePanel!=null)guidePanel.setVisibility(View.GONE);
         if(panelScrim!=null)panelScrim.setVisibility(View.GONE);
         if(osdBar!=null&&osdVisible)osdBar.setVisibility(View.VISIBLE);
@@ -631,6 +731,7 @@ public final class NativePlayerActivity extends Activity {
     private void toggleGuide(){
         if(guidePanel==null||liveHolder==null)return;
         if(guidePanel.getVisibility()==View.VISIBLE){closePanels();return;}
+        panelKind="guia";
         guidePanel.removeAllViews();
         guidePanel.addView(label("Guia de canais · Ao vivo",tv?20:17,Color.WHITE,true));
         ScrollView scroll=new ScrollView(this);
@@ -667,6 +768,307 @@ public final class NativePlayerActivity extends Activity {
         if(osdBar!=null)osdBar.setVisibility(View.GONE);
         handler.removeCallbacks(hideOsd);
         if(tv&&currentRow!=null)currentRow.requestFocus();
+    }
+
+    // ---- H2: episódios/próximo/relacionados/velocidade (VOD) ----
+    // Episódios vêm de api.episodes(session, seriesRef) e a troca usa
+    // api.authorize(session, episódio), os mesmos caminhos do catálogo,
+    // sem sair do player. Relacionados só existem se o payload do item
+    // trouxer linhas reais; sem isso o botão nem aparece.
+    private boolean episodesAvailable(){
+        return !live&&liveHolder!=null
+            &&NativeLiveSession.seriesRef(liveHolder.session,liveHolder.current())!=null;
+    }
+    private void refreshVodButtons(){
+        if(episodesBox!=null)
+            episodesBox.setVisibility(episodesAvailable()?View.VISIBLE:View.GONE);
+        JSONObject next=episodesCache==null||liveHolder==null?null
+            :NativeLiveSession.nextEpisode(episodesCache,liveHolder.current());
+        if(nextBox!=null){
+            nextBox.setVisibility(next!=null?View.VISIBLE:View.GONE);
+            nextBox.setContentDescription(next==null?"Próximo episódio"
+                :"Próximo episódio: "+NativeLiveSession.episodeLabel(next));
+        }
+        if(relatedBox!=null)
+            relatedBox.setVisibility(!live&&liveHolder!=null
+                &&!liveHolder.related().isEmpty()?View.VISIBLE:View.GONE);
+    }
+    private void loadEpisodes(){
+        if(!episodesAvailable()||episodesLoading)return;
+        if(episodesCache!=null){refreshVodButtons();return;}
+        final NativeLiveSession.Holder holder=liveHolder;
+        final JSONObject current=holder.current();
+        final JSONObject ref=NativeLiveSession.seriesRef(holder.session,current);
+        episodesLoading=true;episodesFailed=false;
+        io.submit(()->{
+            try{
+                JSONObject payload=holder.api.episodes(holder.session,ref);
+                JSONArray rows=NativeApi.family(
+                    NativeApi.array(payload,"episodes","items"),
+                    holder.session.parentalUnlocked());
+                List<JSONObject> episodes=
+                    NativeLiveSession.sortedEpisodes(rows,current);
+                handler.post(()->{
+                    episodesLoading=false;
+                    if(isFinishing()||liveHolder!=holder)return;
+                    episodesCache=episodes;
+                    refreshVodButtons();
+                    if(guidePanel!=null&&guidePanel.getVisibility()==View.VISIBLE
+                            &&"episodios".equals(panelKind))
+                        showEpisodesPanel();
+                });
+            }catch(Exception e){
+                handler.post(()->{
+                    episodesLoading=false;episodesFailed=true;
+                    if(isFinishing()||liveHolder!=holder)return;
+                    refreshVodButtons();
+                    if(guidePanel!=null&&guidePanel.getVisibility()==View.VISIBLE
+                            &&"episodios".equals(panelKind))
+                        showEpisodesPanel();
+                });
+            }
+        });
+    }
+    private void openSidePanel(){
+        panelScrim.setVisibility(View.VISIBLE);
+        guidePanel.setVisibility(View.VISIBLE);
+        if(osdBar!=null)osdBar.setVisibility(View.GONE);
+        handler.removeCallbacks(hideOsd);
+    }
+    private void toggleEpisodes(){
+        if(guidePanel==null||!episodesAvailable())return;
+        if(guidePanel.getVisibility()==View.VISIBLE){closePanels();return;}
+        if(episodesCache==null)loadEpisodes();
+        showEpisodesPanel();
+        openSidePanel();
+    }
+    private void showEpisodesPanel(){
+        if(guidePanel==null||liveHolder==null)return;
+        panelKind="episodios";
+        guidePanel.removeAllViews();
+        JSONObject current=liveHolder.current();
+        int season=NativeLiveSession.seasonOf(current);
+        guidePanel.addView(label(season>=0?"Episódios · Temporada "+season
+            :"Episódios",tv?20:17,Color.WHITE,true));
+        if(episodesCache==null){
+            TextView state=label(episodesFailed
+                ?"Etapa: episódios. Não foi possível consultar a lista agora."
+                :"Consultando episódios da lista…",tv?15:13,0xffcfcae5,false);
+            state.setPadding(0,dp(10),0,dp(10));
+            guidePanel.addView(state);
+            if(episodesFailed)
+                guidePanel.addView(action("Tentar novamente",true,()->{
+                    episodesFailed=false;showEpisodesPanel();loadEpisodes();}),
+                    new LinearLayout.LayoutParams(-1,dp(48)));
+        }else{
+            List<JSONObject> rows=NativeLiveSession
+                .currentSeasonEpisodes(episodesCache,current);
+            if(rows.isEmpty()){
+                TextView state=label("A lista não disponibilizou episódios "
+                    +"desta temporada.",tv?15:13,0xffcfcae5,false);
+                state.setPadding(0,dp(10),0,dp(10));
+                guidePanel.addView(state);
+            }else{
+                ScrollView scroll=new ScrollView(this);
+                LinearLayout list=new LinearLayout(this);
+                list.setOrientation(LinearLayout.VERTICAL);
+                scroll.addView(list);
+                guidePanel.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+                View currentRow=null;
+                for(JSONObject episode:rows){
+                    boolean watching=NativeLiveSession.sameEpisode(episode,current);
+                    View row=episodeRow(episode,watching,()->{
+                        if(watching){closePanels();return;}
+                        closePanels();switchToItem(episode);
+                    });
+                    if(watching)currentRow=row;
+                    LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
+                    lp.bottomMargin=dp(6);list.addView(row,lp);
+                }
+                if(tv&&currentRow!=null){
+                    final View focus=currentRow;
+                    handler.post(()->focus.requestFocus());
+                }
+            }
+        }
+        LinearLayout.LayoutParams closeParams=new LinearLayout.LayoutParams(-1,dp(48));
+        closeParams.topMargin=dp(8);
+        guidePanel.addView(action("Fechar",false,this::closePanels),closeParams);
+    }
+    private View episodeRow(JSONObject episode,boolean watching,Runnable run){
+        LinearLayout row=new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setFocusable(true);row.setClickable(true);
+        row.setFocusableInTouchMode(tv);
+        row.setBackground(controlBackground(watching));
+        row.setPadding(dp(12),dp(10),dp(12),dp(10));
+        LinearLayout copy=new LinearLayout(this);
+        copy.setOrientation(LinearLayout.VERTICAL);
+        TextView name=label(NativeLiveSession.episodeLabel(episode),
+            tv?16:14,Color.WHITE,watching);
+        name.setMaxLines(2);name.setEllipsize(TextUtils.TruncateAt.END);
+        copy.addView(name);
+        String meta=episode.optString("duration",
+            episode.optString("runtime","")).trim();
+        String plot=episode.optString("plot",
+            episode.optString("overview","")).trim();
+        if(!meta.isEmpty())copy.addView(label(meta,12,0xffcfcae5,false));
+        if(!plot.isEmpty()){
+            TextView synopsis=label(plot,12,0xffcfcae5,false);
+            synopsis.setMaxLines(2);synopsis.setEllipsize(TextUtils.TruncateAt.END);
+            copy.addView(synopsis);
+        }
+        row.addView(copy,new LinearLayout.LayoutParams(0,-2,1));
+        if(watching){
+            TextView badge=label("ASSISTINDO",10,Color.WHITE,true);
+            badge.setPadding(dp(7),dp(3),dp(7),dp(3));
+            badge.setBackground(shape(0xffa21d3b,8,0));
+            row.addView(badge);
+        }else{
+            row.addView(label("▶",18,0xffcdafff,true));
+        }
+        row.setContentDescription(NativeLiveSession.episodeLabel(episode)
+            +(watching?" · assistindo":""));
+        row.setOnClickListener(v->run.run());
+        return row;
+    }
+    private void playNextEpisode(){
+        if(episodesCache==null||liveHolder==null){loadEpisodes();return;}
+        JSONObject next=NativeLiveSession.nextEpisode(
+            episodesCache,liveHolder.current());
+        if(next==null){
+            Toast.makeText(this,"Não há próximo episódio nesta lista.",
+                Toast.LENGTH_SHORT).show();
+            refreshVodButtons();return;
+        }
+        switchToItem(next);
+    }
+    private void toggleRelated(){
+        if(guidePanel==null||liveHolder==null)return;
+        if(guidePanel.getVisibility()==View.VISIBLE){closePanels();return;}
+        List<JSONObject> related=liveHolder.related();
+        if(related.isEmpty()){refreshVodButtons();return;}
+        panelKind="relacionados";
+        guidePanel.removeAllViews();
+        guidePanel.addView(label("Relacionados",tv?20:17,Color.WHITE,true));
+        ScrollView scroll=new ScrollView(this);
+        LinearLayout list=new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(list);
+        guidePanel.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        View firstRow=null;
+        for(JSONObject item:related){
+            final JSONObject target=item;
+            LinearLayout row=new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setFocusable(true);row.setClickable(true);
+            row.setFocusableInTouchMode(tv);
+            row.setBackground(controlBackground(false));
+            row.setPadding(dp(12),dp(10),dp(12),dp(10));
+            LinearLayout copy=new LinearLayout(this);
+            copy.setOrientation(LinearLayout.VERTICAL);
+            TextView name=label(item.optString("name",item.optString("title")),
+                tv?16:14,Color.WHITE,true);
+            name.setMaxLines(2);name.setEllipsize(TextUtils.TruncateAt.END);
+            copy.addView(name);
+            copy.addView(label("episode".equals(item.optString("kind"))
+                ?"Episódio":"Filme",12,0xffcfcae5,false));
+            row.addView(copy,new LinearLayout.LayoutParams(0,-2,1));
+            row.addView(label("▶",18,0xffcdafff,true));
+            row.setContentDescription(name.getText());
+            row.setOnClickListener(v->{closePanels();switchToItem(target);});
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
+            lp.bottomMargin=dp(6);list.addView(row,lp);
+            if(firstRow==null)firstRow=row;
+        }
+        LinearLayout.LayoutParams closeParams=new LinearLayout.LayoutParams(-1,dp(48));
+        closeParams.topMargin=dp(8);
+        guidePanel.addView(action("Fechar",false,this::closePanels),closeParams);
+        openSidePanel();
+        if(tv&&firstRow!=null){
+            final View focus=firstRow;
+            handler.post(()->focus.requestFocus());
+        }
+    }
+    /**
+     * Troca o título sem sair do player: o atual continua tocando até o
+     * novo ser autorizado pela lista (mesmo padrão do zapping). Ao trocar,
+     * o progresso deixa de ser publicado: o receptor do catálogo está
+     * vinculado ao título original e gravaria a posição no episódio
+     * errado; sem identidade no receptor, não gravar é o correto.
+     */
+    private void switchToItem(JSONObject item){
+        if(liveHolder==null||player==null||item==null)return;
+        final NativeLiveSession.Holder holder=liveHolder;
+        final int generation=++episodeGeneration;
+        Toast.makeText(this,"Abrindo "+NativeLiveSession.episodeLabel(item)+"…",
+            Toast.LENGTH_SHORT).show();
+        io.submit(()->{
+            try{
+                String url=holder.api.authorize(holder.session,item);
+                handler.post(()->applySwitch(holder,item,url,generation));
+            }catch(Exception e){
+                handler.post(()->{
+                    if(generation!=episodeGeneration||isFinishing())return;
+                    Toast.makeText(this,"Etapa: troca de episódio. Não foi "
+                        +"possível abrir este título; o atual continua tocando.",
+                        Toast.LENGTH_LONG).show();
+                });
+            }
+        });
+    }
+    private void applySwitch(NativeLiveSession.Holder holder,JSONObject item,
+                             String url,int generation){
+        if(generation!=episodeGeneration||isFinishing()||player==null
+                ||liveHolder!=holder)return;
+        if(!holder.replaceCurrent(item)){
+            Toast.makeText(this,"Etapa: troca de episódio. Título indisponível.",
+                Toast.LENGTH_LONG).show();
+            return;
+        }
+        progressDetached=true;
+        saved=0;failed=false;
+        if(errorCard!=null)errorCard.setVisibility(View.GONE);
+        cacheAuthorized(holder.index,url);
+        player.setMediaItem(MediaItem.fromUri(Uri.parse(url)));
+        player.seekTo(0);
+        player.setPlaybackSpeed(playbackSpeed);
+        player.setPlayWhenReady(true);
+        String name=item.optString("name",item.optString("title","")).trim();
+        if(titleView!=null&&!name.isEmpty())titleView.setText(name);
+        if(categoryView!=null)categoryView.setText(item.optString("category_name",
+            item.optString("series_title",item.optString("group",""))));
+        // Cache só continua válido se o novo título é episódio da mesma
+        // lista já consultada; filme ou outra série reconsulta a lista.
+        boolean sameSeries=false;
+        if(episodesCache!=null)
+            for(JSONObject episode:episodesCache)
+                if(NativeLiveSession.sameEpisode(episode,item)){sameSeries=true;break;}
+        if(!sameSeries){episodesCache=null;episodesFailed=false;}
+        refreshVodButtons();refreshFavorite();showOsd();
+        if(episodesAvailable()&&episodesCache==null)loadEpisodes();
+    }
+    private void speedDialog(){
+        if(player==null)return;
+        String[] labels=new String[NativeLiveSession.SPEEDS.length];
+        for(int i=0;i<labels.length;i++){
+            labels[i]=NativeLiveSession.speedLabel(NativeLiveSession.SPEEDS[i])
+                +(NativeLiveSession.SPEEDS[i]==playbackSpeed?"  ✓":"");
+        }
+        new AlertDialog.Builder(this).setTitle("Velocidade de reprodução")
+            .setItems(labels,(dialog,which)->{
+                playbackSpeed=NativeLiveSession.SPEEDS[which];
+                if(player!=null)player.setPlaybackSpeed(playbackSpeed);
+                if(speedButton!=null)
+                    speedButton.setText(NativeLiveSession.speedLabel(playbackSpeed));
+                Toast.makeText(this,"Velocidade: "
+                    +NativeLiveSession.speedLabel(playbackSpeed),
+                    Toast.LENGTH_SHORT).show();
+                pokeOsd();
+            }).setNegativeButton("Voltar",null)
+            .setOnDismissListener(d->showOsd()).show();
     }
 
     // ---- Zapping: current channel keeps playing while the next is
@@ -1150,6 +1552,7 @@ public final class NativePlayerActivity extends Activity {
         String mime = NativeMediaPolicy.mime(getIntent().getStringExtra("mime"));
         if (mime != null) item.setMimeType(mime);
         player.setMediaItem(item.build());
+        if (!live) player.setPlaybackSpeed(playbackSpeed);
         if (!live && saved > 0) player.seekTo(saved);
         player.setPlayWhenReady(false);
         player.prepare();
@@ -1219,7 +1622,10 @@ public final class NativePlayerActivity extends Activity {
     }
 
     private void publishProgress() {
-        if (player == null || live) return;
+        // Após trocar de episódio/relacionado dentro do player, o
+        // receptor do catálogo ainda aponta para o título original:
+        // publicar gravaria esta posição no título errado.
+        if (player == null || live || progressDetached) return;
         long duration = player.getDuration();
         if (!NativeMediaPolicy.validProgress(live, player.isCurrentMediaItemSeekable(), duration)) return;
         saved = NativeMediaPolicy.position(player.getCurrentPosition(), duration);
@@ -1256,10 +1662,32 @@ public final class NativePlayerActivity extends Activity {
         long now = SystemClock.elapsedRealtime();
         if (repeats > 0 && now - lastSeekAt < 180L) return;
         lastSeekAt = now;
-        if (player!=null&&!live && player.isCurrentMediaItemSeekable()) {
-            if (forward) player.seekForward(); else player.seekBack();
-            refreshOsdClock();
-        }
+        // Segurar D-pad/tecla de mídia acelera o passo (10s -> 60s);
+        // toque simples continua sendo o salto de 10s de sempre.
+        long step = NativeLiveSession.seekStepMs(repeats);
+        seekBy(forward ? step : -step);
+    }
+    private void doubleTapSeek(boolean forward){
+        long now=SystemClock.elapsedRealtime();
+        int side=forward?1:-1;
+        // Duplo toque repetido do mesmo lado acumula: +10s, +20s, +30s…
+        if(side==doubleTapSide&&now-lastDoubleTapAt<900L)doubleTapCount++;
+        else doubleTapCount=1;
+        doubleTapSide=side;lastDoubleTapAt=now;
+        long step=NativeLiveSession.doubleTapStepMs(doubleTapCount);
+        seekBy(forward?step:-step);
+    }
+    private void seekBy(long deltaMs){
+        if(player==null||live||!player.isCurrentMediaItemSeekable())return;
+        long duration=player.getDuration();
+        if(duration>0){
+            long target=NativeLiveSession.seekTarget(
+                player.getCurrentPosition(),deltaMs,duration);
+            player.seekTo(target);
+            showSeekTarget(target,deltaMs);
+        }else if(deltaMs>0)player.seekForward();
+        else player.seekBack();
+        refreshOsdClock();
     }
 
     @Override public boolean dispatchKeyEvent(KeyEvent key) {
@@ -1356,6 +1784,7 @@ public final class NativePlayerActivity extends Activity {
         out.putBoolean("resume_play",
             foreground && player != null ? player.getPlayWhenReady() : resumePlay);
         out.putBoolean("fill_screen", fillScreen);
+        out.putFloat("playback_speed", playbackSpeed);
         super.onSaveInstanceState(out);
     }
 

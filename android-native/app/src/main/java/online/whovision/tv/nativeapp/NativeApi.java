@@ -234,18 +234,43 @@ final class NativeApi {
         return transport.call("/api/device/profile-cloud/presence",json("version",s.revision,"profile",profile,"session",instance,"action",action),s.token);
     }
     JSONArray epg(Session s,JSONObject item)throws Exception {
-        JSONObject result=s.mode.equals("xtream")?call(s,"xtream/epg","kind","live","category",item.optString("category"),"id",item.optString("id"),"day",true):
-            call(s,"catalog/epg","seq",item.optInt("seq",-1),"day",true);
-        return array(result,"items","epg","programs");
+        return array(epgSchedule(s,item),"items","epg","programs");
+    }
+    /** Full guide window the backend really supports: days is clamped
+     *  server-side to 1..7 calendar days (today + up to 6), returned as
+     *  days[] with offset/date/programs only for days that have real
+     *  programmes (plus today). Top-level programs stays today, so the
+     *  player/preview contract above is unchanged. Timezone/offset are
+     *  the device zone so day boundaries match the viewer. */
+    JSONObject epgSchedule(Session s,JSONObject item)throws Exception {
+        java.util.TimeZone zone=java.util.TimeZone.getDefault();
+        int offsetMinutes=zone.getOffset(System.currentTimeMillis())/60000;
+        if(s.mode.equals("xtream"))return call(s,"xtream/epg","kind","live","category",item.optString("category"),"id",item.optString("id"),"day",true,"days",7,"timezone",zone.getID(),"offset_minutes",offsetMinutes);
+        return call(s,"catalog/epg","seq",item.optInt("seq",-1),"day",true,"days",7,"timezone",zone.getID(),"offset_minutes",offsetMinutes);
     }
     JSONObject home(Session s,String kind)throws Exception {return call(s,"catalog/home","kind",kind,"home_fast",true,"artwork_thumbs",true,"parental_filter",true);}
     JSONObject vod(Session s,String kind,String category,String catKey,String query,int after)throws Exception {
+        return vod(s,kind,category,catKey,query,after,"az");
+    }
+    /** Order values verified in the server: vod-browse accepts
+     *  az/za/recent (also year/rating, not offered in the UI). */
+    JSONObject vod(Session s,String kind,String category,String catKey,String query,int after,String order)throws Exception {
         if(!kind.equals("movie")&&!kind.equals("series"))throw new IOException("Tipo inválido");
-        return call(s,"catalog/vod-browse","kind",kind,"category",emptyToNull(category),"cat_key",emptyToNull(catKey),"query",query,"offset",Math.max(0,after),"order","az","limit",36,"artwork_thumbs",true,"category_keys",true,"parental_filter",s.parentalFilter());
+        if(!order.matches("az|za|recent"))throw new IOException("Ordenação inválida");
+        return call(s,"catalog/vod-browse","kind",kind,"category",emptyToNull(category),"cat_key",emptyToNull(catKey),"query",query,"offset",Math.max(0,after),"order",order,"limit",36,"artwork_thumbs",true,"category_keys",true,"parental_filter",s.parentalFilter());
     }
     JSONObject live(Session s,String category,String catKey,int after)throws Exception {
-        String path=s.mode.equals("xtream")?"xtream/page":"catalog/page";
-        return call(s,path,"kind","live","category",emptyToNull(category),"cat_key",emptyToNull(catKey),"after",Math.max(0,after),"limit",36,"live_index",true,"artwork_thumbs",true,"parental_filter",s.parentalFilter());
+        return live(s,category,catKey,after,"provider");
+    }
+    /** Ao vivo order: xtream/page accepts provider/az/za (recent is
+     *  rejected for live server-side; az/za need a selected category).
+     *  catalog/page (M3U) has no order parameter, so none is sent and
+     *  the list order is preserved. */
+    JSONObject live(Session s,String category,String catKey,int after,String order)throws Exception {
+        if(!order.matches("provider|az|za"))throw new IOException("Ordenação inválida");
+        if(s.mode.equals("xtream"))
+            return call(s,"xtream/page","kind","live","category",emptyToNull(category),"cat_key",emptyToNull(catKey),"after",Math.max(0,after),"limit",36,"order",order,"live_index",true,"artwork_thumbs",true,"parental_filter",s.parentalFilter());
+        return call(s,"catalog/page","kind","live","category",emptyToNull(category),"cat_key",emptyToNull(catKey),"after",Math.max(0,after),"limit",36,"live_index",true,"artwork_thumbs",true,"parental_filter",s.parentalFilter());
     }
     JSONArray liveCategories(Session s)throws Exception {
         if(s.mode.equals("xtream")){JSONObject d=call(s,"xtream/categories","kind","live","category_keys",true,"parental_filter",s.parentalFilter());return array(d,"categories","items");}
@@ -262,11 +287,14 @@ final class NativeApi {
         }return result;
     }
     JSONObject sports(Session s,String category,String key,int after)throws Exception{
+        return sports(s,category,key,after,"provider");
+    }
+    JSONObject sports(Session s,String category,String key,int after,String order)throws Exception{
         JSONArray groups=sportsCategories(liveCategories(s));JSONObject choice=null;
         for(int n=0;n<groups.length();n++){JSONObject group=groups.optJSONObject(n);if(group!=null&&categoryId(group).equals(category)&&group.optString("cat_key").equals(key)){choice=group;break;}}
         if(choice==null&&groups.length()>0){choice=groups.optJSONObject(0);after=0;}
         if(choice==null)return json("categories",groups,"items",new JSONArray(),"count",0);
-        JSONObject result=live(s,categoryId(choice),choice.optString("cat_key"),after);
+        JSONObject result=live(s,categoryId(choice),choice.optString("cat_key"),after,order);
         result.put("categories",groups);result.put("sports_category",choice);return result;
     }
     JSONObject episodes(Session s,JSONObject item)throws Exception {
