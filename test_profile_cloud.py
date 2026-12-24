@@ -228,3 +228,32 @@ class ProfileCloudTests(unittest.TestCase):
         with server.connect() as db:
             db.execute('UPDATE client_meta SET group_id=? WHERE code=?',(other,b['code']))
         self.assertEqual(self.post('/api/admin/clients',dict(changes,mac_password=secret),admin)[0],403)
+
+    def test_maximo_quatro_perfis_kids_preservado(self):
+        device=self.authorize()
+        state=self.state(device)
+        account=state['account']
+        # Principal implícito conta 1 dos 4: cabem mais 3.
+        changes=[self.change('profile',{'name':'P'+str(i),'avatar':i,
+            **({'kids':True} if i==1 else {})},profile='p'+str(i))
+            for i in (1,2,3)]
+        status,data=self.put(device,account,changes,'PUT')
+        self.assertEqual(status,200,data)
+        self.assertEqual(data['max_profiles'],4)
+        self.assertEqual(data['profiles_total'],4)
+        # Quinto perfil: recusado sem abortar o lote.
+        status,data=self.put(device,account,[
+            self.change('profile',{'name':'Extra','avatar':4},profile='p4')])
+        self.assertEqual(status,200,data)
+        self.assertEqual(data['rejected'][0]['reason'],'profile_limit')
+        self.assertNotIn('p4',[r['profile'] for r in data['records']
+                               if r['kind']=='profile'])
+        # Cliente antigo edita sem kids: infantil é preservado.
+        current=next(r for r in data['records'] if r['profile']=='p1')
+        status,data=self.put(device,account,[
+            self.change('profile',{'name':'Crianças','avatar':2},
+                        profile='p1',base=current['updated_at'])])
+        self.assertEqual(status,200,data)
+        p1=next(r for r in data['records'] if r['profile']=='p1')
+        self.assertTrue(p1['value']['kids'])
+        self.assertEqual(p1['value']['name'],'Crianças')

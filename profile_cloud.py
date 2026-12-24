@@ -11,6 +11,7 @@ import time
 
 from catalog_store import classify
 import credits
+import sub_devices
 from parental_categories import adult_category
 
 PATH='/api/device/profile-cloud'
@@ -186,7 +187,7 @@ def _snapshot(connect,catalog,write=False):
 
 
 def _scope(db,catalog,hashed,version):
-    row=db.execute("SELECT code FROM devices WHERE tokenhash=?",(hashed,)).fetchone()
+    row=db.execute("SELECT code FROM devices WHERE "+sub_devices.TOKEN_MATCH,(hashed,hashed)).fetchone()
     if not row:raise Problem(401,'Dispositivo não registrado')
     code=row['code']
     allowed_device(db,code)
@@ -213,6 +214,7 @@ class _Presence:
     session: str
     binding: str
     expires: float
+    device: str=''
 
 
 def _presence_binding(tokenhash):
@@ -230,11 +232,18 @@ def _presence_peer(db,catalog,device,lease):
                 COALESCE(x.group_id,-1) AS current_cohort
             FROM devices d JOIN profile_cloud_member m ON m.device=d.code
             LEFT JOIN client_meta x ON x.code=d.code WHERE d.code=?""",(device,)).fetchone()
-    if (not authorized or authorized['account']!=lease.account or authorized['cohort']!=authorized['current_cohort']
-            or _presence_binding(authorized['tokenhash'])!=lease.binding):
+    if not authorized or authorized['account']!=lease.account or authorized['cohort']!=authorized['current_cohort']:
+        return False
+    # Sessão do principal ou de um sub ativo dele: o binding precisa
+    # corresponder a um token vigente do cliente.
+    hashes=[authorized['tokenhash']]
+    hashes += [r[0] for r in db.execute(
+        'SELECT tokenhash FROM sub_devices WHERE parent_code=? AND revoked_at IS NULL AND blocked=0',(device,))]
+    matched=next((h for h in hashes if _presence_binding(h)==lease.binding),None)
+    if not matched:
         return False
     try:
-        return _scope(db,catalog,authorized['tokenhash'],lease.version).code==device
+        return _scope(db,catalog,matched,lease.version).code==device
     except Problem:
         return False
 
@@ -270,33 +279,46 @@ def execute_presence(connect,catalog,token,version,rate,body):
             return _presence_result()
         account=membership['account']
         binding=_presence_binding(hashed)
+        sub=sub_devices.by_tokenhash(db,hashed)
+        if sub and action in ('claim','heartbeat'):
+            prow=db.execute("SELECT value FROM profile_cloud_record WHERE account=? AND kind='profile' AND profile=? AND key=''",
+                            (account,profile)).fetchone()
+            pname=pavatar=None
+            if prow:
+                try:
+                    pval=json.loads(prow['value']) or {}
+                    pname,pavatar=pval.get('name'),pval.get('avatar')
+                except (TypeError,ValueError):
+                    pass
+            sub_devices.set_profile(db,sub['id'],profile,pname,pavatar)
+            sub_devices.touch(db,sub['id'],int(time.time()))
         with _PRESENCE_LOCK:
             now=_presence_clock()
             for device in tuple(_PRESENCE):
                 if _PRESENCE[device].expires<=now:
                     del _PRESENCE[device]
-            previous=_PRESENCE.get(scope.code)
+            previous=_PRESENCE.get(binding)
             same=bool(previous and (previous.account,previous.profile,previous.version,previous.session,previous.binding)
                       ==(account,profile,version,session,binding))
             if action=='release':
-                if same:del _PRESENCE[scope.code]
+                if same:del _PRESENCE[binding]
                 return _presence_result()
             if action=='heartbeat':
                 if same:
-                    _PRESENCE[scope.code]=_Presence(account,profile,version,session,binding,now+PRESENCE_TTL)
+                    _PRESENCE[binding]=_Presence(account,profile,version,session,binding,now+PRESENCE_TTL,scope.code)
                 return _presence_result(active=same)
-            peers=[(device,lease) for device,lease in _PRESENCE.items()
-                   if device!=scope.code and lease.account==account and lease.profile==profile][:_PRESENCE_PEERS]
+            peers=[(lease.device,lease) for key,lease in _PRESENCE.items()
+                   if key!=binding and lease.account==account and lease.profile==profile][:_PRESENCE_PEERS]
             active=same
             if action=='claim' and (previous is not None or len(_PRESENCE)<_PRESENCE_LIMIT):
                 # Advisory only: a user's "use anyway" claim is always
                 # recorded independently of devices already on this profile.
-                _PRESENCE[scope.code]=_Presence(account,profile,version,session,binding,now+PRESENCE_TTL)
+                _PRESENCE[binding]=_Presence(account,profile,version,session,binding,now+PRESENCE_TTL,scope.code)
                 active=True
         for device,lease in peers:
             if _presence_peer(db,catalog,device,lease):
                 with _PRESENCE_LOCK:
-                    current=_PRESENCE.get(device)
+                    current=_PRESENCE.get(lease.binding)
                     if (current and current.expires>_presence_clock() and
                         (current.account,current.profile,current.version,current.session,current.binding)==
                         (lease.account,lease.profile,lease.version,lease.session,lease.binding)):
@@ -320,9 +342,13 @@ def _distinct_title(value, secret=()):
 def _value(kind,val):
     if val is None:return None
     if kind=='favorite' and type(val) is bool:return val
-    if kind=='profile' and isinstance(val,dict) and set(val)=={'name','avatar'}:
-        if isinstance(val['name'],str) and 1<=len(val['name'].strip())<=24 and _safe_string(val['name'],24) and type(val['avatar']) is int and 0<=val['avatar']<=31:
-            return {'name':val['name'].strip(),'avatar':val['avatar']}
+    if kind=='profile' and isinstance(val,dict) and {'name','avatar'}<=set(val)<={'name','avatar','kids'}:
+        if isinstance(val['name'],str) and 1<=len(val['name'].strip())<=24 and _safe_string(val['name'],24) and type(val['avatar']) is int and 0<=val['avatar']<=31 and type(val.get('kids',False)) is bool:
+            # kids=True: perfil infantil; a trava é o PIN parental do
+            # cliente (nunca um PIN novo em texto/hash sincronizado).
+            out={'name':val['name'].strip(),'avatar':val['avatar']}
+            if 'kids' in val:out['kids']=val['kids']
+            return out
     if kind=='settings' and isinstance(val,dict) and val and set(val)<=set(_PREFS):
         if all(type(v) is type(_PREFS[k][0]) and v in _PREFS[k] for k,v in val.items()):return val
     if kind=='progress' and isinstance(val,dict) and {'position','duration'}<=set(val)<= {'position','duration','completed'}:
@@ -562,7 +588,7 @@ def execute(connect,catalog,token,version,rate,body=None):
         binding=db.execute("SELECT account FROM profile_cloud_member WHERE device=?",(current.code,)).fetchone()
         if current!=scope or not binding or binding['account']!=account:
             raise Problem(409,'Conta ou lista alterada; sincronize novamente')
-        conflicts=[]
+        conflicts=[];rejected=[]
         for kind,profile,key,val,base,ref,legacy_key in prepared:
             args=(account,kind,profile,key)
             old=db.execute("SELECT * FROM profile_cloud_record WHERE account=? AND kind=? AND profile=? AND key=?",args).fetchone()
@@ -587,11 +613,28 @@ def execute(connect,catalog,token,version,rate,body=None):
             if kind!='profile' and (profile_row and profile_row['value']=='null' or not profile_row and profile!='principal'):
                 conflicts.append({'kind':kind,'profile':profile,'key':key})
                 continue
+            if kind=='profile' and isinstance(val,dict) and 'kids' not in val and old and old['value']!='null':
+                # Cliente antigo editando nome/avatar não apaga o
+                # perfil infantil já configurado.
+                try:val=dict(val,kids=bool(json.loads(old['value']).get('kids')))
+                except (TypeError,ValueError,AttributeError):val=dict(val,kids=False)
+            elif kind=='profile' and isinstance(val,dict) and 'kids' not in val:
+                val=dict(val,kids=False)
             if old and json.loads(old['value'])==val:
                 continue
+            if kind=='profile' and val is not None and not (old and old['value']!='null'):
+                ids={r[0] for r in db.execute(
+                    "SELECT profile FROM profile_cloud_record WHERE account=? AND kind='profile' AND value!='null'",(account,))}
+                total=len(ids)+(0 if 'principal' in ids else 1)
+                if profile not in ids and profile!='principal' and total>=sub_devices.MAX_PROFILES:
+                    # Não aborta o lote: o 5º perfil é recusado e o
+                    # cliente recebe o motivo para mostrar ao usuário.
+                    rejected.append({'kind':kind,'profile':profile,
+                        'reason':'profile_limit','max':sub_devices.MAX_PROFILES,
+                        'message':'Limite de 4 perfis por cliente atingido. Exclua um perfil para criar outro.'})
+                    continue
             if not old and (db.execute("SELECT COUNT(*) FROM profile_cloud_record WHERE account=?",(account,)).fetchone()[0]>=_LIMIT or
-                            db.execute("SELECT COUNT(*) FROM profile_cloud_record WHERE account=? AND profile=?",(account,profile)).fetchone()[0]>=_PER_PROFILE or
-                            kind=='profile' and db.execute("SELECT COUNT(*) FROM profile_cloud_record WHERE account=? AND kind='profile' AND value!='null'",(account,)).fetchone()[0]>=12):
+                            db.execute("SELECT COUNT(*) FROM profile_cloud_record WHERE account=? AND profile=?",(account,profile)).fetchone()[0]>=_PER_PROFILE):
                 raise Problem(409,'Limite de registros da nuvem atingido')
             stamp=max(time.time_ns()//1_000_000,old['updated_at']+1 if old else 0)
             db.execute("""INSERT INTO profile_cloud_record(account,kind,profile,key,value,reference,updated_at) VALUES (?,?,?,?,?,?,?)
@@ -621,4 +664,10 @@ def execute(connect,catalog,token,version,rate,body=None):
                 if item is None and rec['value'] is not None:continue
                 if item is not None:rec['item']=item
             records.append(rec)
-    return {'account':account,'records':records,'conflicts':conflicts}
+    profile_ids=[r['profile'] for r in records if r['kind']=='profile' and r['value'] is not None]
+    total_profiles=len(set(profile_ids))+(0 if 'principal' in profile_ids else 1)
+    excess=sorted(set(profile_ids))[sub_devices.MAX_PROFILES:] if total_profiles>sub_devices.MAX_PROFILES else []
+    return {'account':account,'records':records,'conflicts':conflicts,
+            'rejected':rejected if body is not None else [],
+            'max_profiles':sub_devices.MAX_PROFILES,
+            'profiles_total':total_profiles,'profiles_excess':excess}

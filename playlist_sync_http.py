@@ -5,6 +5,7 @@ import sqlite3
 
 from catalog_jobs import is_catalog_storage_pressure
 from xtream_sync import lookup_summary
+import sub_devices
 
 
 _LABELS = {
@@ -358,8 +359,8 @@ def sync_post(handler, path, body, connect, catalog, financial_blocked, digest):
     with connect() as db:
         current = db.execute(
             """SELECT d.code,d.expires,d.blocked,COALESCE(m.archived,0) AS archived
-               FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE d.tokenhash=?""",
-            (digest(token),),
+               FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE """+sub_devices.TOKEN_MATCH_D,
+            (digest(token),digest(token)),
         ).fetchone()
         if not current:
             return handler.send(401, {'error': 'Dispositivo não registrado'}, headers=headers)
@@ -368,6 +369,9 @@ def sync_post(handler, path, body, connect, catalog, financial_blocked, digest):
             return handler.send(403, {'error': 'Dispositivo sem licença ativa'}, headers=headers)
     start = path.endswith('/start')
     refresh = start and body.get('refresh') is True
+    with connect() as db:
+        if sub_devices.by_tokenhash(db,digest(token)):
+            refresh=False
     handler.require_api_rate('sync',code)
     if refresh:
         handler.require_api_rate('sync_refresh')

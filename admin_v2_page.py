@@ -238,6 +238,30 @@ button.danger{color:var(--red);border-color:#75465c;background:#362332}
 @media(max-width:700px){.monitoringRow{grid-template-columns:minmax(0,1fr);gap:10px}.monitoringMeta{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}.monitoringMeta>div{padding:7px}.monitoringMeta dd{font-size:.85rem}.monitoringTotalBox{padding:8px 11px}.monitoringTotalBox strong{font-size:1.4rem}}
 @media(prefers-reduced-motion:reduce){.monitoringDot{animation:none}}
 
+/* Sub-dispositivos e perfis do cliente (até 4 + 4, sem crédito extra). */
+.subCard{background:radial-gradient(ellipse at 0 0,#33255c 0,transparent 55%),linear-gradient(150deg,#1d1a2c,#14131d 75%);border-color:#4d3d6e}
+.subSlots{display:flex;gap:6px;align-items:center}
+.subSlot{width:26px;height:8px;border-radius:999px;background:#2b2742;border:1px solid #453a66}
+.subSlot[data-on="true"]{background:linear-gradient(90deg,#7c4dff,#c39bff);border-color:#8f6fe8;box-shadow:0 0 10px #9d6bff55}
+.subGrid{display:grid;gap:10px;margin-top:14px}
+.subRow{display:grid;gap:8px;padding:13px 14px;border:1px solid #3b3450;border-radius:14px;background:#151422;min-width:0}
+.subRow[data-online="true"]{border-left:3px solid #3ddc97}
+.subRow[data-blocked="true"]{opacity:.72;border-left:3px solid var(--red)}
+.subHead{display:flex;align-items:center;gap:11px;min-width:0;flex-wrap:wrap}
+.subAvatar{flex:0 0 auto;width:42px;height:42px;border-radius:50%;display:grid;place-items:center;font-weight:800;color:#fff;background:linear-gradient(140deg,#7c4dff,#b388ff)}
+.subWho{display:grid;gap:1px;min-width:0;flex:1}
+.subWho b{overflow-wrap:anywhere}
+.subMeta{display:flex;gap:6px;flex-wrap:wrap}
+.subMeta span{border:1px solid #453a66;border-radius:999px;padding:2px 9px;background:#1e1a30;font-size:.74rem;color:#d9ccf5;overflow-wrap:anywhere}
+.subWatching{font-size:.88rem;color:#e9e2f7;overflow-wrap:anywhere}
+.subActions{display:flex;gap:8px;flex-wrap:wrap}
+.subActions button{min-height:40px}
+.profileRow{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.profileChip{display:flex;align-items:center;gap:8px;border:1px solid #453a66;border-radius:999px;padding:5px 13px 5px 6px;background:#1e1a30}
+.profileChip .subAvatar{width:30px;height:30px;font-size:.82rem}
+@media(max-width:700px){.subActions button{flex:1}}
+@media(prefers-reduced-motion:reduce){.subSlot{box-shadow:none}}
+
 """
 
 BODY = """
@@ -763,7 +787,7 @@ function clientCard(d){
   '<div class="clientFacts"><div class="clientMacFact"><small>MAC DO APARELHO</small><div><b class="mono">'+esc(mac(d))+'</b>'+btn('Copiar','data-client-action="copy-mac" class="copyMac" aria-label="Copiar MAC"')+'</div></div>'+
   '<div><small>LISTAS</small><b class="clientListNumber" data-client-lists>'+esc(count)+'</b></div>'+
   '<div><small>APLICATIVO / SISTEMA</small><b>'+esc(detailPlatform(d))+'</b>'+(d.platform_observed_at?'<small title="Plataforma informada em sessão autenticada">'+esc(date(d.platform_observed_at))+'</small>':'')+'</div></div>'+
-  '<div class="clientValidity"><small>Validade: '+esc(date(d.expires))+'</small>'+(d.category==='trial'?'<span class="badge" data-status="active">Teste grátis</span>':'')+(soon(d)?'<span class="badge" data-status="soon">A vencer</span>':'')+'</div>'+
+  '<div class="clientValidity"><small>Validade: '+esc(date(d.expires))+'</small>'+(Number(d.sub_count)>0?'<span class="badge" data-status="active">'+num(d.sub_count)+'/'+num(d.max_sub_devices||4)+' sub-dispositivos'+(Number(d.sub_online)>0?' · '+num(d.sub_online)+' online':'')+'</span>':'')+(d.category==='trial'?'<span class="badge" data-status="active">Teste grátis</span>':'')+(soon(d)?'<span class="badge" data-status="soon">A vencer</span>':'')+'</div>'+
   '<div class="clientPrimaryActions"><button type="button" class="primary premiumEdit" data-client-action="detail" aria-label="Editar cliente">'+editIcon+' Editar cliente</button>'+
   '<button type="button" class="clientTrashAction" data-client-action="archive" aria-label="Excluir cliente" title="Mover para lixeira">'+trashIcon+'</button></div>'+
   '<div class="clientQuickActions">'+btn('Renovar','data-client-action="renew"')+btn('Listas','data-client-action="m3u"')+btn('Mensagem','data-client-action="whatsapp"')+'</div></article>';
@@ -902,6 +926,7 @@ function clientDetailMarkup(d){
  '<section class="card detailSection" id="detailLoginAlias"><div class="sectionHead"><h2>Login do cliente</h2></div>'+
  '<p class="subtle">Opcional: crie um usuário e senha de login próprios para este cliente (ex.: doctor123). Os dados reais da lista não mudam e não são mostrados no aplicativo.</p>'+
  '<div id="loginAliasBody" aria-live="polite"><p>Carregando login…</p></div></section>'+
+ '<section class="card detailSection subCard" id="detailSubDevices"><div class="sectionHead"><div><span class="sectionLabel">APARELHOS DA FAMÍLIA</span><h2>Sub-dispositivos e perfis</h2><p class="subtle">Até 4 aparelhos extras e 4 perfis por cliente, sem crédito adicional. As telas simultâneas do provedor continuam respeitadas.</p></div></div><div id="subDevicesBody" aria-live="polite"><p>Carregando aparelhos…</p></div></section>'+
  '<section class="card detailSection" id="detailApp">'+clientAppMarkup(d)+'</section></div>'+
  '<section class="card detailSection playlistSection"><div class="sectionHead"><div><span class="sectionLabel">CONTEÚDO</span><h2>Listas de reprodução <span id="detailPlaylistCount" class="badge" hidden></span></h2><p class="subtle">Gerencie as listas vinculadas ao aparelho.</p></div>'+btn('+ Adicionar lista','id="detailAddPlaylist"',true)+'</div>'+
  '<div class="playlistPrivacy"><span aria-hidden="true">◈</span><small>Por segurança, as URLs atuais não são exibidas. Você pode substituir uma lista sem apagar a versão válida durante a importação.</small></div>'+
@@ -1019,6 +1044,71 @@ function bindLoginAlias(d){
  api('login-alias',{action:'get',code:d.code}).then(draw)
   .catch(e=>{if(body.isConnected)body.innerHTML='<p class="subtle">'+esc(e.message)+'</p>'});
 }
+function bindSubDevices(d){
+ const body=$('subDevicesBody');if(!body)return;
+ const kindLabel={live:'Ao vivo',movie:'Filme',series:'Série',vod:'Filme/Série'};
+ const stateLabel={playing:'assistindo',paused:'pausado',buffering:'carregando',stopped:'parado'};
+ const initial=n=>esc(String(n||'?').trim().slice(0,1).toUpperCase()||'?');
+ const draw=info=>{
+  if(!body.isConnected)return;
+  const subs=info.sub_devices||[],maxSub=info.max_sub_devices||4,maxProf=info.max_profiles||4;
+  const profiles=info.profiles||[],profilesTotal=info.profiles_total??profiles.length;
+  const slots=Array.from({length:maxSub},(_,i)=>'<span class="subSlot" data-on="'+(i<subs.length)+'" aria-hidden="true"></span>').join('');
+  const rows=subs.map(s=>{
+   const w=s.watching;
+   const watch=w?('<p class="subWatching">'+(s.online?'● ':'')+esc(kindLabel[w.kind]||w.kind||'Conteúdo')+' · <strong>'+esc(w.title||w.series_title||'')+'</strong>'+
+    (w.season?' · T'+num(w.season)+' E'+num(w.episode||0):'')+' · '+esc(stateLabel[w.state]||w.state||'')+
+    (w.watching_seconds?' · há '+num(Math.max(1,Math.round(w.watching_seconds/60)))+' min':'')+'</p>'):'';
+   return '<article class="subRow" data-online="'+!!s.online+'" data-blocked="'+!!s.blocked+'">'+
+    '<div class="subHead"><span class="subAvatar" aria-hidden="true">'+initial((s.profile&&s.profile.name)||s.name)+'</span>'+
+    '<div class="subWho"><b>'+esc(s.name)+'</b><small class="mono">'+esc(s.mac)+'</small></div>'+
+    '<span class="badge" data-status="'+(s.blocked?'blocked':s.online?'active':'pending')+'">'+(s.blocked?'Bloqueado':s.online?'Online agora':'Offline')+'</span></div>'+
+    '<div class="subMeta">'+
+    ((s.profile&&s.profile.name)?'<span>Perfil: '+esc(s.profile.name)+'</span>':'<span>Sem perfil em uso</span>')+
+    (s.platform?'<span>'+esc(s.platform)+'</span>':'')+
+    (s.app_version?'<span>App '+esc(s.app_version)+'</span>':'')+
+    '<span>Último acesso: '+esc(time(s.last_seen_at)||'—')+'</span>'+
+    '<span>Desde '+esc(time(s.created_at)||'—')+'</span></div>'+watch+
+    '<div class="subActions">'+
+    btn('Renomear','data-sub-action="rename" data-sub-id="'+esc(s.id)+'"')+
+    btn(s.blocked?'Desbloquear':'Bloquear','data-sub-action="'+(s.blocked?'unblock':'block')+'" data-sub-id="'+esc(s.id)+'"')+
+    btn('Remover','data-sub-action="revoke" data-sub-id="'+esc(s.id)+'" class="dangerAction"')+
+    '</div></article>';
+  }).join('');
+  const profileChips=profiles.map(p=>'<span class="profileChip"><span class="subAvatar" aria-hidden="true">'+initial(p.name)+'</span><b>'+esc(p.name)+'</b>'+(p.kids?'<small>Infantil · PIN</small>':'')+'</span>').join('');
+  body.innerHTML=
+   '<div class="subHead"><div class="subSlots" role="img" aria-label="'+subs.length+' de '+maxSub+' vagas usadas">'+slots+'</div>'+
+   '<b>'+subs.length+'/'+maxSub+' sub-dispositivos</b><small class="subtle">'+(maxSub-subs.length>0?(maxSub-subs.length)+' vaga(s) livre(s): o cliente entra em outro aparelho com o mesmo login e ele vira sub-dispositivo automaticamente.':'Todas as vagas em uso. Remova um aparelho para liberar outra vaga.')+'</small></div>'+
+   '<div class="subGrid">'+(rows||'<div class="monitoringEmpty"><strong>Nenhum sub-dispositivo ainda</strong><small>Quando o cliente entrar com o mesmo login em outro aparelho, ele aparece aqui — sem gastar crédito.</small></div>')+'</div>'+
+   '<h3 style="margin-top:18px">Perfis do aplicativo · '+profilesTotal+'/'+maxProf+'</h3>'+
+   '<div class="profileRow">'+(profileChips||'<span class="subtle">Nenhum perfil criado no aplicativo ainda.</span>')+'</div>'+
+   '<p class="subtle">Favoritos e progresso são por perfil e sincronizam entre o aparelho principal e os sub-dispositivos. Perfil infantil usa o PIN parental do cliente.</p>'+
+   '<p id="subDevicesStatus" role="status" aria-live="polite"></p>';
+  for(const b of body.querySelectorAll('[data-sub-action]')){
+   b.onclick=()=>{
+    const id=b.dataset.subId,action=b.dataset.subAction;
+    const sub=subs.find(x=>x.id===id);
+    let payload={action,code:d.code,sub_id:id};
+    if(action==='rename'){
+     const name=prompt('Novo nome deste aparelho:',sub?sub.name:'');
+     if(name===null)return;
+     if(!name.trim()){tell('Informe um nome.');return}
+     payload.name=name.trim();
+    }
+    if(action==='block'&&!confirm('Bloquear '+(sub?sub.name:'este aparelho')+'? A sessão dele cai na hora e ele só volta se você desbloquear e o cliente entrar de novo.'))return;
+    if(action==='revoke'&&!confirm('Remover '+(sub?sub.name:'este aparelho')+'? A vaga é liberada e ele precisará entrar de novo com o login do cliente para voltar.'))return;
+    busyButton(b,async()=>{
+     const data=await api('sub-devices',payload);
+     draw(data);
+     tell(action==='rename'?'Aparelho renomeado.':action==='block'?'Aparelho bloqueado.':action==='unblock'?'Aparelho desbloqueado.':'Aparelho removido; vaga liberada.');
+    }).catch(err=>{const st=$('subDevicesStatus');if(st)st.textContent=err.message;tell(err.message)});
+   };
+  }
+ };
+ api('sub-devices',{action:'get',code:d.code}).then(draw)
+  .catch(e=>{if(body.isConnected)body.innerHTML='<p class="subtle">'+esc(e.message)+'</p>'});
+}
+
 function drawClientDetail(d){
  $('currentPage').textContent='Ficha do cliente';
  $('page').innerHTML=clientDetailMarkup(d);
@@ -1053,6 +1143,7 @@ function drawClientDetail(d){
  $('detailName').oninput=()=>$('detailName').setCustomValidity('');
  bindClientApp(d);
  bindLoginAlias(d);
+ bindSubDevices(d);
  $('detailAddPlaylist').onclick=()=>addClientPlaylist(d);
  bindDnsMigration(d);
  const list=$('detailPlaylists');
