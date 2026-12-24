@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
 from urllib.parse import urljoin, urlsplit, parse_qs
 from catalog_jobs import validate_url
+import provider_http_profiles as http_profiles
 
 
 PREFIX='/api/device/tv-media/'
@@ -102,7 +103,8 @@ def range_bounds(value):
     if end<start or end-start+1>MAX_RANGE:raise ValueError('Intervalo de mídia excede o limite')
     return start,end
 
-def public_addresses(host,port,resolve=None):
+def public_addresses_list(host,port,resolve=None):
+    """Todos os IPs públicos validados (fallback IPv4/IPv6 pinado)."""
     resolve=resolve or socket.getaddrinfo
     try:
         addresses=resolve(host,port,type=socket.SOCK_STREAM)
@@ -118,7 +120,25 @@ def public_addresses(host,port,resolve=None):
             ip in ipaddress.ip_network('64:ff9b::/96') or
             ip in ipaddress.ip_network('64:ff9b:1::/48')) for ip in ips):
         raise ValueError('Origem de mídia não pública')
-    return str(ips[0])
+    seen=[]
+    for ip in ips:
+        if str(ip) not in seen:seen.append(str(ip))
+    return seen
+
+
+def public_addresses(host,port,resolve=None):
+    return public_addresses_list(host,port,resolve)[0]
+
+
+_ORIGINAL_PUBLIC_ADDRESSES=public_addresses
+
+
+def _resolve_ips(host,port):
+    # Seam histórico de testes injeta public_addresses; em produção a
+    # lista completa dá fallback IPv4/IPv6 pinado.
+    if public_addresses is not _ORIGINAL_PUBLIC_ADDRESSES:
+        return [public_addresses(host,port)]
+    return public_addresses_list(host,port)
 
 def response_range(status,headers,start,end):
     """Prove the exact response range; reject full-body or compressed replies."""
@@ -556,10 +576,11 @@ def rewrite_manifest(data,base,register):
     return result
 
 class OriginFailure(ValueError):
-    def __init__(self,code,status=None,retry_after=0):
+    def __init__(self,code,status=None,retry_after=0,profiles_tried=None):
         self.code=code
         self.status=status
         self.retry_after=retry_after
+        self.profiles_tried=http_profiles.sanitize_tried(profiles_tried)
         super().__init__(code)
 
 def retry_after_seconds(headers, now=None):
@@ -710,7 +731,8 @@ SEGMENT_CONNECTIONS=SegmentConnections()
 @contextlib.contextmanager
 def upstream(url,range_header=None,*,progressive=False,live=False,is_segment=False,on_socket=None,off_socket=None,native=False,method='GET'):
     """Follow only explicit bounded redirects, revalidating and pinning public DNS at every hop.
-    Never forward cookies, authorization, referrer or the original URL to a different host.
+    Never forward authorization, referrer or the original URL to a different host;
+    provider cookies only return to the exact origin that set them.
     TLS downgrade is forbidden.
     """
     conn=None
@@ -719,44 +741,74 @@ def upstream(url,range_header=None,*,progressive=False,live=False,is_segment=Fal
     current=url
     pool_key=None
     complete=False
+    # Mesmo perfil/cache do catálogo neste host; 406/403-WAF cascata,
+    # 429 nunca. Cookie só volta para a origem que o setou.
+    profile_order=http_profiles.cascade_order(url)
+    profile_index=0;profiles_tried=[];hop=0
     try:
-        for hop in range(4):
+        for _round in range(32):
             try:u,port=validate_url(current)
             except ValueError:raise OriginFailure('INVALID_TARGET') from None
-            try:ip=public_addresses(u.hostname,port)
+            try:ips=_resolve_ips(u.hostname,port)
             except ValueError:raise OriginFailure('DNS_OR_NONPUBLIC') from None
-            pool_key=(u.scheme,u.hostname,port,ip) if is_segment and method=='GET' else None
-            conn=SEGMENT_CONNECTIONS.take(pool_key) if pool_key else None
-            if conn is None:
-                conn=(http.client.HTTPSConnection(u.hostname,port,timeout=ORIGIN_TIMEOUT,context=ssl.create_default_context())
-                      if u.scheme=='https' else http.client.HTTPConnection(u.hostname,port,timeout=ORIGIN_TIMEOUT))
-            else:
-                opened=conn.sock
-                if on_socket:on_socket(opened)
-            def connect_pinned(address,timeout=None,source_address=None):
-                nonlocal opened
-                opened=socket.create_connection((ip,port),CONNECT_TIMEOUT,source_address)
-                opened.settimeout(LIVE_START_TIMEOUT if live or is_segment else ORIGIN_TIMEOUT)
-                low_latency_socket(opened)
-                if on_socket:on_socket(opened)
-                return opened
-            conn._create_connection=connect_pinned
-            if on_socket and u.scheme=='https' and conn.sock is None:
-                connect_tls=conn.connect
-                def track_tls():
-                    nonlocal opened
-                    raw=opened
-                    connect_tls()
-                    # wrap_socket detaches the raw socket; retain the TLS socket.
-                    if opened is not None and off_socket:off_socket(opened)
-                    opened=conn.sock
-                    on_socket(opened)
-                conn.connect=track_tls
-            headers={'Accept':'*/*','Accept-Encoding':'identity','User-Agent':'WhoVision-Media/1.0','Connection':'keep-alive' if live or is_segment else 'close'}
+            profile_name=profile_order[profile_index]
+            headers=http_profiles.headers_for(
+                profile_name,current_user_agent='WhoVision-Media/1.0',
+                current_encoding='identity',allow_encoding=(),
+                current_connection='keep-alive' if live or is_segment else 'close',
+                cookie=http_profiles.MEMORY.cookie_header(http_profiles.origin_key(current)))
             if range_header:
                 headers['Range']=range_header
-            conn.request(method,(u.path or '/')+('?' + u.query if u.query else ''),headers=headers)
-            response=conn.getresponse()
+            response=None;last_error=None
+            # Fallback IPv4/IPv6: cada IP já validado público e pinado;
+            # falha de conexão no primeiro (AAAA morto) tenta o próximo
+            # com o mesmo perfil, sem trocar host/porta.
+            for ip in ips[:4]:
+                pool_key=(u.scheme,u.hostname,port,ip,profile_name) if is_segment and method=='GET' else None
+                conn=SEGMENT_CONNECTIONS.take(pool_key) if pool_key else None
+                pooled=conn is not None
+                if conn is None:
+                    conn=(http.client.HTTPSConnection(u.hostname,port,timeout=ORIGIN_TIMEOUT,context=ssl.create_default_context())
+                          if u.scheme=='https' else http.client.HTTPConnection(u.hostname,port,timeout=ORIGIN_TIMEOUT))
+                else:
+                    opened=conn.sock
+                    if on_socket:on_socket(opened)
+                def connect_pinned(address,timeout=None,source_address=None,ip=ip):
+                    nonlocal opened
+                    opened=socket.create_connection((ip,port),CONNECT_TIMEOUT,source_address)
+                    opened.settimeout(LIVE_START_TIMEOUT if live or is_segment else ORIGIN_TIMEOUT)
+                    low_latency_socket(opened)
+                    if on_socket:on_socket(opened)
+                    return opened
+                conn._create_connection=connect_pinned
+                if on_socket and u.scheme=='https' and conn.sock is None:
+                    connect_tls=conn.connect
+                    def track_tls(connect_tls=connect_tls):
+                        nonlocal opened
+                        raw=opened
+                        connect_tls()
+                        if opened is not None and off_socket:off_socket(opened)
+                        opened=conn.sock
+                        on_socket(opened)
+                    conn.connect=track_tls
+                try:
+                    conn.request(method,(u.path or '/')+('?' + u.query if u.query else ''),headers=headers)
+                    response=conn.getresponse()
+                    break
+                except (OSError,http.client.HTTPException) as error:
+                    last_error=error
+                    conn.close();conn=None
+                    if opened is not None and off_socket:off_socket(opened)
+                    opened=None
+                    if pooled or isinstance(error,ssl.SSLError):raise
+                    continue
+            if response is None:
+                if last_error is not None:raise last_error
+                raise OriginFailure('ORIGIN_IO')
+            try:_set_cookies=response.msg.get_all('Set-Cookie')
+            except Exception:_set_cookies=None
+            if isinstance(_set_cookies,(list,tuple)):
+                http_profiles.MEMORY.store_cookies(http_profiles.origin_key(current),_set_cookies)
             if response.status in (301,302,303,307,308):
                 locations=[v for k,v in response.getheaders() if k.lower()=='location']
                 if hop==3 or len(locations)!=1 or not locations[0] or len(locations[0])>4000 or any(c.isspace() or ord(c)<32 for c in locations[0]):
@@ -768,7 +820,17 @@ def upstream(url,range_header=None,*,progressive=False,live=False,is_segment=Fal
                     raise OriginFailure('TLS_DOWNGRADE',response.status)
                 response.close();conn.close();conn=None
                 if opened is not None and off_socket:off_socket(opened)
-                opened=None;current=target
+                opened=None;current=target;hop+=1
+                continue
+            if (http_profiles.should_cascade(response.status,response.getheader)
+                    and profile_index+1<len(profile_order)):
+                profiles_tried.append(profile_name)
+                http_profiles.MEMORY.invalidate(http_profiles.origin_key(current),profile_name)
+                http_profiles.MEMORY.invalidate(http_profiles.origin_key(url),profile_name)
+                response.close();conn.close();conn=None;response=None
+                if opened is not None and off_socket:off_socket(opened)
+                opened=None;current=url;hop=0;profile_index+=1
+                time.sleep(.15)
                 continue
             raw=response.getheaders()
             if response.status==429:
@@ -787,7 +849,8 @@ def upstream(url,range_header=None,*,progressive=False,live=False,is_segment=Fal
                 yield response,current
                 return
             if response.status not in (200,206):
-                raise OriginFailure('UPSTREAM_STATUS',response.status)
+                raise OriginFailure('UPSTREAM_STATUS',response.status,
+                                    profiles_tried=profiles_tried+[profile_name])
             if range_header and progressive:
                 try:progressive_range(response,range_header,native=native)
                 except ValueError:raise OriginFailure('PROGRESSIVE_RANGE',response.status) from None
@@ -798,10 +861,13 @@ def upstream(url,range_header=None,*,progressive=False,live=False,is_segment=Fal
                 except ValueError:raise OriginFailure('MEDIA_RANGE',response.status) from None
             elif response.status!=200:
                 raise OriginFailure('UNEXPECTED_PARTIAL',response.status)
+            http_profiles.MEMORY.remember(http_profiles.origin_key(current),profile_name)
+            http_profiles.MEMORY.remember(http_profiles.origin_key(url),profile_name)
             if live and opened is not None:response._wv_live_socket=opened
             yield response,current
             complete=True
             return
+        raise OriginFailure('ORIGIN_IO')
     except PermissionError:raise
     except ssl.SSLError:
         raise OriginFailure('TLS_FAILURE') from None

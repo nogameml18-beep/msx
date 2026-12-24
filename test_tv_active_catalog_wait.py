@@ -118,10 +118,15 @@ class ActiveCatalogWaitTests(unittest.TestCase):
                 page.keyboard.press('ArrowDown')
                 expect(form.get_by_role('button',name='Entrar')).to_be_focused()
                 page.keyboard.press('Enter')
-                expect(form.get_by_role('status')).to_contain_text('Não foi possível conectar')
+                expect(form.get_by_role('status')).to_contain_text('O provedor recusou o usuário ou a senha')
                 self.assertEqual(seen,[dict(token=device['token'],provider='provedor-de-teste',
                                             username='cliente-de-teste',password='senha-ficticia')])
+                expect(fields[0]).to_have_value('provedor-de-teste')
+                expect(fields[1]).to_have_value('cliente-de-teste')
                 expect(fields[2]).to_have_value('')
+                expect(fields[2]).to_be_focused()
+                page.keyboard.press('ArrowDown')
+                expect(form.get_by_role('button',name='Tentar novamente')).to_be_focused()
                 page.keyboard.press('ArrowDown')
                 expect(page.locator('#check')).to_be_focused()
                 with page.expect_response('**/api/device/status?*'):

@@ -410,8 +410,11 @@ class OpenXmltv(unittest.TestCase):
         self.assertGreaterEqual(seen['seconds'], 60)
         self.assertGreaterEqual(seen['max_wait'], 20)
 
-    def test_403_retry_outro_ua(self):
-        uas = []
+    def test_403_cascata_fica_no_open_catalog(self):
+        # A cascata de perfis (406/403-WAF) roda dentro de open_catalog,
+        # com o mesmo cache do catálogo/login; _open_xmltv não repete a
+        # cascata inteira nem força UA próprio.
+        seen = []
 
         class FakeTransport:
             def __init__(self, connect, opener, max_wait=None):
@@ -419,17 +422,16 @@ class OpenXmltv(unittest.TestCase):
 
             @contextlib.contextmanager
             def open(self, url, **kwargs):
-                uas.append(kwargs.get('user_agent'))
-                if len(uas) == 1:
-                    raise cj.CatalogHTTPStatus(403)
-                yield io.BytesIO(b'<tv/>')
+                seen.append(kwargs)
+                raise cj.CatalogHTTPStatus(403)
+                yield
         jobs = self.jobs()
         with mock.patch.object(cj, 'SyncTransport', FakeTransport):
-            with jobs._open_xmltv(URL) as stream:
-                self.assertEqual(stream.read(), b'<tv/>')
-        self.assertEqual(len(uas), 2)
-        self.assertNotEqual(uas[0], uas[1])
-        self.assertTrue(all(uas))
+            with self.assertRaises(cj.CatalogHTTPStatus):
+                with jobs._open_xmltv(URL) as stream:
+                    stream.read()
+        self.assertEqual(len(seen), 1)
+        self.assertNotIn('user_agent', seen[0])
 
     def test_encoding_nao_suportada_retry_identity(self):
         seen = []

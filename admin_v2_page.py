@@ -683,6 +683,38 @@ function managePlaylists(d){
  $('addClientPlaylist').onclick=()=>addClientPlaylist(d);
  bindPlaylistRows(d,list,()=>list.isConnected&&dialog.open);
 }
+function attemptedProfilesText(r){
+ // Perfis de requisição tentados (ex.: UA/Accept) quando o backend
+ // fornecer (attempted_profiles ou failure_attempts[].profile); sem o
+ // campo, a causa fica exatamente como antes. Só rótulos curtos de
+ // perfil passam: URL, credencial ou texto livre nunca são exibidos.
+ if(!r||/perfis tentados/i.test(String(r.failure_reason||'')))return '';
+ const raw=[r.attempted_profiles,r.profiles_tried,r.request_profiles,
+   r.attempted_request_profiles,r.failure_profiles].find(Array.isArray)
+  ||(Array.isArray(r.failure_attempts)
+     ?r.failure_attempts.map(a=>a&&(a.profile||a.request_profile||a.profile_name)):[]);
+ const labels={vlc:'VLC',libvlc:'VLC',browser:'navegador',navegador:'navegador',
+  android:'Android',android_tv:'Android TV','android-tv':'Android TV',
+  smart_tv:'Smart TV','smart-tv':'Smart TV',msx:'Media Station X',
+  xtream:'Xtream',m3u:'M3U',curl:'curl',generic:'genérico',generico:'genérico',
+  mobile:'mobile',desktop:'desktop',fire_tv:'Fire TV','fire-tv':'Fire TV',
+  webos:'webOS',tizen:'Tizen',okhttp:'OkHttp',exoplayer:'ExoPlayer',
+  ffmpeg:'FFmpeg',hls:'HLS',mpegts:'MPEG-TS',player:'player',tv:'TV'};
+ const seen=new Set(),out=[];
+ for(const item of raw){
+  const value=typeof item==='string'?item
+   :item&&(item.profile||item.request_profile||item.profile_name||item.name||item.id||item.label);
+  if(typeof value!=='string')continue;
+  const key=value.trim().toLowerCase();
+  if(!/^[a-z][a-z0-9_-]{1,31}$/.test(key))continue;
+  if(/password|senha|username|usuario|token|secret/.test(key))continue;
+  const label=labels[key]||(/(vlc|browser|navegador|android|smart|msx|xtream|m3u|curl|generic|generico|mobile|desktop|fire|webos|tizen|okhttp|exoplayer|ffmpeg|hls|mpegts|player|accept|header|_tv|-tv|^tv)/.test(key)
+   ?key.replace(/[_-]+/g,' '):null);
+  if(label&&!seen.has(label)){seen.add(label);out.push(label)}
+  if(out.length>=8)break;
+ }
+ return out.length?' Perfis tentados: '+out.join(', ')+'.':'';
+}
 function bindPlaylistRows(d,list,alive,inline=false){
  let readTimer=0,inFlight=false,lastRows='',queuedReload=false;
  function countdown(){
@@ -715,7 +747,7 @@ function bindPlaylistRows(d,list,alive,inline=false){
    (Number.isSafeInteger(r.processed)&&r.processed>0?' · '+num(r.processed)+' itens':Number.isSafeInteger(r.count)&&r.count>0?' · '+num(r.count)+' itens':'')+'</small>'+
    (inline&&r.mode?'<p><small>Formato: '+esc(r.mode==='xtream'?'Xtream':r.mode==='m3u'?'M3U':r.mode)+'</small></p>':'')+
    (r.playlist_rev?'<p><small>Revisão: '+esc(r.playlist_rev)+'</small></p>':'')+
-   (r.state==='failed'?'<p><small>'+esc(r.failure_reason||'Não foi possível validar a lista')+'<span data-wait></span></small></p>':'')+
+   (r.state==='failed'?'<p><small>'+esc((r.failure_reason||'Não foi possível validar a lista')+attemptedProfilesText(r))+'<span data-wait></span></small></p>':'')+
    '<div class="inline playlistActions">'+
    (inline?btn('Substituir URL','data-replace-playlist="'+i+'"')+(r.id!==d.code?btn('Renomear','data-rename-playlist="'+i+'"'):''):'')+
    (r.state==='failed'&&r.retry_job_id?btn('Reimportar','data-retry-playlist="'+i+'" data-retry-until="'+

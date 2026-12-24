@@ -11,7 +11,8 @@ import uuid
 import unicodedata
 from contextlib import contextmanager, suppress
 from functools import lru_cache
-from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit
+from urllib.parse import parse_qsl, urljoin, urlsplit
+from provider_http_profiles import provider_query
 from parental_categories import adult_category, adult_metadata
 from catalog_limits import MAX_SEQUENCE, budget, check_limit, log_limit
 from movie_details import actor_name, episode_metadata, episode_variant_priority, known_year, series_group_identity, text as safe_metadata_text
@@ -278,7 +279,7 @@ def xtream_xmltv_source(source_url):
         auth={k:params.get(k,'') for k in ('username','password')}
         if not all(auth.values()) or any(len(v)>512 for v in auth.values()):return ''
         return u._replace(path=u.path[:-len('get.php')]+'xmltv.php',
-                          query=urlencode(auth),fragment='').geturl()
+                          query=provider_query(auth),fragment='').geturl()
     except ValueError:
         return ''
 

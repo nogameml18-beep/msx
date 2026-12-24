@@ -13,7 +13,8 @@ import time
 from collections import OrderedDict, deque
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
-from urllib.parse import parse_qsl, urlencode, urlsplit
+from urllib.parse import parse_qsl, urlsplit
+from provider_http_profiles import provider_query, sanitize_tried
 from weakref import WeakValueDictionary
 
 from parental_categories import adult_category, adult_metadata
@@ -37,7 +38,7 @@ class CatalogSyncError(ValueError):
           'capacity':'O catálogo excede os limites de sincronização. Catálogo anterior preservado.',
           'unauthorized':'O acesso ao provedor não está autorizado. Catálogo anterior preservado.'}
 
-    def __init__(self,code,retry_after=None,*,diagnostic=None,status=None,stage=None,counts=None):
+    def __init__(self,code,retry_after=None,*,diagnostic=None,status=None,stage=None,counts=None,profiles_tried=None):
         super().__init__(self.TEXT[code])
         self.code=code
         self.retry_after=retry_after
@@ -45,14 +46,16 @@ class CatalogSyncError(ValueError):
         if status is not None:self.status=status
         if stage is not None:self.stage=stage
         if counts is not None:self.counts=counts
+        self.profiles_tried=sanitize_tried(profiles_tried)
 
 
 class ProviderCatalogHTTP(ValueError):
     """Only emitted by the trusted source transport."""
-    def __init__(self,status,retry_after=None):
+    def __init__(self,status,retry_after=None,profiles_tried=None):
         super().__init__('Resposta HTTP do provedor indisponível.')
         self.status=status
         self.retry_after=retry_after
+        self.profiles_tried=sanitize_tried(profiles_tried)
 
 
 class _UnsupportedBulk(ValueError):
@@ -714,11 +717,11 @@ class XtreamPreparer:
                             self.sleep(delay)
                             raise _UnsupportedBulk() from None
                         raise CatalogSyncError('rate_limited',delay,status=429,stage=stage_name) from None
-                    if error.status in (401,403):raise CatalogSyncError('unauthorized',status=error.status,stage=stage_name) from None
+                    if error.status in (401,403):raise CatalogSyncError('unauthorized',status=error.status,stage=stage_name,profiles_tried=error.profiles_tried) from None
                     if optional_bulk and error.status in _BULK_UNSUPPORTED:raise _UnsupportedBulk() from None
                     if (action is None or str(action).endswith('_categories')) and error.status in (404,405,501):
-                        raise CatalogSyncError('incomplete',diagnostic='api_unsupported',status=error.status,stage=stage_name) from None
-                    if error.status not in _TEMPORARY:raise CatalogSyncError('incomplete',status=error.status,stage=stage_name) from None
+                        raise CatalogSyncError('incomplete',diagnostic='api_unsupported',status=error.status,stage=stage_name,profiles_tried=error.profiles_tried) from None
+                    if error.status not in _TEMPORARY:raise CatalogSyncError('incomplete',status=error.status,stage=stage_name,profiles_tried=error.profiles_tried) from None
                     if retry and retry>2:
                         remember('temporary',retry)
                         raise CatalogSyncError('temporary',retry,status=error.status,stage=stage_name) from None
@@ -743,7 +746,7 @@ class XtreamPreparer:
                 except ValueError as error:
                     diagnostic=getattr(error,'code',None)
                     if diagnostic in ('dns','ssl','redirect_blocked','connection','invalid_source','unsupported_encoding'):
-                        raise CatalogSyncError('temporary',diagnostic=diagnostic,status=getattr(error,'status',None),stage=stage_name) from None
+                        raise CatalogSyncError('temporary',diagnostic=diagnostic,status=getattr(error,'status',None),stage=stage_name,profiles_tried=getattr(error,'profiles_tried',None)) from None
                     if diagnostic=='timeout' or str(error)=='Tempo limite de importação atingido':
                         last_diagnostic='timeout';last_status=getattr(error,'status',408);delay=1
                     elif action is None and str(error)=='Resposta Xtream inválida':
@@ -960,7 +963,7 @@ def _params_key(params):
 def queued_refresh_source(source):
     """Rebuild the protected source reference only from settled server config."""
     from xtream_direct import source_from_m3u
-    url=source['base']+'/get.php?'+urlencode(dict(source['auth'],type='m3u_plus',output=source['output']))
+    url=source['base']+'/get.php?'+provider_query(dict(source['auth'],type='m3u_plus',output=source['output']))
     if source_from_m3u(url)!=source:raise CatalogSyncError('unauthorized')
     return url
 

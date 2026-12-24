@@ -160,11 +160,16 @@ class MsxEntryLayoutTests(unittest.TestCase):
                         route.fulfill(status=401,json={'error':'Credenciais de teste inválidas'})
                     page.route('**/api/device/provider/connect',reject)
                     page.keyboard.press('Enter')
-                    expect(form.get_by_role('status')).to_contain_text('Não foi possível conectar')
+                    # Credencial recusada (401): mensagem verdadeira, senha
+                    # limpa com foco nela; provedor/usuário preservados.
+                    expect(form.get_by_role('status')).to_contain_text('O provedor recusou o usuário ou a senha')
                     self.assertEqual(len(sent),1)
                     self.assertEqual(sent[0]['provider'],'fake-provider')
                     self.assertEqual(sent[0]['username'],'fake-username')
+                    expect(page.locator('#connect-provider')).to_have_value('fake-provider')
+                    expect(page.locator('#connect-username')).to_have_value('fake-username')
                     expect(page.locator('#connect-password')).to_have_value('')
+                    expect(page.locator('#connect-password')).to_be_focused()
                     page.keyboard.press('Escape')
                     expect(check).to_be_focused()
                     page.keyboard.press('Escape')
