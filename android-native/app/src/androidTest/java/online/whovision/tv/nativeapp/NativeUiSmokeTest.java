@@ -232,7 +232,9 @@ public final class NativeUiSmokeTest {
     @Test public void authorizedNativeJourney() {
         // On startup the actual cloud profile dialog appears from fixture.
         String expectedShape=InstrumentationRegistry.getArguments().getString("wvExpectedShape","");
-        assertTrue(ui.wait(Until.hasObject(By.text("Quem está assistindo?")),24000));screenshot("profile");
+        boolean pickerReady=ui.wait(Until.hasObject(By.text("Quem está assistindo?")),24000);
+        screenshot("profile");
+        assertTrue("Profile picker after authorized startup; route="+lastFixtureRoute+"; fixture error="+failure.get()+"; foreground="+ui.getCurrentPackageName(),pickerReady);
         clickText("Principal");
         assertTrue("Real subscription expiry notice",ui.wait(Until.hasObject(By.text("Validade da assinatura")),12000));clickText("Entendi");
         boolean railVisible=ui.wait(Until.hasObject(By.text("TOP 10 FILMES")),5000);

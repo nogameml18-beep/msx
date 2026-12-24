@@ -346,7 +346,7 @@ public final class NativeMainActivity extends Activity {
                     stage->main.post(()->{if(mark==generation&&message!=null)message.setText(stage);}));
                 main.post(()->{
                     if(mark!=generation||isFinishing())return;
-                    password.setText("");busy=false;store.save(token);store.resume();
+                    password.setText("");busy=false;store.saveAsync(token);store.resume();
                     message.setText("Lista encontrada! Carregando…");connect(true);
                 });
             }catch(Exception e){
@@ -369,7 +369,7 @@ public final class NativeMainActivity extends Activity {
         });
     }
     private void connect(boolean explicit){connect(explicit,false);}
-    private void connect(boolean explicit,boolean quiet){if(busy)return;if(explicit)store.resume();else if(store.paused())return;final int mark=++generation;busy=true;if(message!=null&&!quiet)message.setText("Confirmando licença e lista…");io.submit(()->{try{NativeApi.Session s;String cached=store.read();if(!cached.isEmpty()){try{s=api.status(mac,cached,false);}catch(NativeApi.ApiError e){if(e.status!=401)throw e;store.clear();s=api.open(mac);}}else s=api.open(mac);final NativeApi.Session done=s;main.post(()->{if(mark!=generation||isFinishing())return;busy=false;session=done;reportPlatform(done);main.removeCallbacks(activationPoll);clearCatalogCache();store.resume();store.save(done.token);images.scope(artScope(done));tab="home";category="";query="";profileChosen=false;beginEntrySync(done);main.removeCallbacks(revalidateTick);main.postDelayed(revalidateTick,90000);});}catch(Exception e){final String state=activationMessage(e);final boolean retry=activationRetryable(e);main.post(()->{if(mark!=generation||isFinishing())return;busy=false;session=null;if(activationVisible&&message!=null){message.setText(state);if(retry){main.removeCallbacks(activationPoll);main.postDelayed(activationPoll,5000);}}else{images.clear();showActivation(state);if(retry){main.removeCallbacks(activationPoll);main.postDelayed(activationPoll,5000);}}});}});}
+    private void connect(boolean explicit,boolean quiet){if(busy)return;if(explicit)store.resume();else if(store.paused())return;final int mark=++generation;busy=true;if(message!=null&&!quiet)message.setText("Confirmando licença e lista…");io.submit(()->{try{NativeApi.Session s;String cached=store.read();if(!cached.isEmpty()){try{s=api.status(mac,cached,false);}catch(NativeApi.ApiError e){if(e.status!=401)throw e;store.clear();s=api.open(mac);}}else s=api.open(mac);final NativeApi.Session done=s;main.post(()->{if(mark!=generation||isFinishing())return;busy=false;session=done;reportPlatform(done);main.removeCallbacks(activationPoll);clearCatalogCache();store.resume();store.saveAsync(done.token);images.scope(artScope(done));tab="home";category="";query="";profileChosen=false;beginEntrySync(done);main.removeCallbacks(revalidateTick);main.postDelayed(revalidateTick,90000);});}catch(Exception e){final String state=activationMessage(e);final boolean retry=activationRetryable(e);main.post(()->{if(mark!=generation||isFinishing())return;busy=false;session=null;if(activationVisible&&message!=null){message.setText(state);if(retry){main.removeCallbacks(activationPoll);main.postDelayed(activationPoll,5000);}}else{images.clear();showActivation(state);if(retry){main.removeCallbacks(activationPoll);main.postDelayed(activationPoll,5000);}}});}});}
     private String artScope(NativeApi.Session s){return s.token+"|"+s.code+"|"+s.playlist;}
     private String entrySeenKey(NativeApi.Session s){return "entry|"+s.code+"|"+s.playlist;}
     private boolean entrySeen(NativeApi.Session s){return getSharedPreferences("wv_catalog_cache",MODE_PRIVATE).getBoolean(entrySeenKey(s),false)||diskFirstPage("movie")!=null||diskFirstPage("series")!=null||diskFirstPage("live")!=null;}
@@ -410,7 +410,14 @@ public final class NativeMainActivity extends Activity {
     }
     private void paintEntry(){if(entryText!=null)entryText.setText(entryMessage);if(entryProgress!=null){entryProgress.setIndeterminate(entryStage==0);if(entryStage>0)entryProgress.setProgress(entryStage);}}
     private void entryStep(int epoch,int stage,String label){main.post(()->{if(epoch==entryEpoch&&entryVisible){entryStage=stage;entryMessage=label;paintEntry();}});}
+    private void finishEntry(NativeApi.Session s,int epoch){
+        if(epoch!=entryEpoch||session!=s||!entryVisible||isFinishing())return;
+        markEntrySeen(s);entryVisible=false;profileEditing=false;refreshProfiles(true);
+    }
     private void prepareEntryPages(NativeApi.Session s,int epoch){
+        // Server already confirmed the full revision. Do not let slow local artwork,
+        // cache or metadata jobs indefinitely block the profile screen.
+        main.postDelayed(()->finishEntry(s,epoch),10000);
         // The server already confirmed the revision. Start every family and
         // Home concurrently; a slow catalog request cannot block profile selection.
         final String[] families={"movie","series","live"};
@@ -445,7 +452,7 @@ public final class NativeMainActivity extends Activity {
         entryTask=entryIo.submit(()->{
             int loaded=images.warmInitial(covers,1800);long deadline=System.currentTimeMillis()+1000;
             for(Future<?> task:new Future[]{metadata,guide})try{task.get(Math.max(1,deadline-System.currentTimeMillis()),TimeUnit.MILLISECONDS);}catch(Exception ignored){}
-            final int count=loaded;main.post(()->{if(epoch==entryEpoch&&session==s&&entryVisible&&!isFinishing()){for(JSONObject page:first)if(page!=null)warmArt(NativeApi.array(page,"items"));if(home!=null){warmArt(NativeApi.ranked(home[0],"top","movie"));warmArt(NativeApi.ranked(home[1],"top","series"));}markEntrySeen(s);entryStage=5;entryMessage="Catálogo autorizado · acesso liberado";paintEntry();main.postDelayed(()->{if(epoch!=entryEpoch||session!=s||!entryVisible)return;entryVisible=false;profileEditing=false;refreshProfiles(true);},180);}});
+            final int count=loaded;main.post(()->{if(epoch==entryEpoch&&session==s&&entryVisible&&!isFinishing()){for(JSONObject page:first)if(page!=null)warmArt(NativeApi.array(page,"items"));if(home!=null){warmArt(NativeApi.ranked(home[0],"top","movie"));warmArt(NativeApi.ranked(home[1],"top","series"));}entryStage=5;entryMessage="Catálogo autorizado · acesso liberado";paintEntry();main.postDelayed(()->finishEntry(s,epoch),180);}});
         });
     }
     private void showWarmMeta(JSONObject detail){java.util.ArrayList<String> urls=new java.util.ArrayList<>();urls.add(detail.optString("poster"));urls.add(detail.optString("backdrop"));JSONArray cast=NativeApi.array(detail,"cast");for(int i=0;i<Math.min(cast.length(),10);i++){JSONObject c=cast.optJSONObject(i);if(c!=null)urls.add(c.optString("photo"));}images.warm(urls);}
@@ -1125,7 +1132,7 @@ public final class NativeMainActivity extends Activity {
         if(session!=null||busy)return;EditText input=new EditText(this);input.setHint("Código de 16 caracteres");input.setSingleLine(true);input.setSaveEnabled(false);input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(32)});
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Recuperar acesso deste aparelho").setView(input).setPositiveButton("Recuperar",(d,w)->{}).setNegativeButton("Cancelar",null).create();dialog.show();dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{String code=input.getText().toString().trim();if(!code.toUpperCase(java.util.Locale.US).replaceAll("[-\\s]","").matches("[A-Z2-7]{16}")){input.setError("Informe os 16 caracteres");return;}input.setText("");dialog.dismiss();if(busy)return;busy=true;final int mark=++generation;
-            io.submit(()->{try{String token=api.recoveryRestore(mac,code);main.post(()->{if(mark!=generation||isFinishing())return;store.save(token);store.resume();busy=false;connect(true);});}
+            io.submit(()->{try{String token=api.recoveryRestore(mac,code);main.post(()->{if(mark!=generation||isFinishing())return;store.saveAsync(token);store.resume();busy=false;connect(true);});}
                 catch(Exception e){main.post(()->{if(mark!=generation||isFinishing())return;busy=false;showActivation("Código inválido ou expirado. Confira e tente novamente.");});}});});
     }
     private void globalSearchDialog(){
