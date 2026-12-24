@@ -67,6 +67,13 @@ final class NativeRecoveryPolicy {
             date.setLenient(false);return Math.max(1000L,date.parse(retryAfter.trim()).getTime()-System.currentTimeMillis());
         }catch(Exception ignored){return 30000L;}
     }
+    static String liveFailureText(int status,String cause){
+        if(status>0)return vodHttpMessage(status);
+        if("SOURCE_ENDED".equals(cause))return "A transmissão ao vivo foi encerrada pela fonte.";
+        if("WATCHDOG".equals(cause))return "A fonte não iniciou a reprodução no tempo limite.";
+        String safe=cause!=null&&cause.matches("[A-Z][A-Z0-9_]{0,70}")?cause:"ERRO_DE_REPRODUCAO";
+        return "A fonte não iniciou ou interrompeu a reprodução ("+safe+").";
+    }
     Candidate current(){return stopped?null:plan.get(index);}
     Candidate failure(Fault fault,int http){
         if(stopped||denied(http)||attempts>=5){stopped=true;return null;}
