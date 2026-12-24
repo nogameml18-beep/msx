@@ -29,7 +29,7 @@ final class NativeTokenStore {
     private void persist(String token,long epoch){
         if(Build.VERSION.SDK_INT<23)return;
         String data=null;try{Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");cipher.init(Cipher.ENCRYPT_MODE,key());data=Base64.encodeToString(cipher.getIV(),Base64.NO_WRAP)+":"+Base64.encodeToString(cipher.doFinal(token.getBytes(StandardCharsets.UTF_8)),Base64.NO_WRAP);}catch(Exception denied){}
-        synchronized(WRITE_LOCK){if(epoch!=writeEpoch)return;android.content.SharedPreferences.Editor editor=context.getSharedPreferences(PREF,0).edit();if(data!=null)editor.putString("session",data);else editor.remove("session");editor.apply();}
+        synchronized(WRITE_LOCK){if(epoch!=writeEpoch)return;android.content.SharedPreferences.Editor editor=context.getSharedPreferences(PREF,0).edit();if(data!=null)editor.putString("session",data);else editor.remove("session");editor.commit();}
     }
     boolean paused(){return context.getSharedPreferences(PREF,0).getBoolean("paused",false);}
     void pause(){clear();context.getSharedPreferences(PREF,0).edit().putBoolean("paused",true).apply();}
