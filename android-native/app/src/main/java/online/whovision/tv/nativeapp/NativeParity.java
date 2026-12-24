@@ -53,6 +53,10 @@ final class NativeParity {
                 + "Fale com quem vendeu a lista; os dados foram mantidos para tentar "
                 + "novamente após a renovação.");
         }
+        if (oneOf(state, "blocked","expired","screen_limit","pending")) {
+            String stage="screen_limit".equals(state)?"Etapa: limite de telas. ":"pending".equals(state)?"Etapa: ativação do aparelho. ":"Etapa: licença do aparelho. ";
+            return new LoginFailure("other",false,"submit",stage+(msg.isEmpty()?"Confira a situação no painel.":msg));
+        }
         if (oneOf(code, "provider_unavailable", "temporary", "upstream_403",
                     "upstream_404", "upstream_406", "upstream_429", "upstream_5xx",
                     "timeout", "dns", "ssl", "connection", "host_busy", "incomplete",

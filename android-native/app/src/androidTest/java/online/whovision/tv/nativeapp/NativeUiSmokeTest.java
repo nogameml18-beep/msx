@@ -94,6 +94,7 @@ public final class NativeUiSmokeTest {
             assertEquals(TOKEN,b.optString("token"));
             return NativeApi.json("status","active","catalog_v3",true,"revision",activeRevision,"catalog_mode","m3u","code","ABCDEF1234","expires",System.currentTimeMillis()/1000+2*86400L,"playlist_status","ready_complete","items_count",14,"playlist_exp_date",String.valueOf(System.currentTimeMillis()/1000+3*86400L));
         }
+        if(path.equals("/api/device/player-presence")){assertEquals(TOKEN,bearer);assertFalse(b.has("token"));return NativeApi.json("ok",true);}
         if(path.startsWith("/api/device/profile-cloud")){
             assertEquals(TOKEN,bearer);
             if(path.endsWith("/presence"))return NativeApi.json("active",true,"in_use",false);
@@ -106,6 +107,7 @@ public final class NativeUiSmokeTest {
         }
         if(path.equals("/api/device/catalog/vod-browse")){
             String kind=b.optString("kind");
+            if("Busca teste".equalsIgnoreCase(b.optString("query"))){if("movie".equals(kind))Thread.sleep(700);return NativeApi.json("total",1,"items",new JSONArray().put(row(kind,99,"movie".equals(kind)?"Filme Encontrado":"Série Encontrada")));}
             JSONArray groups=new JSONArray().put(NativeApi.json("id","ação|test","name","Ação","count",12,"cat_key","chave-categoria"));
             for(int i=1;i<=23;i++)groups.put(NativeApi.json("id","category"+i,"name","Categoria teste "+i,"count",12,"cat_key","chave"+i));
             String category=b.optString("category","");int offset=b.optInt("offset",0);if(offset==0)chosenCategory=category;
@@ -115,7 +117,7 @@ public final class NativeUiSmokeTest {
             return NativeApi.json("total",category.isEmpty()?16:12,"catalog_total",288,"categories",groups,"items",items,"next",category.isEmpty()?12:null);
         }
         if(path.equals("/api/device/catalog/summary"))return NativeApi.json("groups",new JSONArray().put(NativeApi.json("kind","live","id","ação|test","name","Ação","count",12,"cat_key","chave-categoria")).put(NativeApi.json("kind","live","id","esportes","name","Futebol e esportes","count",1,"cat_key","esportes-real")));
-        if(path.equals("/api/device/catalog/page")){if("esportes".equals(b.optString("category")))return NativeApi.json("count",1,"items",new JSONArray().put(row("live",42,"Canal esportivo de teste")));if(b.optInt("after",0)==12)return NativeApi.json("total",14,"count",2,"items",new JSONArray().put(row("live",101,"Canal de teste 1 HD")).put(row("live",13,"Canal de teste 13")));JSONArray first=rows("live");first.put(0,row("live",1,"Canal de teste 1 UHD"));return NativeApi.json("total",14,"count",12,"next",12,"items",first);}
+        if(path.equals("/api/device/catalog/page")){if("Busca teste".equalsIgnoreCase(b.optString("query")))return NativeApi.json("items",new JSONArray().put(row("live",91,"Canal Encontrado HD")).put(row("live",92,"Canal Encontrado FHD")));if("esportes".equals(b.optString("category")))return NativeApi.json("count",1,"items",new JSONArray().put(row("live",42,"Canal esportivo de teste")));if(b.optInt("after",0)==12)return NativeApi.json("total",14,"count",2,"items",new JSONArray().put(row("live",101,"Canal de teste 1 HD")).put(row("live",13,"Canal de teste 13")));JSONArray first=rows("live");first.put(0,row("live",1,"Canal de teste 1 UHD"));return NativeApi.json("total",14,"count",12,"next",12,"items",first);}
         if(path.equals("/api/device/catalog/epg"))return NativeApi.json("programs",new JSONArray().put(NativeApi.json("title","Guia de teste","start",1700000000,"end",4102444800L)));
         if(path.equals("/api/device/movie/details")||path.equals("/api/device/msx/series/details")){if(b.optBoolean("artwork_only")){artworkRequests.incrementAndGet();return NativeApi.json("poster","https://image.tmdb.org/t/p/w342/wv_fixture_recovered_series.jpg","poster_source","tmdb_fallback");}return NativeApi.json("overview","Sinopse de teste autorizada");}
         if(path.equals("/api/device/catalog/episodes"))return NativeApi.json("episodes",new JSONArray().put(NativeApi.json("kind","series","seq",23,"name","Episódio de teste","season",1,"episode",1)));
@@ -261,7 +263,25 @@ public final class NativeUiSmokeTest {
             int y=r.top+r.height()/3;assertTrue(ui.swipe(r.left+r.width()*4/5,y,r.left+r.width()/5,y,18));
             instrumentation.waitForIdleSync();instrumentation.runOnMainSync(()->{NativeHeroSwipe h=findHero(activity.getWindow().getDecorView());assertNotNull(h);assertNotEquals("Horizontal swipe must change selected hero",before[0],h.getContentDescription().toString());});
         }
+        if(!remoteDevice()){
+            UiObject2 search=ui.wait(Until.findObject(By.desc("Buscar em todo o catálogo")),5000);assertNotNull(search);search.click();
+            UiObject2 field=ui.wait(Until.findObject(By.desc("Pesquisar filme, série ou canal")),5000);assertNotNull(field);field.setText("Busca teste");
+            assertTrue("Series results appear from typing, without pressing a button",ui.wait(Until.hasObject(By.text("Séries 1")),8000));
+            assertTrue("Movie filter shows backend total",ui.wait(Until.hasObject(By.text("Filmes 1")),8000));
+            assertTrue("Live quality variants count as one station",ui.wait(Until.hasObject(By.text("Ao vivo 1")),8000));
+            clickText("Filmes 1");assertTrue(ui.wait(Until.hasObject(By.text("Filme Encontrado")),8000));screenshot("search");
+            UiObject2 closeSearch=ui.wait(Until.findObject(By.desc("Voltar da pesquisa")),4000);assertNotNull(closeSearch);closeSearch.click();
+            search=ui.wait(Until.findObject(By.desc("Buscar em todo o catálogo")),5000);assertNotNull(search);search.click();
+            assertTrue("Recent query is retained for this profile",ui.wait(Until.hasObject(By.textContains("Busca teste")),5000));
+            closeSearch=ui.wait(Until.findObject(By.desc("Voltar da pesquisa")),4000);assertNotNull(closeSearch);closeSearch.click();
+        }
         if(remoteDevice()){
+            activateRemoteButton("Buscar em todo o catálogo",false);
+            UiObject2 field=ui.wait(Until.findObject(By.desc("Pesquisar filme, série ou canal")),5000);assertNotNull(field);field.setText("Busca teste");
+            assertTrue("TV search responds to typed text",ui.wait(Until.hasObject(By.text("Séries 1")),10000));
+            assertTrue(ui.wait(Until.hasObject(By.text("Filmes 1")),8000));
+            activateRemoteButton("Filmes 1",false);assertTrue(ui.wait(Until.hasObject(By.text("Filme Encontrado")),8000));screenshot("search");
+            activateRemoteButton("Voltar da pesquisa",false);
             focusRemoteButton("Início",false);
             assertTrue(ui.pressDPadRight()); assertFocusedRemoteControl("Ao vivo",false);
             assertTrue(ui.pressDPadRight()); assertFocusedRemoteControl("Filmes",false);

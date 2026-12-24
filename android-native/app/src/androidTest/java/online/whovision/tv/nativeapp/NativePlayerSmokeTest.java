@@ -101,7 +101,9 @@ public final class NativePlayerSmokeTest {
         org.json.JSONObject hd1=NativeApi.json("kind","live","seq",12,"name","PREMIERE 2 HD1","category","premiere");
         org.json.JSONObject hevc=NativeApi.json("kind","live","seq",13,"name","PREMIERE 2 HD265","category","premiere");
         org.json.JSONObject hd2=NativeApi.json("kind","live","seq",14,"name","PREMIERE 2 HD2","category","premiere");
+        java.util.concurrent.CountDownLatch playingPresence=new java.util.concurrent.CountDownLatch(1), stoppedPresence=new java.util.concurrent.CountDownLatch(1);
         NativeApi fake=new NativeApi((path,body,bearer)->{
+            if(path.equals("/api/device/player-presence")){assertEquals("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",bearer);assertFalse(body.has("token"));assertFalse(body.has("url"));if("playing".equals(body.optString("state"))){assertEquals("fullscreen",body.optString("surface"));assertEquals("PREMIERE 2",body.getJSONObject("content").getString("title"));playingPresence.countDown();}if("stop".equals(body.optString("action")))stoppedPresence.countDown();return NativeApi.json("ok",true);}
             if(path.endsWith("/catalog/page")){
                 if("sport".equals(body.optString("category")))return NativeApi.json("items",new org.json.JSONArray().put(NativeApi.json("kind","live","seq",20,"name","CANAL ESPORTIVO","category","sport")),"count",1);
                 if(!body.optString("query").isEmpty())return NativeApi.json("items",new org.json.JSONArray().put(uhd).put(hd1).put(hevc).put(hd2),"count",4);
@@ -136,6 +138,8 @@ public final class NativePlayerSmokeTest {
             assertTrue("Actual playback engine information",ui.wait(androidx.test.uiautomator.Until.hasObject(androidx.test.uiautomator.By.textContains("WhoVision Media3")),5000));
             androidx.test.uiautomator.UiObject2 close=ui.wait(androidx.test.uiautomator.Until.findObject(androidx.test.uiautomator.By.text("Fechar")),5000);assertNotNull("Visible diagnostic close button",close);close.click();
             assertTrue("Diagnostic closes back to actual player",ui.wait(androidx.test.uiautomator.Until.gone(androidx.test.uiautomator.By.textContains("WhoVision Media3")),5000));
+            assertTrue("Media3 actual playing state is visible to the panel",playingPresence.await(8,java.util.concurrent.TimeUnit.SECONDS));
         }finally{if(screen!=null){final NativePlayerActivity closing=screen;instrumentation.runOnMainSync(closing::finish);instrumentation.waitForIdleSync();}NativePlayerActivity.installTestMedia(false);fixture.delete();}
+        assertTrue("Closing player reports stop",stoppedPresence.await(8,java.util.concurrent.TimeUnit.SECONDS));
     }
 }

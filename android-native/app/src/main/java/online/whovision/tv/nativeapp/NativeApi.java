@@ -48,7 +48,7 @@ final class NativeApi {
         if(!path.startsWith("/api/") || path.startsWith("//") || path.contains("\n") || path.contains(".."))throw new IOException("Rota inválida");
         HttpURLConnection c=(HttpURLConnection)new URL(ORIGIN+path).openConnection();
         try {
-            c.setInstanceFollowRedirects(false);c.setConnectTimeout(8000);c.setReadTimeout(path.equals("/api/device/provider/connect")?45000:13000);c.setUseCaches(false);
+            c.setInstanceFollowRedirects(false);boolean presence=path.equals("/api/device/player-presence");c.setConnectTimeout(presence?3000:8000);c.setReadTimeout(presence?3000:path.equals("/api/device/provider/connect")?45000:13000);c.setUseCaches(false);
             c.setRequestProperty("Accept","application/json");c.setRequestProperty("Cache-Control","no-store");
             if(bearer!=null)c.setRequestProperty("Authorization","Bearer "+bearer);
             if(data!=null){c.setRequestMethod(httpMethod(path,data));c.setRequestProperty("Origin",ORIGIN);c.setRequestProperty("Content-Type","application/json; charset=utf-8");c.setDoOutput(true);byte[] buf=data.toString().getBytes(StandardCharsets.UTF_8);c.setFixedLengthStreamingMode(buf.length);try(OutputStream out=c.getOutputStream()){out.write(buf);}}
@@ -62,8 +62,9 @@ final class NativeApi {
         } finally {c.disconnect();}
     }
     static final class Session {
-        final String token, revision, mode, code, playlist, playlistStatus, listExpiry;
-        final long expires, itemsCount;
+        final String token, revision, mode, code, playlist;
+        volatile String playlistStatus, listExpiry, brandName;
+        volatile long expires, itemsCount, deviceRevision, parentalGeneration;
         // Parental unlock grant: memory only, revision-bound on the server,
         // never persisted or logged. Expires with the server TTL.
         private volatile String parentalGrant="";private volatile long parentalGrantUntil=0;
@@ -81,6 +82,17 @@ final class NativeApi {
             if(!status.optBoolean("catalog_v3") || status.optBoolean("playlist_detached") || status.optString("revision").isEmpty())throw new ApiError(409,"waiting").withPlaylist(status);
             String m=status.optString("catalog_mode");if(!m.equals("xtream")&&!m.equals("m3u"))throw new IOException("Catálogo incompatível");
             this.token=token;this.revision=status.optString("revision");this.mode=m;this.code=status.optString("code");this.playlist=status.optString("playlist_id");this.expires=status.optLong("expires");this.playlistStatus=status.optString("playlist_status","");this.itemsCount=status.optLong("items_count",0);this.listExpiry=status.optString("playlist_exp_date","");
+            brandName=status.optString("brand_name","WhoVision");if(brandName.trim().isEmpty())brandName="WhoVision";
+            deviceRevision=status.optLong("device_revision",0);parentalGeneration=status.optLong("parental_generation",0);
+        }
+        /** Keep in-flight callbacks bound to the same authorized Session when only admin metadata changed. */
+        boolean updateMetadataFrom(Session next){
+            if(next==null||!token.equals(next.token)||!code.equals(next.code)||!revision.equals(next.revision)||!mode.equals(next.mode)||!playlist.equals(next.playlist))return false;
+            if(parentalGeneration!=next.parentalGeneration)clearParentalGrant();
+            expires=next.expires;itemsCount=next.itemsCount;playlistStatus=next.playlistStatus;
+            if(!next.listExpiry.isEmpty())listExpiry=next.listExpiry;
+            brandName=next.brandName;deviceRevision=next.deviceRevision;parentalGeneration=next.parentalGeneration;
+            return true;
         }
     }
     Session status(String mac,String token)throws Exception {return status(mac,token,true);}
@@ -252,17 +264,35 @@ final class NativeApi {
         JSONObject ref=NativeProfiles.ref(s,item);
         return call(s,kind.equals("series")?"msx/series/details":"movie/details","seq",s.mode.equals("m3u")?ref.optInt("seq"):null,"category",s.mode.equals("xtream")?ref.optString("category"):null,"id",s.mode.equals("xtream")?ref.optString("id"):null,"artwork_only",true,"hero_artwork",wide?true:null,"parental_filter",s.parentalFilter());
     }
-    JSONArray search(Session s,String kind,String term)throws Exception {
+    /** One authorized search page. Keep the actual backend cursor and total rather than
+     * inventing counts from the first window. M3U and Xtream have different live cursors. */
+    JSONObject searchPage(Session s,String kind,String term,Object cursor)throws Exception {
         String query=term==null?"":term.trim();if(query.isEmpty()||query.length()>180||!kind.matches("movie|series|live"))throw new IOException("Busca inválida");
+        JSONObject page;
         if("live".equals(kind)){
-            if(s.mode.equals("xtream"))return family(array(call(s,"xtream/search","kind","live","query",query,"limit",36,"parental_filter",s.parentalFilter(),"artwork_thumbs",true),"items"),!s.parentalFilter());
-            return family(array(call(s,"catalog/page","kind","live","query",query,"limit",36,"parental_filter",s.parentalFilter(),"artwork_thumbs",true),"items"),!s.parentalFilter());
+            if(s.mode.equals("xtream")){
+                if(cursor!=null&&!(cursor instanceof JSONObject))throw new IOException("Cursor de busca inválido");
+                page=call(s,"xtream/search","kind","live","query",query,"cursor",cursor,"limit",36,"parental_filter",s.parentalFilter(),"artwork_thumbs",true);
+            }else{
+                if(cursor!=null&&!(cursor instanceof Number))throw new IOException("Cursor de busca inválido");
+                page=call(s,"catalog/page","kind","live","query",query,"after",cursor==null?0:Math.max(0,((Number)cursor).intValue()),"limit",36,"parental_filter",s.parentalFilter(),"artwork_thumbs",true);
+            }
+        }else{
+            if(cursor!=null&&!(cursor instanceof Number))throw new IOException("Cursor de busca inválido");
+            page=vod(s,kind,"","",query,cursor==null?0:Math.max(0,((Number)cursor).intValue()));
         }
-        return family(array(vod(s,kind,"","",query,0),"items"),!s.parentalFilter());
+        page.put("items",family(array(page,"items"),!s.parentalFilter()));
+        return page;
+    }
+    JSONArray search(Session s,String kind,String term)throws Exception {
+        return array(searchPage(s,kind,term,null),"items");
     }
     JSONObject profileCloud(Session s,JSONObject changes)throws Exception {
         if(!s.revision.matches("[a-f0-9]{32}|[a-f0-9]{64}"))throw new IOException("Revisão incompatível");
         return transport.call("/api/device/profile-cloud?version="+s.revision,changes,s.token);
+    }
+    boolean playerPresence(Session s,JSONObject payload)throws Exception {
+        return transport.call("/api/device/player-presence",payload,s.token).optBoolean("ok");
     }
     JSONObject profilePresence(Session s,String profile,String instance,String action)throws Exception {
         return transport.call("/api/device/profile-cloud/presence",json("version",s.revision,"profile",profile,"session",instance,"action",action),s.token);

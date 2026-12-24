@@ -102,6 +102,7 @@ public final class NativeMainActivity extends Activity {
     private final Runnable activationPoll=new Runnable(){public void run(){if(session==null&&activationVisible&&!busy&&!isFinishing())connect(false,true);}};private GridView grid;private JSONArray data=new JSONArray();
     private boolean collectionOpen=false;
     private final NativeEmbeddedLive embeddedLive=new NativeEmbeddedLive();
+    private NativePlayerPresence previewPresence;
     private NativeLocalCollections localCollections;
     private NativeLocalCollections localCollections(){if(localCollections==null)localCollections=new NativeLocalCollections(this);return localCollections;}
     private final ExecutorService previewIo=Executors.newFixedThreadPool(2);
@@ -261,7 +262,7 @@ public final class NativeMainActivity extends Activity {
         v.setOnClickListener(x->click.run());return v;
     }
     private void showActivation(String state){
-        stopEntrySync();activationVisible=true;profilePickerVisible=false;tv=isTv();main.removeCallbacks(activationPoll);main.postDelayed(activationPoll,5000);buildRoot();
+        closeSearch();stopEntrySync();activationVisible=true;profilePickerVisible=false;tv=isTv();main.removeCallbacks(activationPoll);main.postDelayed(activationPoll,5000);buildRoot();
         root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{0xff1d1034,0xff110d1c,BG}));
         ScrollView scroll=hiddenScroll();scroll.setFillViewport(true);scroll.setVerticalScrollBarEnabled(false);
         LinearLayout box=linear(LinearLayout.VERTICAL);box.setPadding(dp(10),dp(20),dp(10),dp(18));scroll.addView(box,new ViewGroup.LayoutParams(-1,-2));
@@ -369,7 +370,7 @@ public final class NativeMainActivity extends Activity {
         });
     }
     private void connect(boolean explicit){connect(explicit,false);}
-    private void connect(boolean explicit,boolean quiet){if(busy)return;if(explicit)store.resume();else if(store.paused())return;final int mark=++generation;busy=true;if(message!=null&&!quiet)message.setText("Confirmando licença e lista…");io.submit(()->{try{NativeApi.Session s;String cached=store.read();if(!cached.isEmpty()){try{s=api.status(mac,cached,false);}catch(NativeApi.ApiError e){if(e.status!=401)throw e;store.clear();s=api.open(mac);}}else s=api.open(mac);final NativeApi.Session done=s;main.post(()->{if(mark!=generation||isFinishing())return;busy=false;session=done;reportPlatform(done);main.removeCallbacks(activationPoll);clearCatalogCache();store.resume();store.saveAsync(done.token);images.scope(artScope(done));tab="home";category="";query="";profileChosen=false;beginEntrySync(done);main.removeCallbacks(revalidateTick);main.postDelayed(revalidateTick,90000);});}catch(Exception e){final String state=activationMessage(e);final boolean retry=activationRetryable(e);main.post(()->{if(mark!=generation||isFinishing())return;busy=false;session=null;if(activationVisible&&message!=null){message.setText(state);if(retry){main.removeCallbacks(activationPoll);main.postDelayed(activationPoll,5000);}}else{images.clear();showActivation(state);if(retry){main.removeCallbacks(activationPoll);main.postDelayed(activationPoll,5000);}}});}});}
+    private void connect(boolean explicit,boolean quiet){if(busy)return;if(explicit)store.resume();else if(store.paused())return;final int mark=++generation;busy=true;if(message!=null&&!quiet)message.setText("Confirmando licença e lista…");io.submit(()->{try{NativeApi.Session s;String cached=store.read();if(!cached.isEmpty()){try{s=api.status(mac,cached,false);}catch(NativeApi.ApiError e){if(e.status!=401)throw e;store.pause();throw new NativeApi.ApiError(401,"session_active","","A sessão foi encerrada. Entre novamente com seu provedor, usuário e senha.",0);}}else s=api.open(mac);final NativeApi.Session done=s;main.post(()->{if(mark!=generation||isFinishing())return;busy=false;session=done;reportPlatform(done);main.removeCallbacks(activationPoll);clearCatalogCache();store.resume();store.saveAsync(done.token);images.scope(artScope(done));tab="home";category="";query="";profileChosen=false;beginEntrySync(done);main.removeCallbacks(revalidateTick);main.postDelayed(revalidateTick,90000);});}catch(Exception e){final String state=activationMessage(e);final boolean retry=activationRetryable(e);main.post(()->{if(mark!=generation||isFinishing())return;busy=false;session=null;if(activationVisible&&message!=null){message.setText(state);if(retry){main.removeCallbacks(activationPoll);main.postDelayed(activationPoll,5000);}}else{images.clear();showActivation(state);if(retry){main.removeCallbacks(activationPoll);main.postDelayed(activationPoll,5000);}}});}});}
     private String artScope(NativeApi.Session s){return s.token+"|"+s.code+"|"+s.playlist;}
     private String entrySeenKey(NativeApi.Session s){return "entry|"+s.code+"|"+s.playlist;}
     private boolean entrySeen(NativeApi.Session s){return getSharedPreferences("wv_catalog_cache",MODE_PRIVATE).getBoolean(entrySeenKey(s),false)||diskFirstPage("movie")!=null||diskFirstPage("series")!=null||diskFirstPage("live")!=null;}
@@ -477,20 +478,28 @@ public final class NativeMainActivity extends Activity {
                 if(!previous.revision.equals(verified.revision)||!previous.mode.equals(verified.mode)||!previous.playlist.equals(verified.playlist)){
                     // Old cursors/categories and tokens cannot be replayed against a new revision.
                     // Retain the selected profile and tab, without entry sync or app restart.
-                    generation++;busy=false;refreshingPlaylist=false;releaseEmbeddedPreview();session=verified;clearCatalogCache();profiles=null;
+                    generation++;busy=false;refreshingPlaylist=false;closeSearch();releaseEmbeddedPreview();session=verified;clearCatalogCache();profiles=null;
                     images.scope(artScope(verified));category="";categoryKey="";categoryName="Todos";after=0;pageStack.clear();categories=new JSONArray();collectionOpen=false;
                     collectionEnriched.clear();collectionTried.clear();continueEnriched.clear();continueTried.clear();
                     if(profileChosen&&!profilePickerVisible){showShell();load();refreshProfiles(false);}
                     else{profileEditing=false;refreshProfiles(true);}
-                }else if(retry){
-                    // One status revalidation per rejected request; manual retry can recheck again.
-                    busy=false;if(!profilePickerVisible)showCatalogError(tab,"O catálogo está sendo atualizado. Tente novamente em instantes.");
+                }else{
+                    boolean wasUnlocked=previous.parentalUnlocked();
+                    previous.updateMetadataFrom(verified);
+                    if(wasUnlocked&&!previous.parentalUnlocked()){
+                        closeSearch();clearCatalogCache();category="";categoryKey="";categoryName="Todos";after=0;pageStack.clear();
+                        if(profileChosen&&!profilePickerVisible){showShell();load();}
+                    }else if(retry){
+                        // One status revalidation per rejected request; manual retry can recheck again.
+                        busy=false;if(!profilePickerVisible)showCatalogError(tab,"O catálogo está sendo atualizado. Tente novamente em instantes.");
+                    }
+                    if(foreground&&profileChosen&&!profilePickerVisible)maybeShowExpiry(previous);
                 }
             });
         }catch(NativeApi.ApiError e){main.post(()->{
             boolean retry=revisionRecoveryPending;revisionRecoveryPending=false;validatingSession=false;
             if(session!=previous||isFinishing())return;
-            if(e.status==401||e.status==403||e.status==409){generation++;busy=false;refreshingPlaylist=false;session=null;clearCatalogCache();profiles=null;images.clear();if(e.status==401)store.clear();main.removeCallbacks(presenceTick);showActivation(activationMessage(e));}
+            if(e.status==401||e.status==403||e.status==409){NativeLiveSession.revoke(previous);generation++;busy=false;refreshingPlaylist=false;session=null;clearCatalogCache();profiles=null;images.clear();if(e.status==401)store.pause();main.removeCallbacks(presenceTick);showActivation(activationMessage(e));}
             else if(retry&&!profilePickerVisible)showCatalogError(tab,"Não foi possível atualizar o catálogo agora. Tente novamente.");
         });}catch(Exception e){main.post(()->{boolean retry=revisionRecoveryPending;revisionRecoveryPending=false;validatingSession=false;if(retry&&session==previous&&!isFinishing()&&!profilePickerVisible){busy=false;showCatalogError(tab,"Não foi possível atualizar o catálogo agora. Tente novamente.");}});}});
     }
@@ -502,14 +511,16 @@ public final class NativeMainActivity extends Activity {
         if(e instanceof NativeApi.ApiError){NativeApi.ApiError a=(NativeApi.ApiError)e;
             String items=a.itemsCount>0?" ("+String.format(java.util.Locale.forLanguageTag("pt-BR"),"%,d",a.itemsCount)+" itens"+("ready_partial".equals(a.playlistStatus)?", prévia disponível, indexando em segundo plano":"")+")":"";
             switch(a.state){
-                case "expired":return "Licença vencida. Consulte o painel ou entre com código do provedor, usuário e senha.";
+                case "expired":return "Licença vencida. Solicite renovação a quem vendeu o acesso.";
                 case "blocked":return "Dispositivo bloqueado no painel.";
+                case "session_active":return "Sessão já cadastrada ou encerrada. Entre com seu provedor, usuário e senha.";
                 case "pending":
                     if(a.playlistLinked)return "Lista vinculada a este aparelho"+items+". Falta ativar a licença no painel — assim que ativar, o app entra sozinho. Ou entre com código do provedor, usuário e senha.";
                     return "Aguardando ativação no painel. Assim que ativar, o app entra sozinho.";
                 case "waiting":
                     if(a.playlistLinked)return "Lista vinculada"+items+", preparando o catálogo. O app entra sozinho quando ficar pronta.";
                     return "Aguardando lista de reprodução. Vincule uma lista no painel ou entre com código do provedor, usuário e senha.";}
+            if(a.status==401)return "Sessão encerrada. Entre novamente com seu provedor, usuário e senha.";
             if(a.status==404)return "MAC ainda não vinculado. Vincule no painel ou entre com código do provedor, usuário e senha — o app entra sozinho ao vincular.";
             if(a.status==429)return "Aguarde alguns instantes; verificando novamente sozinho…";}
         return "Não foi possível confirmar o acesso ou a lista. Verificando novamente sozinho…";}
@@ -920,7 +931,7 @@ public final class NativeMainActivity extends Activity {
         settingsFact(card,"Licença WhoVision",formatExpiry(s.expires));
         TextView listExpiry=text("Validade da lista · Consultando…",12,MUTED,false);card.addView(listExpiry);
         settingsFact(card,"Catálogo","xtream".equals(s.mode)?"Xtream · sob demanda":"M3U indexada");
-        settingsFact(card,"Provedor do aplicativo","WhoVision");
+        settingsFact(card,"Provedor do aplicativo",s.brandName);
         settingsFact(card,"Este aparelho",mac);
         settingsFact(card,"Versão do player","WhoVision · Media3 nativo");
         box.addView(card);
@@ -1151,134 +1162,161 @@ public final class NativeMainActivity extends Activity {
             io.submit(()->{try{String token=api.recoveryRestore(mac,code);main.post(()->{if(mark!=generation||isFinishing())return;store.saveAsync(token);store.resume();busy=false;connect(true);});}
                 catch(Exception e){main.post(()->{if(mark!=generation||isFinishing())return;busy=false;showActivation("Código inválido ou expirado. Confira e tente novamente.");});}});});
     }
+    private SearchPanel searchPanel;
+    private final ThreadPoolExecutor searchIo=(ThreadPoolExecutor)Executors.newFixedThreadPool(6);
+    private void closeSearch(){if(searchPanel!=null)searchPanel.dialog.dismiss();}
     private void globalSearchDialog(){
-        final NativeApi.Session s=session;if(s==null)return;
-        Dialog dialog=new Dialog(this);dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
-        LinearLayout box=linear(LinearLayout.VERTICAL);box.setPadding(dp(18),dp(18),dp(18),dp(18));
-        box.setBackground(bg(PANEL,EDGE,20));
-        box.addView(text("Buscar no WhoVision",22,WHITE,true));gap(box,6);
-        box.addView(text("Filmes, séries e canais da sua lista autorizada.",13,MUTED,false));
-        gap(box,12);
-        EditText input=new EditText(this);input.setHint("Filme, série ou canal");
-        input.setSingleLine(true);input.setTextColor(WHITE);input.setHintTextColor(MUTED);
-        input.setPadding(dp(14),dp(10),dp(14),dp(10));input.setBackground(bg(BG,EDGE,14));
-        input.setFilters(new android.text.InputFilter[]{
-            new android.text.InputFilter.LengthFilter(180)});
-        input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
-        box.addView(input,new LinearLayout.LayoutParams(-1,dp(54)));gap(box,12);
-        LinearLayout actions=linear(LinearLayout.HORIZONTAL);
-        Button go=button("⌕ Buscar",true,()->{
-            String term=input.getText().toString().trim();
-            if(term.isEmpty()){input.setError("Informe um título");return;}
-            if(settingsBusy){Toast.makeText(this,
-                "Aguarde a operação atual terminar e tente de novo.",
-                Toast.LENGTH_SHORT).show();return;}
-            dialog.dismiss();
-            runGlobalSearch(s,term);});
-        actions.addView(go,new LinearLayout.LayoutParams(0,dp(52),1));
-        Button back=button("Voltar",false,dialog::dismiss);
-        LinearLayout.LayoutParams bp=new LinearLayout.LayoutParams(0,dp(52),1);bp.leftMargin=dp(8);
-        actions.addView(back,bp);box.addView(actions);
-        input.setOnEditorActionListener((v,action,event)->{
-            if(action==android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH){
-                go.performClick();return true;}return false;});
-        dialog.setContentView(box);dialog.show();
-        if(dialog.getWindow()!=null){
-            dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
-            dialog.getWindow().setLayout(
-                Math.min(getResources().getDisplayMetrics().widthPixels-dp(28),dp(560)),-2);}
+        if(session==null)return;if(searchPanel!=null){searchPanel.dialog.dismiss();}
+        SearchPanel panel=new SearchPanel(session,profile);searchPanel=panel;panel.show();
     }
-    /** Busca global real (lupa do header): filmes + séries + canais
-     *  da lista autorizada em paralelo, com tela de carregamento
-     *  imediata — nunca dialog fechado sem retorno. Falha de uma
-     *  seção não derruba as outras (seção nula = erro com retry). */
-    private void runGlobalSearch(NativeApi.Session s,String term){
-        if(session!=s||settingsBusy)return;collectionOpen=true;showShell();
-        mainArea.removeAllViews();gap(mainArea,8);
-        mainArea.addView(text("Resultados da busca",tv?27:23,WHITE,true));
-        gap(mainArea,10);
-        LinearLayout wait=linear(LinearLayout.HORIZONTAL);
-        wait.setGravity(Gravity.CENTER_VERTICAL);
-        wait.addView(new android.widget.ProgressBar(this),
-            new LinearLayout.LayoutParams(dp(34),dp(34)));
-        TextView searching=text("Buscando “"+term+"” em filmes, séries e canais…",
-            15,MUTED,false);
-        LinearLayout.LayoutParams sp=new LinearLayout.LayoutParams(0,-2,1);
-        sp.leftMargin=dp(12);wait.addView(searching,sp);
-        mainArea.addView(wait);
-        settingRequest(s,()->{JSONArray[] result=new JSONArray[3];
-            String[] kinds={"movie","series","live"};
-            Thread[] threads=new Thread[3];
-            for(int n=0;n<3;n++){final int index=n;
-                threads[n]=new Thread(()->{
-                    try{result[index]=api.search(s,kinds[index],term);}
-                    catch(Exception ignored){}});
-                threads[n].start();}
-            for(Thread thread:threads)thread.join();
-            return result;},result->globalSearchResults(s,term,result));
-    }
-    private void globalSearchResults(NativeApi.Session s,String term,JSONArray[] rows){
-        if(session!=s)return;collectionOpen=true;showShell();
-        mainArea.removeAllViews();gap(mainArea,8);
-        LinearLayout heading=linear(LinearLayout.HORIZONTAL);heading.setGravity(Gravity.CENTER_VERTICAL);
-        heading.addView(text("Resultados da busca",tv?27:23,WHITE,true),new LinearLayout.LayoutParams(-2,-2));
-        TextView termChip=text("“"+term+"”",12,PURPLE,true);
-        termChip.setPadding(dp(10),dp(5),dp(10),dp(5));
-        termChip.setBackground(bg(0xff2a1c47,0xff6b4fae,14));
-        termChip.setMaxLines(1);termChip.setEllipsize(TextUtils.TruncateAt.END);
-        LinearLayout.LayoutParams tcp=new LinearLayout.LayoutParams(0,-2,1);
-        tcp.leftMargin=dp(10);heading.addView(termChip,tcp);
-        mainArea.addView(heading);
-        ScrollView scroll=hiddenScroll();LinearLayout sections=linear(LinearLayout.VERTICAL);
-        scroll.addView(sections);mainArea.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-        String[] labels={"Filmes","Séries","Ao vivo"};
-        for(int n=0;n<rows.length;n++){
-            JSONArray list=rows[n];
-            gap(sections,12);
-            sections.addView(text(NativeReplicaB.sectionLabel(labels[n],
-                list==null?-1:list.length()),18,PURPLE,true));gap(sections,6);
-            if(list==null||list.length()==0){
-                sections.addView(text(list==null?"Não foi possível consultar esta seção agora."
-                    :"Nenhum resultado nesta seção.",14,MUTED,false));continue;}
-            warmArt(list);
-            boolean live=n==2;
-            if(live){
-                for(int i=0;i<list.length();i++){JSONObject item=list.optJSONObject(i);if(item==null)continue;
-                    // Sem número de canal: a busca não é a grade do
-                    // Ao vivo (pageStack de outra aba deslocaria o nº).
-                    LinearLayout card=posterCard(item,dp(320),true,-1);
-                    card.setOnClickListener(v->openLive(item));
-                    sections.addView(card,new LinearLayout.LayoutParams(-1,-2));gap(sections,6);}
+    /** Full-screen, profile-scoped search. A new query invalidates old responses immediately;
+     * the debounce bounds server load, while each family's first page appears independently. */
+    private final class SearchPanel {
+        final NativeApi.Session owner;final String pid,historyKey;final boolean unlocked;
+        final Dialog dialog=new Dialog(NativeMainActivity.this);
+        final NativeSearchState state=new NativeSearchState();
+        final Future<?>[] tasks=new Future<?>[3];final boolean[] fetching=new boolean[3];
+        final LinearLayout[] sections=new LinearLayout[3];final Button[] filters=new Button[4];
+        LinearLayout surface,body,recentBox;HorizontalScrollView filterRail;ScrollView scroll;
+        EditText input;TextView status;Runnable debounce;int selected=-1;boolean closed,started;
+        SearchPanel(NativeApi.Session s,String profileId){
+            owner=s;pid=profileId;unlocked=s.parentalUnlocked();historyKey="query|"+s.code+"|"+s.playlist+"|"+pid;
+        }
+        boolean valid(){return !closed&&searchPanel==this&&session==owner&&profile.equals(pid)&&!isFinishing()&&owner.parentalUnlocked()==unlocked;}
+        JSONArray history(){try{return new JSONArray(getSharedPreferences("wv_search_history",MODE_PRIVATE).getString(historyKey,"[]"));}catch(Exception ignored){return new JSONArray();}}
+        void remember(String term){if(term.trim().isEmpty())return;
+            getSharedPreferences("wv_search_history",MODE_PRIVATE).edit().putString(historyKey,NativeSearchState.remember(history(),term).toString()).apply();}
+        void hideKeyboard(){((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(input.getWindowToken(),0);}
+        void show(){
+            dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+            surface=linear(LinearLayout.VERTICAL);surface.setBackgroundColor(BG);
+            int side=tv?22:14;surface.setPadding(dp(side),dp(tv?12:14),dp(side),dp(8));
+            LinearLayout top=linear(LinearLayout.HORIZONTAL);top.setGravity(Gravity.CENTER_VERTICAL);
+            ImageButton back=iconButton("back","Voltar da pesquisa",false,dialog::dismiss);
+            top.addView(back,new LinearLayout.LayoutParams(dp(tv?52:44),dp(tv?52:44)));
+            LinearLayout field=linear(LinearLayout.HORIZONTAL);field.setGravity(Gravity.CENTER_VERTICAL);field.setBackground(bg(PANEL,EDGE,28));
+            LinearLayout.LayoutParams fieldParams=new LinearLayout.LayoutParams(0,dp(tv?56:48),1);fieldParams.leftMargin=dp(10);top.addView(field,fieldParams);
+            ImageView searchGlyph=glyph("search",MUTED);LinearLayout.LayoutParams gp=new LinearLayout.LayoutParams(dp(22),dp(22));gp.leftMargin=dp(13);gp.rightMargin=dp(5);field.addView(searchGlyph,gp);
+            input=new EditText(NativeMainActivity.this);input.setHint("Filme, série ou canal");input.setSingleLine(true);
+            input.setContentDescription("Pesquisar filme, série ou canal");input.setTextColor(WHITE);input.setHintTextColor(MUTED);input.setTextSize(tv?21:16);
+            input.setPadding(dp(4),0,dp(4),0);input.setBackgroundColor(Color.TRANSPARENT);
+            input.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+            input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(180)});
+            input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+            field.addView(input,new LinearLayout.LayoutParams(0,-1,1));
+            Button clear=button("×",false,()->{input.setText("");input.requestFocus();});clear.setContentDescription("Limpar pesquisa");clear.setTextSize(20);
+            clear.setBackgroundColor(Color.TRANSPARENT);clear.setPadding(0,0,0,0);field.addView(clear,new LinearLayout.LayoutParams(dp(40),-1));
+            surface.addView(top);gap(surface,12);
+            filterRail=hiddenRail();LinearLayout filterRow=linear(LinearLayout.HORIZONTAL);
+            for(int n=0;n<4;n++){final int index=n-1;Button b=button(n==0?"Tudo":NativeSearchState.LABELS[n-1],n==0,()->select(index));b.setTextSize(tv?16:13);filters[n]=b;
+                LinearLayout.LayoutParams fp=new LinearLayout.LayoutParams(-2,dp(tv?48:40));fp.rightMargin=dp(7);filterRow.addView(b,fp);}
+            filterRail.addView(filterRow);surface.addView(filterRail);filterRail.setVisibility(View.GONE);
+            status=text("",13,MUTED,false);status.setPadding(dp(4),dp(8),dp(4),dp(4));status.setVisibility(View.GONE);surface.addView(status);
+            scroll=hiddenScroll();scroll.setFillViewport(true);body=linear(LinearLayout.VERTICAL);scroll.addView(body);surface.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+            recentBox=linear(LinearLayout.VERTICAL);body.addView(recentBox);
+            for(int n=0;n<3;n++){sections[n]=linear(LinearLayout.VERTICAL);body.addView(sections[n]);sections[n].setVisibility(View.GONE);}
+            showRecent();
+            input.addTextChangedListener(new android.text.TextWatcher(){
+                public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+                public void onTextChanged(CharSequence s,int start,int before,int count){changed(false);}
+                public void afterTextChanged(android.text.Editable e){}
+            });
+            input.setOnEditorActionListener((v,action,event)->{
+                if(action==android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH||
+                    (event!=null&&event.getKeyCode()==android.view.KeyEvent.KEYCODE_ENTER&&event.getAction()==android.view.KeyEvent.ACTION_UP)){
+                    String term=input.getText().toString().trim();if(!term.isEmpty()){remember(term);changed(true);}hideKeyboard();return true;
+                }return false;});
+            dialog.setContentView(surface);dialog.setOnDismissListener(d->{if(!closed){if(valid()&&started)remember(state.term());closed=true;cancel();state.start("");if(searchPanel==this)searchPanel=null;}});
+            dialog.show();Window w=dialog.getWindow();if(w!=null){
+                w.setBackgroundDrawableResource(android.R.color.transparent);
+                w.setStatusBarColor(BG);w.setNavigationBarColor(BG);
+                w.setLayout(-1,-1);w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE|(tv?WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN:WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE));
+            }
+            input.requestFocus();
+            if(!tv)input.post(()->{if(valid())((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).showSoftInput(input,android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);});
+        }
+        void cancel(){
+            if(debounce!=null)main.removeCallbacks(debounce);debounce=null;
+            for(int i=0;i<3;i++){if(tasks[i]!=null)tasks[i].cancel(true);tasks[i]=null;fetching[i]=false;}searchIo.purge();
+        }
+        void showRecent(){
+            recentBox.removeAllViews();recentBox.setVisibility(View.VISIBLE);JSONArray list=history();
+            LinearLayout head=linear(LinearLayout.HORIZONTAL);head.setGravity(Gravity.CENTER_VERTICAL);
+            head.addView(text("BUSCAS RECENTES",14,MUTED,true),new LinearLayout.LayoutParams(0,-2,1));
+            if(list.length()>0){Button clear=button("Limpar",false,()->{getSharedPreferences("wv_search_history",MODE_PRIVATE).edit().remove(historyKey).apply();showRecent();});head.addView(clear,new LinearLayout.LayoutParams(-2,dp(40)));}
+            recentBox.addView(head);gap(recentBox,8);
+            if(list.length()==0){recentBox.addView(text("Suas buscas aparecerão aqui.",14,MUTED,false));return;}
+            for(int i=0;i<list.length();i++){final String term=list.optString(i);Button item=button("◷  "+term,false,()->{input.setText(term);input.setSelection(input.length());remember(term);changed(true);hideKeyboard();});item.setGravity(Gravity.CENTER_VERTICAL|Gravity.START);
+                recentBox.addView(item,new LinearLayout.LayoutParams(-2,dp(44)));gap(recentBox,7);}
+        }
+        void changed(boolean immediate){
+            if(!valid())return;String term=input.getText().toString().trim();
+            if(immediate&&term.equals(state.term())&&started&&debounce==null)return;
+            cancel();long mark=state.start(term);started=false;selected=-1;
+            for(int i=0;i<3;i++){sections[i].removeAllViews();sections[i].setVisibility(View.GONE);}
+            status.setVisibility(View.GONE);scroll.scrollTo(0,0);
+            if(term.isEmpty()){filterRail.setVisibility(View.GONE);showRecent();return;}
+            recentBox.setVisibility(View.GONE);filterRail.setVisibility(View.VISIBLE);updateFilters();
+            status.setText(term.length()<2&&!immediate?"Digite mais uma letra para pesquisar…":"Buscando…");status.setVisibility(View.VISIBLE);
+            if(term.length()<2&&!immediate)return;
+            debounce=()->{debounce=null;if(!valid()||!state.active(mark))return;started=true;for(int i=0;i<3;i++)fetch(i,null,mark);};
+            if(immediate)debounce.run();else main.postDelayed(debounce,260);
+        }
+        void select(int index){hideKeyboard();selected=index;updateFilters();for(int i=0;i<3;i++)paint(i);scroll.scrollTo(0,0);}
+        void updateFilters(){
+            for(int n=0;n<4;n++){filters[n].setText(n==0?"Tudo":NativeSearchState.LABELS[n-1]+" "+state.count(n-1));filters[n].setBackground(selectable(selected==n-1));}
+        }
+        void fetch(int i,Object cursor,long mark){
+            if(!valid()||!state.active(mark)||fetching[i])return;fetching[i]=true;
+            final String term=state.term();
+            tasks[i]=searchIo.submit(()->{try{
+                JSONObject page=api.searchPage(owner,NativeSearchState.KINDS[i],term,cursor);
+                main.post(()->{if(!valid()||!state.active(mark))return;fetching[i]=false;tasks[i]=null;
+                    if(state.accept(mark,i,cursor,page)){updateFilters();paint(i);updateStatus();}});
+            }catch(Exception e){main.post(()->{if(!valid()||!state.active(mark))return;fetching[i]=false;tasks[i]=null;
+                if(e instanceof NativeApi.ApiError){NativeApi.ApiError apiError=(NativeApi.ApiError)e;
+                    if(apiError.revisionConflict()||apiError.status==401||apiError.status==403){dialog.dismiss();recoverRevision();return;}}
+                if(state.fail(mark,i)){updateFilters();paint(i);updateStatus();}
+            });}});
+            paint(i);
+        }
+        void updateStatus(){boolean pending=false,any=false,failed=false;for(int i=0;i<3;i++){pending|=fetching[i];any|=state.rows(i).length()>0;failed|=state.failed(i);}
+            status.setVisibility(pending||!any&&!failed?View.VISIBLE:View.GONE);
+            status.setText(pending?"Buscando mais resultados…":"Nenhum conteúdo encontrado.");
+        }
+        void open(JSONObject item){if(!valid()){dialog.dismiss();return;}remember(state.term());hideKeyboard();details(item);}
+        void paint(int i){
+            LinearLayout section=sections[i];section.removeAllViews();
+            if(selected!=-1&&selected!=i){section.setVisibility(View.GONE);return;}
+            JSONArray rows=state.rows(i);int count=rows.length();
+            if(count==0&&!state.failed(i)&&(!state.received(i)||selected==-1)){
+                section.setVisibility(View.GONE);return;
+            }
+            section.setVisibility(View.VISIBLE);gap(section,13);
+            section.addView(text(NativeSearchState.LABELS[i].toUpperCase(java.util.Locale.forLanguageTag("pt-BR")),14,MUTED,true));gap(section,9);
+            if(count==0&&!state.failed(i)){section.addView(text("Nenhum resultado nesta categoria.",14,MUTED,false));}
+            int visible=selected==-1?Math.min(count,i==0?5:12):count;
+            if(i==0){
+                for(int j=0;j<visible;j++){JSONObject item=rows.optJSONObject(j);if(item==null)continue;LinearLayout card=posterCard(item,dp(320),true,-1);
+                    card.setOnClickListener(v->open(item));section.addView(card,new LinearLayout.LayoutParams(-1,-2));gap(section,6);}
             }else{
-                int cols=NativeReplicaB.contentColumns(widthDp()-28,tv);
-                int w=dp(NativeReplicaB.rowCardWidthDp(widthDp()-28,cols,9));
-                for(int i=0;i<list.length();i+=cols){
-                    LinearLayout row=linear(LinearLayout.HORIZONTAL);
-                    for(int c=0;c<cols&&i+c<list.length();c++){JSONObject item=list.optJSONObject(i+c);if(item==null)continue;
-                        LinearLayout card=posterCard(item,w,false);
-                        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(w,-2);
-                        if(c<cols-1)lp.rightMargin=dp(9);
-                        row.addView(card,lp);}
-                    sections.addView(row);gap(sections,9);}
+                int cols=Math.max(2,NativeReplicaB.contentColumns(widthDp()-(tv?44:28),tv));
+                int w=dp(NativeReplicaB.rowCardWidthDp(widthDp()-(tv?44:28),cols,9));
+                for(int j=0;j<visible;j+=cols){LinearLayout row=linear(LinearLayout.HORIZONTAL);
+                    for(int c=0;c<cols&&j+c<visible;c++){JSONObject item=rows.optJSONObject(j+c);if(item==null)continue;
+                        LinearLayout card=posterCard(item,w,false);card.setOnClickListener(v->open(item));LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(w,-2);lp.rightMargin=dp(c==cols-1?0:9);row.addView(card,lp);}
+                    section.addView(row);gap(section,10);}
+            }
+            if(state.failed(i)){
+                section.addView(button("Tentar novamente",false,()->fetch(i,state.next(i),state.epoch())),new LinearLayout.LayoutParams(-1,dp(45)));
+            }else if(fetching[i]){
+                section.addView(text("Carregando…",13,MUTED,false));
+            }else if(selected==-1&&(visible<count||state.next(i)!=null)){
+                section.addView(button("Ver todos · "+NativeSearchState.LABELS[i],false,()->select(i)),new LinearLayout.LayoutParams(-1,dp(45)));
+            }else if(state.next(i)!=null){
+                section.addView(button("Carregar mais resultados",false,()->fetch(i,state.next(i),state.epoch())),new LinearLayout.LayoutParams(-1,dp(45)));
             }
         }
-        boolean anyFailed=false;
-        for(JSONArray row:rows)if(row==null)anyFailed=true;
-        gap(sections,10);
-        LinearLayout actions=linear(LinearLayout.HORIZONTAL);
-        if(anyFailed){
-            Button retry=button("Tentar novamente",true,
-                ()->runGlobalSearch(s,term));
-            actions.addView(retry,new LinearLayout.LayoutParams(0,dp(50),1));}
-        Button again=button("⌕ Nova busca",!anyFailed,this::globalSearchDialog);
-        LinearLayout.LayoutParams againParams=new LinearLayout.LayoutParams(0,dp(50),1);
-        if(anyFailed)againParams.leftMargin=dp(8);
-        actions.addView(again,againParams);
-        Button back=button("Voltar",false,
-            ()->{collectionOpen=false;showShell();load();});
-        LinearLayout.LayoutParams backParams=new LinearLayout.LayoutParams(0,dp(50),1);
-        backParams.leftMargin=dp(8);actions.addView(back,backParams);
-        sections.addView(actions);
     }
     /** Minha lista: real tab with Favoritos + Continuar assistindo of
      *  the active profile, reusing the same cloud collection data as
@@ -1486,7 +1524,7 @@ public final class NativeMainActivity extends Activity {
         io.submit(()->{try{NativeProfiles current=new NativeProfiles(api.profileCloud(s,null));boolean on=!current.favorite(s,pid,item);JSONObject response=api.profileCloud(s,current.change(s,"favorite",pid,item,on));NativeProfiles.requireNoConflict(response);NativeProfiles fresh=new NativeProfiles(response);main.post(()->{if(session==s&&pid.equals(profile)&&!isFinishing()){profiles=fresh;Toast.makeText(this,on?"Adicionado aos favoritos":"Removido dos favoritos",Toast.LENGTH_SHORT).show();if(after!=null)after.run();}});}catch(Exception e){main.post(()->{if(session==s&&!isFinishing())Toast.makeText(this,"Não foi possível sincronizar o favorito.",Toast.LENGTH_LONG).show();});}});
     }
     private boolean isFavorite(JSONObject item){try{return profiles!=null&&profiles.favorite(session,profile,item);}catch(Exception e){return false;}}
-    private <T>void request(Work<T> work,Done<T> done){final int mark=++generation;busy=true;io.submit(()->{try{T value=work.run();main.post(()->{if(mark!=generation||isFinishing())return;busy=false;done.done(value);});}catch(Exception ex){main.post(()->{if(mark!=generation||isFinishing())return;busy=false;if(ex instanceof NativeApi.ApiError&&((NativeApi.ApiError)ex).revisionConflict()){recoverRevision();return;}if(ex instanceof NativeApi.ApiError&&(((NativeApi.ApiError)ex).status==401||((NativeApi.ApiError)ex).status==403)){store.clear();session=null;clearCatalogCache();profiles=null;images.clear();showActivation("Sessão expirada. Verifique a ativação.");return;}if(message!=null)message.setText(NativeParity.catalogFailure(tabLabel(tab),ex instanceof NativeApi.ApiError?((NativeApi.ApiError)ex).status:0,ex instanceof NativeApi.ApiError?((NativeApi.ApiError)ex).serverMessage:"",false));mainArea.addView(button("Tentar novamente",true,this::load));});}});}
+    private <T>void request(Work<T> work,Done<T> done){final int mark=++generation;busy=true;io.submit(()->{try{T value=work.run();main.post(()->{if(mark!=generation||isFinishing())return;busy=false;done.done(value);});}catch(Exception ex){main.post(()->{if(mark!=generation||isFinishing())return;busy=false;if(ex instanceof NativeApi.ApiError&&((NativeApi.ApiError)ex).revisionConflict()){recoverRevision();return;}if(ex instanceof NativeApi.ApiError&&(((NativeApi.ApiError)ex).status==401||((NativeApi.ApiError)ex).status==403)){if(((NativeApi.ApiError)ex).status==401)store.pause();NativeLiveSession.revoke(session);session=null;clearCatalogCache();profiles=null;images.clear();showActivation("Sessão expirada. Verifique a ativação.");return;}if(message!=null)message.setText(NativeParity.catalogFailure(tabLabel(tab),ex instanceof NativeApi.ApiError?((NativeApi.ApiError)ex).status:0,ex instanceof NativeApi.ApiError?((NativeApi.ApiError)ex).serverMessage:"",false));mainArea.addView(button("Tentar novamente",true,this::load));});}});}
     private String tabLabel(String family){return family.equals("home")?"Início":family.equals("live")?"Ao vivo":family.equals("movie")?"Filmes":family.equals("sport")?"Futebol e esportes":family.equals("mylist")?"Minha lista":"Séries";}
     /** Catalog load bounded by a watchdog: error with cause + retry, never infinite. */
     private <T>void catalogRequest(String family,Work<T> work,Done<T> done){catalogRequest(family,work,done,false);}
@@ -1524,7 +1562,7 @@ public final class NativeMainActivity extends Activity {
                         settled[0]=true;if(!quiet)busy=false;main.removeCallbacks(catalogWatchdog);
                         if(ex instanceof NativeApi.ApiError&&((NativeApi.ApiError)ex).revisionConflict()){recoverRevision();return;}
                         if(ex instanceof NativeApi.ApiError&&(status==401||status==403)){
-                            store.clear();session=null;clearCatalogCache();purgeDiskCache();profiles=null;images.clear();
+                            if(status==401)store.pause();NativeLiveSession.revoke(session);session=null;clearCatalogCache();purgeDiskCache();profiles=null;images.clear();
                             showActivation("Sessão expirada. Verifique a ativação.");return;}
                         if(!quiet)showCatalogError(family,NativeParity.catalogFailure(tabLabel(family),status,
                             ex instanceof NativeApi.ApiError?((NativeApi.ApiError)ex).serverMessage:"",false));});
@@ -2686,6 +2724,7 @@ public final class NativeMainActivity extends Activity {
         previewEpoch++;if(previewTask!=null){previewTask.cancel(true);previewTask=null;}
         if(previewStart!=null){main.removeCallbacks(previewStart);previewStart=null;}
         embeddedLive.close();
+        if(previewPresence!=null){previewPresence.close();previewPresence=null;}
         if(liveMiniLogo!=null)liveMiniLogo.setVisibility(View.VISIBLE);
     }
     private void startEmbeddedPreview(JSONObject item){
@@ -2704,7 +2743,14 @@ public final class NativeMainActivity extends Activity {
                             if(epoch!=previewEpoch||target!=liveMiniPlayer)return;
                             if(liveMiniLogo!=null)liveMiniLogo.setVisibility(playing?View.GONE:View.VISIBLE);
                             if(liveMiniStatus!=null){liveMiniStatus.setText(status);liveMiniStatus.setVisibility(status.isEmpty()?View.GONE:View.VISIBLE);}
-                            if(playing)recordRecentLive(item);
+                            if(playing){
+                                recordRecentLive(item);
+                                if(previewPresence==null)previewPresence=NativePlayerPresence.create(api,s,isTv(),BuildConfig.VERSION_NAME,profile);
+                                previewPresence.observe(NativePlayerPresence.Surface.PREVIEW,item,"playing",-1,-1);
+                            }else if(previewPresence!=null){
+                                if(status.startsWith("Carregando"))previewPresence.observe(NativePlayerPresence.Surface.PREVIEW,item,"buffering",-1,-1);
+                                else {previewPresence.close();previewPresence=null;}
+                            }
                         });});
                 }catch(Exception error){main.post(()->{if(epoch==previewEpoch&&liveMiniStatus!=null){
                     liveMiniStatus.setText("Prévia indisponível · toque para assistir");liveMiniStatus.setVisibility(View.VISIBLE);}});}
@@ -3647,5 +3693,5 @@ public final class NativeMainActivity extends Activity {
     @Override protected void onResume(){super.onResume();foreground=true;if(nativeUpdater!=null)nativeUpdater.resume();
         if(session!=null&&(tab.equals("live")||tab.equals("sport"))&&liveMiniPlayer!=null&&livePreviewItem!=null)startEmbeddedPreview(livePreviewItem);if(session!=null&&profileChosen&&!profilePickerVisible&&!entryVisible)maybeShowExpiry(session);}
     @Override protected void onPause(){foreground=false;releaseEmbeddedPreview();super.onPause();}
-    @Override protected void onDestroy(){if(nativeUpdater!=null)nativeUpdater.close();stopEntrySync();entryIo.shutdownNow();stopLivePages();releaseEmbeddedPreview();previewIo.shutdownNow();generation++;session=null;refreshingPlaylist=false;main.removeCallbacks(presenceTick);main.removeCallbacks(revalidateTick);main.removeCallbacks(activationPoll);main.removeCallbacks(clockTick);main.removeCallbacks(heroTick);io.shutdownNow();guideIo.shutdownNow();detailsIo.shutdownNow();artworkIo.shutdownNow();homeIo.shutdownNow();profileChoiceEpoch++;profileIo.shutdownNow();profileFetchIo.shutdownNow();catalogIo.shutdownNow();vodPageIo.shutdownNow();if(images!=null)images.close();super.onDestroy();}
+    @Override protected void onDestroy(){closeSearch();searchIo.shutdownNow();if(nativeUpdater!=null)nativeUpdater.close();stopEntrySync();entryIo.shutdownNow();stopLivePages();releaseEmbeddedPreview();previewIo.shutdownNow();generation++;session=null;refreshingPlaylist=false;main.removeCallbacks(presenceTick);main.removeCallbacks(revalidateTick);main.removeCallbacks(activationPoll);main.removeCallbacks(clockTick);main.removeCallbacks(heroTick);io.shutdownNow();guideIo.shutdownNow();detailsIo.shutdownNow();artworkIo.shutdownNow();homeIo.shutdownNow();profileChoiceEpoch++;profileIo.shutdownNow();profileFetchIo.shutdownNow();catalogIo.shutdownNow();vodPageIo.shutdownNow();if(images!=null)images.close();super.onDestroy();}
 }

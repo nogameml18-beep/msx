@@ -37,6 +37,7 @@ final class NativeLiveSession {
         JSONArray categories=new JSONArray();String category="",catKey="",categoryName="Todos";
         final String profile;
         int index;
+        volatile boolean revoked;
         Holder(NativeApi api, NativeApi.Session session, JSONArray channels, int index,
                String profile) {
             this.api = api; this.session = session;
@@ -93,6 +94,7 @@ final class NativeLiveSession {
         Holder h=holder;if(h!=null){h.categories=categories==null?new JSONArray():categories;h.category=category==null?"":category;h.catKey=catKey==null?"":catKey;h.categoryName=name==null?"Todos":name;}
     }
     static Holder get() { return holder; }
+    static void revoke(NativeApi.Session session){Holder h=holder;if(h!=null&&h.session==session)h.revoked=true;}
 
     static void clear(Holder expected) {
         if (holder == expected) holder = null;

@@ -132,6 +132,7 @@ public final class NativePlayerActivity extends Activity {
     private ExoPlayer player;
     private DefaultTrackSelector trackSelector;
     private NativeLiveSession.Holder liveHolder;
+    private NativePlayerPresence playerPresence;
     private final Map<Integer,JSONObject> selectedLiveSources=new HashMap<>();
     private JSONObject liveSource(int index,JSONObject fallback){JSONObject source=selectedLiveSources.get(index);return source==null?NativeLiveGroups.source(fallback):source;}
     private final ExecutorService io=Executors.newSingleThreadExecutor();private final ExecutorService guideWork=Executors.newFixedThreadPool(2);private java.util.concurrent.Future<?> guideTask;private int guideEpoch,guideCategoryIndex,guideIndexedCount=-1;private View guideClose;private JSONArray guideCategories=new JSONArray(),guideRows=new JSONArray();private android.widget.ListView guideList;private TextView guideTitle,guideCount;private NativeImages guideImages;
@@ -180,8 +181,11 @@ public final class NativePlayerActivity extends Activity {
         handler.postDelayed(this,30000);}};
     private final Runnable checkpoint = new Runnable() {
         @Override public void run() {
-            if (!foreground || player == null) return;
+            boolean pip=Build.VERSION.SDK_INT>=26&&isInPictureInPictureMode();
+            if ((!foreground&&!pip) || player == null) return;
+            if(liveHolder!=null&&liveHolder.revoked){if(playerPresence!=null)playerPresence.stop();finish();return;}
             if (player.isPlaying()) publishProgress();
+            observePlayerPresence();
             handler.postDelayed(this, CHECKPOINT_MS);
         }
     };
@@ -204,6 +208,7 @@ public final class NativePlayerActivity extends Activity {
         preferences=new NativePlaybackPrefs(this,liveHolder==null?"preview":liveHolder.session.code,liveHolder==null?"principal":liveHolder.profile);
         fillScreen=live&&preferences.cover();
         tv = isTv();
+        if(liveHolder!=null)playerPresence=NativePlayerPresence.create(liveHolder.api,liveHolder.session,tv,BuildConfig.VERSION_NAME,liveHolder.profile);
         // Horizontal IMEDIATO: force landscape before the first frame even
         // when the phone rotation is locked in portrait (sensorLandscape
         // alone could stay vertical). Once landscape, allow both sides.
@@ -1862,6 +1867,7 @@ public final class NativePlayerActivity extends Activity {
                         "Etapa: reprodução. Causa: "+error.getErrorCodeName()
                         +". Recarregar pede uma nova autorização à lista.");
                     errorCard.setVisibility(View.VISIBLE);
+                    if(playerPresence!=null)playerPresence.stop();
                     showOsd();
                     if(tv&&retryButton!=null)retryButton.requestFocus();
                 }
@@ -1880,8 +1886,9 @@ public final class NativePlayerActivity extends Activity {
                     JSONObject next=NativeLiveSession.nextEpisode(episodesCache,liveHolder.current());
                     if(next!=null){marathonHandled=true;publishProgress();handler.post(()->{if(!isFinishing()&&player!=null&&player.getPlaybackState()==Player.STATE_ENDED)playNextEpisode();});}
                 }
-                updateLoadingChip();refreshOsdClock();
+                updateLoadingChip();refreshOsdClock();observePlayerPresence();
             }
+            @Override public void onIsPlayingChanged(boolean isPlaying){observePlayerPresence();}
             @Override public void onTracksChanged(Tracks tracks) {
                 refreshTrackButtons();
             }
@@ -1935,6 +1942,7 @@ public final class NativePlayerActivity extends Activity {
         if (player == null) return;
         foreground = true;
         player.setPlayWhenReady(resumePlay);
+        observePlayerPresence();
         handler.removeCallbacks(checkpoint);
         handler.postDelayed(checkpoint, CHECKPOINT_MS);
         if(!pip)showOsd();
@@ -1949,6 +1957,7 @@ public final class NativePlayerActivity extends Activity {
             publishProgress();
             if (!pip) player.pause();
         }
+        if(!pip&&playerPresence!=null)playerPresence.stop();
         // Fire OS 5/API 22 has limited decoder resources. Release during
         // pause, not only Stop, following Media3's older-device lifecycle.
         if (Build.VERSION.SDK_INT <= 23) release();
@@ -1966,8 +1975,17 @@ public final class NativePlayerActivity extends Activity {
         super.onStop();
     }
 
+    private void observePlayerPresence(){
+        if(playerPresence==null||player==null||liveHolder==null)return;
+        boolean pip=Build.VERSION.SDK_INT>=26&&isInPictureInPictureMode();
+        if((!foreground&&!pip)||failed||player.getPlaybackState()==Player.STATE_ENDED||player.getPlaybackState()==Player.STATE_IDLE){playerPresence.stop();return;}
+        String state=player.isPlaying()?"playing":player.getPlaybackState()==Player.STATE_BUFFERING?"buffering":"paused";
+        long pos=live?-1:Math.max(0,player.getCurrentPosition()),duration=live?-1:player.getDuration();
+        playerPresence.observe(live?NativePlayerPresence.Surface.FULLSCREEN:NativePlayerPresence.Surface.VOD,liveHolder.current(),state,pos,duration>0?duration:-1);
+    }
     private void release() {
         handler.removeCallbacks(checkpoint);
+        if(playerPresence!=null)playerPresence.stop();
         if (player != null) {
             publishProgress();
             view.setPlayer(null);
@@ -2147,6 +2165,7 @@ public final class NativePlayerActivity extends Activity {
     @Override protected void onDestroy() {
         handler.removeCallbacksAndMessages(null);
         release();
+        if(playerPresence!=null){playerPresence.close();playerPresence=null;}
         if(liveHolder!=null)NativeLiveSession.clear(liveHolder);
         liveHolder=null;
         if(guideTask!=null)guideTask.cancel(true);guideWork.shutdownNow();if(guideImages!=null)guideImages.close();io.shutdownNow();

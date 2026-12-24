@@ -104,6 +104,32 @@ public class NativeApiTest {
         assertEquals("/api/device/catalog/epg",paths.get(1));
         assertEquals(7,bodies.get(1).getInt("days"));
     }
+    @Test public void sameRevisionRefreshesAdminMetadataWithoutReplacingSession() throws Exception {
+        JSONObject original=status("m3u").put("playlist_id","p1").put("brand_name","Marca A").put("parental_generation",3);
+        NativeApi.Session current=new NativeApi.Session(TOKEN,original);
+        current.setParentalGrant(TOKEN,600);
+        NativeApi.Session renewed=new NativeApi.Session(TOKEN,status("m3u").put("playlist_id","p1").put("expires",1901000000L).put("brand_name","Marca B").put("parental_generation",4).put("device_revision",8));
+        assertTrue(current.updateMetadataFrom(renewed));
+        assertEquals(1901000000L,current.expires);assertEquals("Marca B",current.brandName);
+        assertEquals(8,current.deviceRevision);assertFalse(current.parentalUnlocked());
+        NativeApi.Session foreign=new NativeApi.Session(TOKEN,status("m3u").put("playlist_id","p2").put("expires",1950000000L));
+        assertFalse(current.updateMetadataFrom(foreign));assertEquals(1901000000L,current.expires);
+    }
+    @Test public void adminLoginStatesAreNotMisreportedAsProviderOutages() {
+        for(String state:new String[]{"blocked","expired","screen_limit","pending"}){
+            NativeParity.LoginFailure denied=NativeParity.loginFailure(403,state,"",0,"Acesso recusado pelo painel.");
+            assertNotEquals("unavailable",denied.kind);assertTrue(denied.message.contains("painel"));assertFalse(denied.clearPassword);
+        }
+    }
+    @Test public void playerPresenceUsesBearerOnlyAndExactEndpoint() throws Exception {
+        NativeApi.Session s=new NativeApi.Session(TOKEN,status("m3u"));
+        NativeApi api=new NativeApi((path,body,bearer)->{
+            assertEquals("/api/device/player-presence",path);assertEquals(TOKEN,bearer);
+            assertFalse(body.has("token"));assertFalse(body.has("url"));assertEquals("fullscreen",body.optString("surface"));
+            return NativeApi.json("ok",true);
+        });
+        assertTrue(api.playerPresence(s,NativeApi.json("surface","fullscreen")));
+    }
     @Test public void recognizesOnlyTheServerRevisionConflict(){
         assertTrue(new NativeApi.ApiError(400,"","","Lista alterada; atualize o catálogo",0).revisionConflict());
         assertTrue(new NativeApi.ApiError(409,"","","Lista alterada; atualize o catálogo",0).revisionConflict());
@@ -120,5 +146,17 @@ public class NativeApiTest {
         assertFalse(api.posterArtwork(s,NativeApi.json("kind","movie","seq",42),false).optString("poster").isEmpty());
         assertFalse(api.posterArtwork(s,NativeApi.json("kind","series","seq",42),false).optString("poster").isEmpty());
         assertEquals(2,n[0]);
+    }
+    @Test public void searchPreservesRealTotalAndTheEndpointCursor() throws Exception {
+        final java.util.List<JSONObject> requests=new java.util.ArrayList<>();
+        NativeApi api=new NativeApi((path,body,bearer)->{requests.add(body);return NativeApi.json("total",81,"next",36,"items",new JSONArray());});
+        NativeApi.Session m3u=new NativeApi.Session(TOKEN,status("m3u"));
+        JSONObject first=api.searchPage(m3u,"movie","Doctor",null);
+        assertEquals(81,first.getInt("total"));assertEquals(36,first.getInt("next"));assertEquals("Doctor",requests.get(0).getString("query"));
+        api.searchPage(m3u,"movie","Doctor",36);assertEquals(36,requests.get(1).getInt("offset"));
+        api.searchPage(m3u,"live","Canal",42);assertEquals(42,requests.get(2).getInt("after"));
+        NativeApi.Session xtream=new NativeApi.Session(TOKEN,status("xtream"));JSONObject cursor=NativeApi.json("kind",0,"category",2,"offset",36);
+        api.searchPage(xtream,"live","Canal",cursor);assertEquals(2,requests.get(3).getJSONObject("cursor").getInt("category"));
+        assertTrue(requests.get(3).getBoolean("parental_filter"));
     }
 }
