@@ -44,6 +44,25 @@ final class NativeRecoveryPolicy {
         return "normal";
     }
     static boolean denied(int http){return http==401||http==403||http==406||http==429;}
+    // HTTP failures happen after a valid catalogue grant; never switch to a
+    // different engine or alternate access on explicit provider denial.
+    static boolean retryVodHttp(int status,boolean alreadyRetried){
+        return !alreadyRetried&&(status==404||status==410||status==408||status==500||status==502||status==503||status==504);
+    }
+    static String vodHttpMessage(int status){
+        String prefix="HTTP "+status+" · ";
+        if(status==401||status==403||status==406)return prefix+"A fonte recusou o acesso. Volte ao catálogo e confirme a autorização da lista.";
+        if(status==429)return prefix+"Limite temporário da fonte. Aguarde antes de tentar novamente.";
+        if(status==404||status==410)return prefix+"O conteúdo não está disponível neste endereço agora.";
+        if(status==408||status>=500)return prefix+"A fonte está temporariamente indisponível.";
+        return prefix+"A fonte não conseguiu atender à reprodução.";
+    }
+    static long vodRetryDelayMs(String retryAfter){
+        // Numeric Retry-After is in seconds. A conservative 30s fallback
+        // applies when the source did not supply a usable value.
+        try{return Math.max(1000L,Math.min(86400L,Long.parseLong(retryAfter.trim()))*1000L);}
+        catch(Exception ignored){return 30000L;}
+    }
     Candidate current(){return stopped?null:plan.get(index);}
     Candidate failure(Fault fault,int http){
         if(stopped||denied(http)||attempts>=5){stopped=true;return null;}
