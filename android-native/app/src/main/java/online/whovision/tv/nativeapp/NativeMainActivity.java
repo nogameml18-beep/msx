@@ -96,7 +96,7 @@ public final class NativeMainActivity extends Activity {
         String mode=session==null?"m3u":session.mode;
         return NativeParity.validOrder(family,mode,sortOrders.get(family));
     }
-    private LinearLayout root,mainArea,nav;private TextView message;private boolean activationVisible=false;
+    private LinearLayout root,mainArea,nav;private TextView message;private boolean activationVisible=false,authenticatedWaitVisible=false;
     // While the login screen is up, re-check activation/list readiness so
     // panel linking + activation opens the app by itself, fields intact.
     private final Runnable activationPoll=new Runnable(){public void run(){if(session==null&&activationVisible&&!busy&&!isFinishing())connect(false,true);}};private GridView grid;private JSONArray data=new JSONArray();
@@ -262,7 +262,7 @@ public final class NativeMainActivity extends Activity {
         v.setOnClickListener(x->click.run());return v;
     }
     private void showActivation(String state){
-        closeSearch();stopEntrySync();profileChoiceEpoch++;profileChoosing=false;profileRetryId="";activationVisible=true;profilePickerVisible=false;tv=isTv();main.removeCallbacks(activationPoll);main.postDelayed(activationPoll,5000);buildRoot();
+        closeSearch();stopEntrySync();profileChoiceEpoch++;profileChoosing=false;profileRetryId="";authenticatedWaitVisible=false;activationVisible=true;profilePickerVisible=false;tv=isTv();main.removeCallbacks(activationPoll);main.postDelayed(activationPoll,5000);buildRoot();
         root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{0xff1d1034,0xff110d1c,BG}));
         ScrollView scroll=hiddenScroll();scroll.setFillViewport(true);scroll.setVerticalScrollBarEnabled(false);
         LinearLayout box=linear(LinearLayout.VERTICAL);box.setPadding(dp(10),dp(20),dp(10),dp(18));scroll.addView(box,new ViewGroup.LayoutParams(-1,-2));
@@ -369,8 +369,46 @@ public final class NativeMainActivity extends Activity {
             }
         });
     }
+    private void showAuthenticatedWait(String note){
+        closeSearch();stopEntrySync();profileChoiceEpoch++;authenticatedWaitVisible=true;activationVisible=true;profilePickerVisible=false;tv=isTv();
+        buildRoot();root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{0xff20123a,0xff090b13,0xff09090e}));
+        LinearLayout center=linear(LinearLayout.VERTICAL);center.setGravity(Gravity.CENTER);padding(center,18);root.addView(center,new LinearLayout.LayoutParams(-1,-1));
+        LinearLayout logo=linear(LinearLayout.VERTICAL);logo.setGravity(Gravity.CENTER);brand(logo);center.addView(logo);gap(center,24);
+        TextView heading=text("Atualizando sua lista",tv?26:22,WHITE,true);heading.setGravity(Gravity.CENTER);center.addView(heading);gap(center,12);
+        message=text(note,tv?17:15,MUTED,false);message.setGravity(Gravity.CENTER);center.addView(message,new LinearLayout.LayoutParams(Math.min(dp(600),dp(widthDp()-55)),-2));gap(center,18);
+        ProgressBar progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);progress.setIndeterminate(true);progress.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(PURPLE));center.addView(progress,new LinearLayout.LayoutParams(Math.min(dp(510),dp(widthDp()-60)),dp(7)));gap(center,20);
+        center.addView(button("Verificar novamente",true,()->connect(false)),new LinearLayout.LayoutParams(Math.min(dp(400),dp(widthDp()-48)),dp(48)));
+        main.removeCallbacks(activationPoll);main.postDelayed(activationPoll,5000);
+    }
     private void connect(boolean explicit){connect(explicit,false);}
-    private void connect(boolean explicit,boolean quiet){if(busy)return;if(explicit)store.resume();else if(store.paused())return;final int mark=++generation;busy=true;if(message!=null&&!quiet)message.setText("Confirmando licença e lista…");io.submit(()->{try{NativeApi.Session s;String cached=store.read();if(!cached.isEmpty()){try{s=api.status(mac,cached,false);}catch(NativeApi.ApiError e){if(e.status!=401)throw e;store.pause();throw new NativeApi.ApiError(401,"session_active","","A sessão foi encerrada. Entre novamente com seu provedor, usuário e senha.",0);}}else s=api.open(mac);final NativeApi.Session done=s;main.post(()->{if(mark!=generation||isFinishing())return;busy=false;session=done;reportPlatform(done);main.removeCallbacks(activationPoll);clearCatalogCache();store.resume();store.saveAsync(done.token);images.scope(artScope(done));tab="home";category="";query="";profileChosen=false;beginEntrySync(done);main.removeCallbacks(revalidateTick);main.postDelayed(revalidateTick,90000);});}catch(Exception e){final String state=activationMessage(e);final boolean retry=activationRetryable(e);main.post(()->{if(mark!=generation||isFinishing())return;busy=false;session=null;if(activationVisible&&message!=null){message.setText(state);if(retry){main.removeCallbacks(activationPoll);main.postDelayed(activationPoll,5000);}}else{images.clear();showActivation(state);if(retry){main.removeCallbacks(activationPoll);main.postDelayed(activationPoll,5000);}}});}});}
+    private void connect(boolean explicit,boolean quiet){
+        if(busy)return;if(explicit)store.resume();else if(store.paused())return;
+        final int mark=++generation;busy=true;if(message!=null&&!quiet)message.setText("Confirmando licença e lista…");
+        io.submit(()->{try{
+            NativeApi.Session s;String cached=store.read();
+            if(cached.isEmpty()){
+                // MAC claim is one-time. Persist the freshly issued bearer
+                // first: a status timeout or concurrent catalogue publication
+                // after claim must not destroy the only installation proof.
+                cached=api.openToken(mac);store.save(cached);
+            }
+            try{s=api.status(mac,cached,false);}catch(NativeApi.ApiError e){if(e.status!=401)throw e;
+                store.pause();throw new NativeApi.ApiError(401,"session_active","","A sessão foi encerrada. Entre novamente com seu provedor, usuário e senha.",0);}
+            final NativeApi.Session done=s;main.post(()->{if(mark!=generation||isFinishing())return;busy=false;session=done;authenticatedWaitVisible=false;
+                reportPlatform(done);main.removeCallbacks(activationPoll);clearCatalogCache();store.resume();store.saveAsync(done.token);images.scope(artScope(done));tab="home";category="";query="";profileChosen=false;beginEntrySync(done);main.removeCallbacks(revalidateTick);main.postDelayed(revalidateTick,90000);});
+        }catch(Exception e){
+            final String state=activationMessage(e);final boolean retry=activationRetryable(e);
+            final boolean hasProof=!store.read().isEmpty();
+            final boolean waiting=hasProof&&(e instanceof NativeApi.ApiError?((NativeApi.ApiError)e).authenticatedCatalogueWait()||((NativeApi.ApiError)e).status==429||((NativeApi.ApiError)e).status>=500:true);
+            final long nextDelay=e instanceof NativeApi.ApiError&&((NativeApi.ApiError)e).retryAfterMs>0?Math.max(5000L,((NativeApi.ApiError)e).retryAfterMs):e instanceof NativeApi.ApiError&&((NativeApi.ApiError)e).status==429?60000L:5000L;
+            main.post(()->{if(mark!=generation||isFinishing())return;busy=false;session=null;
+                if(waiting){if(!authenticatedWaitVisible)showAuthenticatedWait(state);else if(message!=null)message.setText(state);}
+                else if(authenticatedWaitVisible||!activationVisible||message==null){images.clear();showActivation(state);}
+                else message.setText(state);
+                main.removeCallbacks(activationPoll);if(retry)main.postDelayed(activationPoll,nextDelay);
+            });
+        }});
+    }
     private String artScope(NativeApi.Session s){return s.token+"|"+s.code+"|"+s.playlist;}
     private String entrySeenKey(NativeApi.Session s){return "entry|"+s.code+"|"+s.playlist;}
     private boolean entrySeen(NativeApi.Session s){return getSharedPreferences("wv_catalog_cache",MODE_PRIVATE).getBoolean(entrySeenKey(s),false)||diskFirstPage("movie")!=null||diskFirstPage("series")!=null||diskFirstPage("live")!=null;}
@@ -393,11 +431,12 @@ public final class NativeMainActivity extends Activity {
             NativeApi.Session ready=s;
             try{
                 while(indexing(ready)&&!Thread.currentThread().isInterrupted()){
-                    Thread.sleep(2500);try{ready=api.status(mac,s.token,false);}catch(NativeApi.ApiError e){if(e.status==401||e.status==403)throw e;else if(e.status!=409)throw e;}
+                    Thread.sleep(2500);try{ready=api.status(mac,s.token,false);}catch(NativeApi.ApiError e){if(!e.authenticatedCatalogueWait())throw e;}
                     final NativeApi.Session current=ready;main.post(()->{if(epoch==entryEpoch&&entryVisible){entryMessage=current.itemsCount>0?NativeReplicaB.grouped((int)Math.min(Integer.MAX_VALUE,current.itemsCount))+" itens indexados · aguardando conclusão do servidor":"Aguardando a indexação completa do catálogo no servidor…";paintEntry();}});
                 }
                 if(Thread.currentThread().isInterrupted())return;final NativeApi.Session complete=ready;main.post(()->{if(epoch!=entryEpoch||session!=s||isFinishing())return;session=complete;images.scope(artScope(complete));entryStage=1;entryMessage=complete.itemsCount>0?NativeReplicaB.grouped((int)Math.min(Integer.MAX_VALUE,complete.itemsCount))+" itens disponíveis no servidor":"Catálogo autorizado disponível";paintEntry();prepareEntryPages(complete,epoch);});
-            }catch(Exception ex){main.post(()->{if(epoch==entryEpoch&&session==s){entryMessage="Sincronização aguardando o servidor. Tentaremos novamente sem apagar a lista.";paintEntry();main.postDelayed(()->{if(epoch==entryEpoch&&entryVisible&&session==s)beginEntrySync(s);},5000);}});}
+            }catch(Exception ex){main.post(()->{if(epoch==entryEpoch&&session==s){if(ex instanceof NativeApi.ApiError){NativeApi.ApiError err=(NativeApi.ApiError)ex;if(err.status==401||err.status==403||(err.status==409&&!err.authenticatedCatalogueWait())){NativeLiveSession.revoke(s);session=null;clearCatalogCache();profiles=null;images.clear();if(err.status==401)store.pause();showActivation(activationMessage(err));return;}}
+                entryMessage="Sincronização aguardando o servidor. Tentaremos novamente sem apagar a lista.";paintEntry();main.postDelayed(()->{if(epoch==entryEpoch&&entryVisible&&session==s)beginEntrySync(s);},5000);}});}
         });
     }
     private void renderEntrySync(){
@@ -501,13 +540,20 @@ public final class NativeMainActivity extends Activity {
         }catch(NativeApi.ApiError e){main.post(()->{
             boolean retry=revisionRecoveryPending;revisionRecoveryPending=false;validatingSession=false;
             if(session!=previous||isFinishing())return;
-            if(e.status==401||e.status==403||e.status==409){NativeLiveSession.revoke(previous);generation++;busy=false;refreshingPlaylist=false;session=null;clearCatalogCache();profiles=null;images.clear();if(e.status==401)store.pause();main.removeCallbacks(presenceTick);showActivation(activationMessage(e));}
+            if(e.status==409&&(e.authenticatedCatalogueWait()||"waiting".equals(e.state)||e.revisionConflict())){
+                // The license remains valid but the catalogue snapshot is no longer
+                // playable. Retain its bearer, stop old playback and poll status;
+                // never re-claim by MAC or silently serve removed content.
+                if(e.authenticatedCatalogueWait()&&profileRetryId.isEmpty()&&profileChosen){profileRetryId=profile;profileRetryOverride=false;profileChoosing=true;}
+                NativeLiveSession.revoke(previous);generation++;busy=false;refreshingPlaylist=false;session=null;clearCatalogCache();profiles=null;images.clear();main.removeCallbacks(presenceTick);
+                if(e.authenticatedCatalogueWait())showAuthenticatedWait(activationMessage(e));else showActivation(activationMessage(e));
+            }else if(e.status==401||e.status==403){NativeLiveSession.revoke(previous);generation++;busy=false;refreshingPlaylist=false;session=null;clearCatalogCache();profiles=null;images.clear();if(e.status==401)store.pause();main.removeCallbacks(presenceTick);showActivation(activationMessage(e));}
             else {finishProfileRevisionRetry("Não foi possível atualizar a lista. Toque no perfil para tentar novamente.");if(retry&&!profilePickerVisible)showCatalogError(tab,"Não foi possível atualizar o catálogo agora. Tente novamente.");}
         });}catch(Exception e){main.post(()->{boolean retry=revisionRecoveryPending;revisionRecoveryPending=false;validatingSession=false;if(session==previous&&!isFinishing()){finishProfileRevisionRetry("Não foi possível atualizar a lista. Toque no perfil para tentar novamente.");if(retry&&!profilePickerVisible){busy=false;showCatalogError(tab,"Não foi possível atualizar o catálogo agora. Tente novamente.");}}});}});
     }
     private boolean activationRetryable(Exception e){
         if(e instanceof NativeApi.ApiError){NativeApi.ApiError a=(NativeApi.ApiError)e;
-            return "pending".equals(a.state)||"waiting".equals(a.state)||a.status==404||a.status==429||a.status>=500;}
+            return a.authenticatedCatalogueWait()||"pending".equals(a.state)||"waiting".equals(a.state)||a.status==404||a.status==429||a.status>=500;}
         return true;}
     private String activationMessage(Exception e){
         if(e instanceof NativeApi.ApiError){NativeApi.ApiError a=(NativeApi.ApiError)e;
@@ -520,6 +566,8 @@ public final class NativeMainActivity extends Activity {
                     if(a.playlistLinked)return "Lista vinculada a este aparelho"+items+". Falta ativar a licença no painel — assim que ativar, o app entra sozinho. Ou entre com código do provedor, usuário e senha.";
                     return "Aguardando ativação no painel. Assim que ativar, o app entra sozinho.";
                 case "waiting":
+                    if(a.playlistDetached)return "Lista desvinculada. Vincule outra lista no painel ou entre com suas credenciais.";
+                    if(a.authenticatedCatalogueWait())return "Sua licença está ativa. Aguardando a atualização autorizada da lista…";
                     if(a.playlistLinked)return "Lista vinculada"+items+", preparando o catálogo. O app entra sozinho quando ficar pronta.";
                     return "Aguardando lista de reprodução. Vincule uma lista no painel ou entre com código do provedor, usuário e senha.";}
             if(a.status==401)return "Sessão encerrada. Entre novamente com seu provedor, usuário e senha.";
@@ -3753,7 +3801,7 @@ public final class NativeMainActivity extends Activity {
             if(season>0&&episode>0){val.put("season",season);val.put("episode",episode);}JSONObject response=api.profileCloud(s,snapshot.change(s,"progress",pid,item,val));NativeProfiles updated=new NativeProfiles(response);main.post(()->{if(session==s&&pid.equals(profile)&&!isFinishing())profiles=updated;});NativeProfiles.requireNoConflict(response);}catch(Exception ignored){}});
     }
     @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==77){if(data!=null&&(data.getBooleanExtra("catalog_revision_changed",false)||data.getBooleanExtra("live_suppress_preview",false))){liveRetryNotBefore=Math.max(liveRetryNotBefore,data.getLongExtra("live_retry_not_before",0L));releaseEmbeddedPreview();livePreviewItem=null;}verifySession();if(result==RESULT_OK&&data!=null)checkpoint(playingSession,playingProfile,playing,data.getLongExtra("position_ms",0),data.getLongExtra("duration_ms",0));playing=null;}}
-    @Override public void onConfigurationChanged(Configuration config){super.onConfigurationChanged(config);tv=isTv();if(session!=null){generation++;busy=false;if(entryVisible)renderEntrySync();else if(profilePickerVisible)showProfilePicker();else{showShell();load();}}else showActivation(store.paused()?"Sessão local encerrada.":"Verifique a ativação.");}
+    @Override public void onConfigurationChanged(Configuration config){super.onConfigurationChanged(config);tv=isTv();if(session!=null){generation++;busy=false;if(entryVisible)renderEntrySync();else if(profilePickerVisible)showProfilePicker();else{showShell();load();}}else if(authenticatedWaitVisible)showAuthenticatedWait("Verificando sua lista autorizada…");else showActivation(store.paused()?"Sessão local encerrada.":"Verifique a ativação.");}
     @Override public void onBackPressed(){
         if(entryVisible){new AlertDialog.Builder(this).setMessage("Deseja sair? A lista continua segura no servidor.").setNegativeButton("Continuar",null).setPositiveButton("Sair",(d,w)->finish()).show();return;}if(profilePickerVisible){if(profileChoosing)return;if(profileEditing){profileEditing=false;showProfilePicker();return;}if(profileChosen){showShell();load();}else new AlertDialog.Builder(this).setMessage("Deseja sair do WhoVision?").setPositiveButton("Sair",(d,w)->finish()).setNegativeButton("Continuar",null).show();return;}
         if(collectionOpen){collectionOpen=false;showShell();load();return;}
