@@ -327,7 +327,7 @@ api().then(d=>{data=d;render()}).catch(e=>msg(e.message));
 
 MONTHLY_HTML = '''<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>WhoVision | Plano mensal</title><style>
 :root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;background:#0b0a0f;color:#f6f2fa;font:16px system-ui}main{max-width:850px;margin:auto;padding:16px}a{color:#b879ff}section{padding:16px;background:#15131b;border:1px solid #2b2735;border-radius:14px;margin:12px 0}h1{font-size:26px}h2{font-size:18px}label{display:block}select,input,button{font:inherit;border:1px solid #2b2735;background:#201b2a;color:inherit;border-radius:8px;padding:11px;max-width:100%}select,input{width:100%;margin:6px 0 12px}button{cursor:pointer}button.primary{background:#7540ba;width:100%}button:disabled{opacity:.5}.entry{padding:12px 0;border-top:1px solid #2b2735;overflow-wrap:anywhere}small{color:#a5a0ae}[hidden]{display:none!important}
-</style></head><body><main><a href="/admin">← Voltar ao painel</a><h1>Ativação mensal</h1><p><a href="/admin/finance">Consultar extrato por competência</a></p><p>30 dias por operação. Não utiliza créditos de carteira. A validade restante será preservada.</p><p id="status" role="status"></p><section id="license" hidden><h2>Ativar ou renovar cliente</h2><p id="monthlyCapacity"></p><form id="form"><label for="device">Cliente / TV</label><select id="device" required></select><label for="name">Nome do cliente</label><input id="name" maxlength="100" required>''' + M3U_FIELD + '''<button class="primary" id="activate">Confirmar 30 dias</button></form></section><section id="permissions" hidden><h2>Permissão mensal das revendas</h2><div id="accounts"></div></section><section><h2>Histórico mensal</h2><p id="total"></p><div id="history"></div></section></main><script>
+</style></head><body><main><a href="/admin">← Voltar ao painel</a><h1>Ativação mensal</h1><p><a href="/admin/finance">Consultar extrato por competência</a></p><p>30 dias por operação. Revendas com carteira mensal pré-paga debitam um crédito mensal; as demais preservam o modelo atual. A validade restante será preservada.</p><p id="status" role="status"></p><section id="license" hidden><h2>Ativar ou renovar cliente</h2><p id="monthlyCapacity"></p><form id="form"><label for="device">Cliente / TV</label><select id="device" required></select><label for="name">Nome do cliente</label><input id="name" maxlength="100" required>''' + M3U_FIELD + '''<button class="primary" id="activate">Confirmar 30 dias</button></form></section><section id="permissions" hidden><h2>Permissão mensal das revendas</h2><div id="accounts"></div></section><section><h2>Histórico mensal</h2><p id="total"></p><div id="history"></div></section></main><script>
 const $=id=>document.getElementById(id);let pending=null,devices=[],busy=false;
 function node(tag,t){const e=document.createElement(tag);e.textContent=t;return e}
 function msg(t){$('status').textContent=t}
@@ -471,7 +471,7 @@ button{background:#6032a1}button:disabled{opacity:.55}.entry{margin:8px 0;overfl
 <p id="balance" aria-live="polite"></p>
 <form class="panel filters" id="filter"><label id="walletFilter" hidden>Revenda<select id="wallet"><option value="">Todas</option></select></label>
 <label>Movimentação<select id="kind"><option value="all">Todas</option><option value="credit_add">Entrada</option><option value="credit_remove">Saída</option>
-<option value="activation_monthly">Ativação mensal</option><option value="renewal">Renovação</option></select></label>
+<option value="activation_monthly">Ativação mensal</option><option value="renewal">Renovação</option><option value="monthly_credit_add">Recarga mensal</option><option value="monthly_credit_renewal">Débito mensal</option><option value="monthly_expiry_adjust">Ajuste de vencimento</option></select></label>
 <label>Período<select id="period"><option value="7d">Últimos 7 dias</option><option value="30d" selected>Últimos 30 dias</option><option value="all">Todo o histórico</option></select></label>
 <button id="apply">Filtrar</button></form>
 <p id="status" role="status" class="muted"></p><section id="entries" aria-label="Movimentações"></section>
@@ -479,7 +479,7 @@ button{background:#6032a1}button:disabled{opacity:.55}.entry{margin:8px 0;overfl
 </main><script>
 (function(){
 const $=id=>document.getElementById(id);
-const labels={credit_add:'Entrada',credit_remove:'Saída',activation_annual:'Ativação (histórico)',activation_monthly:'Ativação mensal',renewal:'Renovação'};
+const labels={credit_add:'Entrada',credit_remove:'Saída',activation_annual:'Ativação (histórico)',activation_monthly:'Ativação mensal',renewal:'Renovação',monthly_credit_add:'Recarga mensal',monthly_credit_renewal:'Débito mensal',monthly_expiry_adjust:'Ajuste de vencimento'};
 let page=1,pages=1,busy=false,walletsLoaded=false,applied;
 const date=new Intl.DateTimeFormat('pt-BR',{timeZone:'America/Sao_Paulo',dateStyle:'short',timeStyle:'short'});
 function node(tag,text,cls){const e=document.createElement(tag);e.textContent=text;if(cls)e.className=cls;return e}
@@ -499,14 +499,16 @@ async function show(index,filters){
    $('walletFilter').hidden=false;walletsLoaded=true;
   }
   applied=filters;page=data.page;pages=data.pages;
-  $('balance').textContent=data.unlimited?'Saldo do administrador: créditos ilimitados':'Saldo atual: '+data.balance+' créditos';
+  $('balance').textContent=data.unlimited?'Saldo do administrador: créditos ilimitados':'Saldo anual: '+data.balance+' créditos · Mensal: '+(data.monthly_day_wallet?.enabled?(data.monthly_day_wallet.available_days/30).toLocaleString('pt-BR',{maximumFractionDigits:6})+' créditos ('+data.monthly_day_wallet.available_days+' dias)':'Não habilitado');
   const entries=$('entries');entries.replaceChildren();
   for(const r of data.rows){
-   const item=node('article','','entry'),line=node('div',''),value=(r.amount>0?'+':'')+r.amount;
-   line.append(node('strong',labels[r.type]),node('strong',value,r.amount>0?'creditIn':r.amount<0?'creditOut':'muted'));item.append(line);
+   const item=node('article','','entry'),line=node('div',''),dayEvent=r.amount_days!=null,amount=dayEvent?r.amount_days:r.amount;
+   const value=dayEvent?(amount>0?'+':'')+(amount/30).toLocaleString('pt-BR',{maximumFractionDigits:6})+' créditos mensais ('+amount+' dias)':(amount>0?'+':'')+amount;
+   line.append(node('strong',labels[r.type]||'Movimentação'),node('strong',value,amount>0?'creditIn':amount<0?'creditOut':'muted'));item.append(line);
    item.append(node('p',[date.format(new Date(r.created_at*1000)),r.reseller_name||'Administração',r.device_mac,r.customer_name].filter(Boolean).join(' · '),'muted'));
    if(r.note)item.append(node('p',r.note));
-   if(r.balance_after!==null)item.append(node('p','Saldo após: '+r.balance_after+' créditos'));
+   if(r.balance_after_days!=null)item.append(node('p','Saldo mensal após: '+(r.balance_after_days/30).toLocaleString('pt-BR',{maximumFractionDigits:6})+' créditos ('+r.balance_after_days+' dias)'));
+   else if(r.balance_after!==null)item.append(node('p','Saldo anual após: '+r.balance_after+' créditos'));
    entries.append(item);
   }
   $('pager').textContent='Página '+page+' de '+pages;

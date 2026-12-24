@@ -224,8 +224,8 @@ const labels={active:'Ativo',soon:'A vencer',expired:'Vencido',blocked:'Bloquead
 const platforms={android_mobile:'Android Mobile',android_tv:'Android TV',msx_lg:'LG',msx_samsung:'Samsung',msx_roku:'Roku (MSX)',msx:'MSX',msx_generic:'MSX',msx_fire_tv:'Fire TV'};
 const pageTitles={home:'Visão geral',clients:'Clientes',activate:'Ativação mensal',resellers:'Revendas',settings:'Configurações'};
 const choice=[['all','Todos'],['active','Ativos'],['soon','A vencer'],['expired','Vencidos'],['blocked','Bloqueados'],['pending','Pendentes']];
-const operationTypes=[['all','Todas as operações'],['credit_add','Créditos adicionados'],['credit_remove','Créditos recolhidos'],['activation_monthly','Ativações'],['renewal','Renovações']];
-const historyName={activation_annual:'Ativação (histórico)',activation_monthly:'Ativação mensal',renewal:'Renovação',credit_add:'Crédito adicionado',credit_remove:'Crédito recolhido'};
+const operationTypes=[['all','Todas as operações'],['credit_add','Créditos adicionados'],['credit_remove','Créditos recolhidos'],['activation_monthly','Ativações'],['renewal','Renovações'],['monthly_credit_add','Créditos mensais adicionados'],['monthly_credit_renewal','Débito mensal de 30 dias'],['monthly_expiry_adjust','Ajuste de validade']];
+const historyName={activation_annual:'Ativação (histórico)',activation_monthly:'Ativação mensal',renewal:'Renovação',credit_add:'Crédito adicionado',credit_remove:'Crédito recolhido',monthly_credit_add:'Recarga mensal',monthly_credit_renewal:'Débito mensal',monthly_expiry_adjust:'Ajuste de vencimento'};
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const num=x=>Number(x||0).toLocaleString('pt-BR');
 const date=x=>Number(x)>0?new Date(Number(x)*1000).toLocaleDateString('pt-BR'):'Sem validade';
@@ -234,6 +234,8 @@ const mark=x=>String(x||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase(
 const mac=d=>d.native_mac||d.mac||d.code;
 const platform=d=>platforms[d.platform]||(/^android/.test(d.platform||'')?(d.platform==='android_tv'?'Android TV':'Android'):'MSX');
 const dateNow=()=>Math.floor(Date.now()/1000);
+const expiryDateBrt=x=>Number(x)>0?new Date((Number(x)-10800)*1000).toISOString().slice(0,10):'';
+const monthlyCreditText=days=>(days/30).toLocaleString('pt-BR',{maximumFractionDigits:6})+' crédito'+(Math.abs(days)===30?'':'s');
 const seen=d=>Math.max(Number(d.last_seen_at||0),Number(d.seen||0));
 let page='home',account=null,devices=[],archivedDevices=[],trashPage=1,groups=[],wallet=null,network=[],summary=null,selectedClientCode=null;
 let filter='all',query='',groupFilter='',clientPage=1,historyPage=1,resellerView='network',historyFilter='',operationFilter='all',period='30d';
@@ -498,7 +500,8 @@ function clientIdentityMarkup(d){
  const plan={monthly:'Mensal · 30 dias',annual:'Anual (histórico)',trial:'Teste grátis',unclassified:'Não definido'}[d.category]||'Não definido';
  return '<div class="detailHeroTop"><span class="detailAvatar" aria-hidden="true">'+esc(String(d.name||'?').trim().slice(0,1).toUpperCase()||'?')+'</span><div class="detailHeroName"><span class="pageKicker">FICHA DO CLIENTE</span><h1>'+esc(d.name||'Sem nome')+'</h1><div class="inline"><span class="badge" data-status="'+state+'">'+labels[state]+'</span><small>'+esc(group(d))+'</small></div></div><div class="detailHeroAction">'+btn(d.expires?'Renovar (+30 dias)':'Ativar mensal','data-client-action="renew"',true)+btn('WhatsApp','data-client-action="whatsapp"')+'</div></div>'+
  '<div class="detailFacts"><div><small>MAC do dispositivo</small><div class="inline"><b class="mono">'+esc(mac(d))+'</b>'+btn('Copiar','data-client-action="copy-mac" class="copyMac" aria-label="Copiar MAC"')+'</div></div>'+
- '<div><small>Plataforma</small><b>'+esc(detailPlatform(d))+'</b></div><div><small>Validade</small><b>'+esc(date(d.expires))+'</b></div><div><small>Plano</small><b>'+esc(plan)+'</b></div>'+
+ '<div><small>Plataforma</small><b>'+esc(detailPlatform(d))+'</b></div><div><small>Validade</small><b>'+esc(date(d.expires))+'</b>'+
+  (d.category==='monthly'&&d.expires?btn('Alterar vencimento','data-client-action="expiry" class="expiryEdit"'):'')+'</div><div><small>Plano</small><b>'+esc(plan)+'</b></div>'+
  '<div><small>Último acesso</small><b>'+esc(time(seen(d))||'Não registrado')+'</b></div></div>'+
  (d.financial_blocked?'<p class="detailWarning">Acesso suspenso por bloqueio financeiro da revenda.</p>':'');
 }
@@ -573,6 +576,51 @@ function editPlaylistSource(d,r){
    tell('Nova origem enviada para validação.');if(!refreshDetailLists(d))setTimeout(()=>managePlaylists(d),0)
  });
  $('detailSourceUrl').oninput=()=>$('detailSourceUrl').setCustomValidity('')
+}
+
+function editExpiry(d){
+ let quote=null,id=null;
+ const original=Number(d.expires),today=expiryDateBrt(dateNow());
+ modal('Alterar vencimento','<p><strong>'+esc(d.name||'Sem nome')+'</strong> · '+esc(mac(d))+'</p>'+
+  '<div class="importNotice"><strong>30 dias = 1 crédito mensal</strong><small>O saldo é contabilizado em dias inteiros. Reduzir a validade não gera estorno automático. A licença anual e faturas existentes não são alteradas.</small></div>'+
+  field('expiryDate','Nova data de vencimento (Brasília)','date','required min="'+esc(today)+'" value="'+esc(expiryDateBrt(original))+'"')+
+  btn('Calcular ajuste','id="previewExpiry"')+'<div id="expiryQuote" role="status" aria-live="polite"></div>',
+  'Confirmar alteração',async()=>{
+   if(!quote||!quote.can_apply||quote.date!==$('expiryDate').value)throw Error('Calcule o ajuste antes de confirmar.');
+   const result=await api('clients',{action:'expiry_adjust',code:d.code,expected_expires:original,date:quote.date,quoted_expires:quote.expires,quoted_days:quote.charged_days,request_id:id});
+   if(!result.ok)throw Error('Alteração não confirmada.');
+   await refresh();drawRows();tell('Validade alterada. '+(result.charged_days?num(result.charged_days)+' dia(s) debitado(s).':'Sem débito de créditos.'));
+  });
+ const input=$('expiryDate'),submit=$('operationSubmit'),feedback=$('expiryQuote');
+ submit.disabled=true;
+ input.oninput=()=>{quote=null;id=null;submit.disabled=true;feedback.textContent=''};
+ $('previewExpiry').onclick=()=>busyButton($('previewExpiry'),async()=>{
+  if(!input.reportValidity())return;
+  const selected=input.value;submit.disabled=true;quote=null;feedback.textContent='Calculando…';
+  try{
+   const q=await api('clients',{action:'expiry_quote',code:d.code,expected_expires:original,date:selected});
+   if(input.value!==selected)return;
+   quote=Object.assign(q,{date:selected});id=requestId();
+   feedback.innerHTML='<div class="importNotice"><strong>Nova validade: '+esc(date(q.expires))+'</strong><small>'+
+    (q.added_days?num(q.added_days)+' dias adicionais':'Nenhum dia adicional')+' · Débito: '+esc(monthlyCreditText(q.charged_days))+
+    (q.available_days!==null?' · Saldo atual: '+esc(monthlyCreditText(q.available_days))+' ('+num(q.available_days)+' dias)':'')+
+    (q.can_apply&&q.available_days!==null?' · Saldo após: '+esc(monthlyCreditText(q.available_days-q.charged_days)):'')+
+    '</small>'+(q.reason?'<small>'+esc(q.reason)+'</small>':'')+'</div>';
+   submit.disabled=!q.can_apply;
+  }catch(err){feedback.textContent=err.message}
+ });
+}
+function grantMonthlyDays(w){
+ let id=null,signature='';
+ modal('Adicionar créditos mensais','<p><strong>'+esc(w.name)+'</strong></p>'+
+  '<div class="importNotice"><strong>Carteira pré-paga separada</strong><small>1 crédito = 30 dias. Não converte saldo anual nem permite duplicar cobrança por fatura. Novas renovações mensais da revenda com carteira ativa debitarão 30 dias.</small></div>'+
+  field('dayGrantQty','Créditos mensais','number','required min="1" max="1000000" step="1"')+
+  field('dayGrantReason','Justificativa','text','required minlength="3" maxlength="250"'),'Adicionar créditos',async()=>{
+   const quantity=Number($('dayGrantQty').value),reason=$('dayGrantReason').value.trim(),key=JSON.stringify([quantity,reason]);
+   if(signature!==key){signature=key;id=requestId()}
+   const result=await api('monthly',{action:'credit_grant',group_id:w.group_id,quantity,reason,request_id:id});
+   tell('Créditos mensais adicionados. Saldo: '+monthlyCreditText(result.available_days));draw()
+  });
 }
 function renameClientPlaylist(d,r){
  modal('Renomear lista',field('detailPlaylistName','Nome da lista','text','required maxlength="80" value="'+esc(r.name||'')+'"'),'Salvar nome',async()=>{
@@ -1204,9 +1252,11 @@ async function loadNetwork(epoch){
   $('funds').innerHTML='<section class="card stack"><div class="pageHead"><div><h2>Revendedores</h2><p class="subtle">'+num(network.length)+' na rede</p></div>'+
    (writable?btn('+ Nova revenda','id="newReseller"',true):'')+'</div><div class="rows">'+(network.map(w=>{
     const direct=account.role==='admin'||Number(w.parent_id)===Number(account.group_id);
-    return '<article class="entry"><strong>'+esc(w.name)+'</strong><small>'+esc(w.enabled?'Conta ativa':'Conta suspensa')+' · '+num(w.balance)+' créditos</small>'+
+    return '<article class="entry"><strong>'+esc(w.name)+'</strong><small>'+esc(w.enabled?'Conta ativa':'Conta suspensa')+' · '+num(w.balance)+' créditos anuais</small>'+
+      '<small>Carteira mensal: '+esc(w.monthly_day_wallet?.enabled?monthlyCreditText(w.monthly_day_wallet.available_days)+' ('+num(w.monthly_day_wallet.available_days)+' dias)':'Não habilitada')+'</small>'+
       (direct?'<div class="actions inline">'+btn('+ Créditos','data-move="transfer" data-wallet="'+esc(w.group_id)+'"')+
        btn('− Créditos','data-move="collect" data-wallet="'+esc(w.group_id)+'"')+
+       (account.role==='admin'&&w.monthly_enabled?btn('+ Créditos mensais','data-monthly-wallet="'+esc(w.group_id)+'"'):'')+
        '<a href="/admin/reseller?group_id='+encodeURIComponent(w.group_id)+'">Abrir revenda</a>'+
        (account.role==='admin'&&w.enabled?btn('Entrar','data-delegate="'+esc(w.group_id)+'"'):'')+'</div>':'')+'</article>';
    }).join('')||empty('Nenhuma revenda disponível.'))+'</div></section><p><a href="/admin/finance">Faturamento mensal</a> · <a href="/admin/reseller-requests">Pedidos de cadastro</a></p>';
@@ -1245,8 +1295,8 @@ async function loadHistory(epoch){
    '<label>Operação<select id="historyKind">'+choices(operationTypes,operationFilter)+'</select></label>'+
    '<label>Período<select id="historyPeriod">'+choices([['7d','7 dias'],['30d','30 dias'],['all','Todo o período']],period)+'</select></label></div>';
   const entries=(data.rows||[]).map(r=>'<article class="entry"><strong>'+esc(historyName[r.type]||'Movimentação')+
-   (r.amount?' · '+esc((r.amount>0?'+':'')+r.amount)+' créditos':'')+'</strong><small>'+esc([r.reseller_name||'WhoVision',r.customer_name,time(r.created_at)].filter(Boolean).join(' · '))+'</small>'+
-   (r.note?'<div>'+esc(r.note)+'</div>':'')+(r.balance_after!=null?'<small>Saldo após: '+num(r.balance_after)+'</small>':'')+'</article>').join('');
+   (r.amount_days!=null?' · '+esc((r.amount_days>0?'+':'')+monthlyCreditText(r.amount_days))+' ('+esc(num(r.amount_days))+' dias)':r.amount?' · '+esc((r.amount>0?'+':'')+r.amount)+' créditos':'')+'</strong><small>'+esc([r.reseller_name||'WhoVision',r.customer_name,time(r.created_at)].filter(Boolean).join(' · '))+'</small>'+
+   (r.note?'<div>'+esc(r.note)+'</div>':'')+(r.balance_after_days!=null?'<small>Saldo mensal após: '+esc(monthlyCreditText(r.balance_after_days))+' ('+num(r.balance_after_days)+' dias)</small>':r.balance_after!=null?'<small>Saldo após: '+num(r.balance_after)+'</small>':'')+'</article>').join('');
   $('funds').innerHTML='<section class="card stack"><h2>Extrato</h2>'+filterSelects+'<div class="rows">'+(entries||empty('Nenhuma movimentação nesse período.'))+
    '</div><p class="subtle">'+num(data.count)+' registros</p><div class="pager">'+btn('Anterior','data-history-page="-1" '+(historyPage<=1?'disabled':''))+
    '<small>'+historyPage+' / '+data.pages+'</small>'+btn('Próxima','data-history-page="1" '+(historyPage>=data.pages?'disabled':''))+
@@ -1265,7 +1315,7 @@ document.addEventListener('click',e=>{
   if(status(d)==='pending')openActivation(d);else openClients('all',mac(d));return}
  if(b.dataset.clientAction){
   const d=devices.find(x=>x.code===b.closest('[data-client]')?.dataset.client);if(!d)return;
-  const handlers={detail:()=>openClientDetail(d),archive:()=>archiveClient(d),'copy-mac':()=>clipboard(mac(d)),renew:()=>renew(d),m3u:()=>updateM3u(d),options:()=>options(d),whatsapp:()=>whatsapp(d),'mac-password':()=>setPassword(d),cloud:()=>cloudAccount(d),block:()=>blockClient(d),'release-android':()=>releaseAndroid(d)};
+  const handlers={detail:()=>openClientDetail(d),expiry:()=>editExpiry(d),archive:()=>archiveClient(d),'copy-mac':()=>clipboard(mac(d)),renew:()=>renew(d),m3u:()=>updateM3u(d),options:()=>options(d),whatsapp:()=>whatsapp(d),'mac-password':()=>setPassword(d),cloud:()=>cloudAccount(d),block:()=>blockClient(d),'release-android':()=>releaseAndroid(d)};
   handlers[b.dataset.clientAction]?.();return
  }
  if(b.dataset.settingsAction){settingsButton(b);return}
@@ -1278,6 +1328,7 @@ document.addEventListener('click',e=>{
   });
   return
  }
+ if(b.dataset.monthlyWallet){const w=network.find(x=>String(x.group_id)===b.dataset.monthlyWallet);if(w)grantMonthlyDays(w);return}
  if(b.dataset.move){const w=network.find(x=>String(x.group_id)===b.dataset.wallet);if(w)moveCredits(w,b.dataset.move)}
 });
 $('logout').onclick=()=>busyButton($('logout'),async()=>{try{await api('logout',{});location.replace('/admin')}catch(e){tell(e.message)}});

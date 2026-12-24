@@ -142,7 +142,7 @@ class CreditHistoryTests(unittest.TestCase):
                 page.locator('#kind').select_option('renewal')
                 page.get_by_role('button',name='Filtrar').click()
                 expect(page.locator('#entries article')).to_have_count(2)
-                expect(page.locator('#balance')).to_have_text('Saldo atual: 6 créditos')
+                expect(page.locator('#balance')).to_have_text('Saldo anual: 6 créditos · Mensal: Não habilitado')
                 expect(page.locator('#walletFilter')).to_be_hidden()
                 self.assertTrue(page.evaluate('document.documentElement.scrollWidth <= innerWidth'))
                 browser.close()

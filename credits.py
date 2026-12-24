@@ -62,6 +62,19 @@ def init(db):
         fingerprint TEXT NOT NULL,group_id INTEGER,code TEXT NOT NULL,actor TEXT NOT NULL,
         previous_expires INTEGER NOT NULL,expires INTEGER NOT NULL,created_at INTEGER NOT NULL)""")
     db.execute("CREATE INDEX IF NOT EXISTS monthly_scope ON monthly_operations(group_id,id)")
+    # Monthly prepaid credit is exactly 30 integer days, isolated from annual credits.
+    db.execute("""CREATE TABLE IF NOT EXISTS monthly_day_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,group_id INTEGER REFERENCES client_groups(id),
+        request_id TEXT NOT NULL UNIQUE,fingerprint TEXT NOT NULL,event_type TEXT NOT NULL
+        CHECK(event_type IN ('monthly_credit_add','monthly_credit_renewal','monthly_expiry_adjust')),
+        delta_days INTEGER NOT NULL CHECK(typeof(delta_days)='integer'),
+        balance_after_days INTEGER CHECK(balance_after_days IS NULL OR
+            (typeof(balance_after_days)='integer' AND balance_after_days>=0)),
+        code TEXT,customer_name TEXT,old_expires INTEGER,new_expires INTEGER,
+        added_days INTEGER NOT NULL CHECK(added_days>=0),reason TEXT NOT NULL,
+        actor TEXT NOT NULL,created_at INTEGER NOT NULL)""")
+    db.execute("CREATE INDEX IF NOT EXISTS monthly_day_scope ON monthly_day_events(group_id,id)")
+    db.execute("CREATE INDEX IF NOT EXISTS monthly_day_period ON monthly_day_events(created_at,group_id,id)")
     db.execute("""CREATE TABLE IF NOT EXISTS trial_operations (
         code TEXT PRIMARY KEY, request_id TEXT NOT NULL UNIQUE, group_id INTEGER, actor TEXT NOT NULL,
         created_at INTEGER NOT NULL, expires INTEGER NOT NULL)""")
@@ -133,7 +146,7 @@ def init(db):
         ("event_type","TEXT"),("actor","TEXT"),("customer_name","TEXT"),("balance_after","INTEGER")))
     db.execute("CREATE INDEX IF NOT EXISTS credit_history_period ON reseller_credit_ledger(created_at,group_id,id)")
     db.execute("CREATE INDEX IF NOT EXISTS admin_annual_history_period ON admin_annual_events(created_at,group_id,id)")
-    for table in ("reseller_credit_ledger","monthly_operations","admin_annual_events"):
+    for table in ("reseller_credit_ledger","monthly_operations","admin_annual_events","monthly_day_events"):
         for verb in ("UPDATE","DELETE"):
             db.execute("CREATE TRIGGER IF NOT EXISTS history_"+table+"_"+verb.lower()+
                        " BEFORE "+verb+" ON "+table+
@@ -144,7 +157,7 @@ def init(db):
 # panel_activation_receipts is the queue receipt of the monthly route itself,
 # so it is deliberately not a foreign route here.
 _REQUEST_TABLES=("monthly_operations","trial_operations","annual_credit_operations",
-                 "invoice_payments","reseller_credit_ledger")
+                 "invoice_payments","reseller_credit_ledger","monthly_day_events")
 
 def request_used_elsewhere(db,request,own_table):
     """A request_id is a global idempotency key: reusing it on another route
@@ -471,6 +484,130 @@ def monthly_snapshot(db,group=None):
             FROM reseller_accounts a JOIN client_groups g ON g.id=a.group_id LEFT JOIN monthly_access m ON m.group_id=a.group_id ORDER BY g.name""")]
     return result
 
+
+MONTHLY_DAYS_PER_CREDIT=30
+MONTHLY_DAY_MAX=MAX_BALANCE*MONTHLY_DAYS_PER_CREDIT
+MONTHLY_TZ=timezone(timedelta(hours=-3))
+
+def monthly_day_wallet(db,group):
+    if group is None:return {"enabled":True,"unlimited":True,"available_days":None}
+    row=db.execute("""SELECT balance_after_days FROM monthly_day_events WHERE group_id=?
+        AND balance_after_days IS NOT NULL ORDER BY id DESC LIMIT 1""",(group,)).fetchone()
+    return {"enabled":bool(row),"unlimited":False,"available_days":row[0] if row else 0}
+
+def monthly_day_invoice_conflict(db,group):
+    lineage=monthly_ancestors(db,group)
+    if not lineage:return False
+    marks=','.join('?' for _ in lineage)
+    return bool(db.execute("SELECT 1 FROM billing_terms WHERE group_id IN ("+marks+") LIMIT 1",tuple(lineage)).fetchone())
+
+def _monthly_day_request(request):
+    if not isinstance(request,str) or not re.fullmatch(r"[a-zA-Z0-9_-]{16,100}",request):
+        raise ValueError("Identificador da operação inválido")
+    return request
+
+def _monthly_day_prior(db,request,fingerprint):
+    row=db.execute("SELECT * FROM monthly_day_events WHERE request_id=?",(request,)).fetchone()
+    if row and row["fingerprint"]!=fingerprint:raise ValueError("Identificador já utilizado")
+    return row
+
+def _monthly_day_event(db,*,group,request,fingerprint,event,delta,after,code=None,name=None,old=None,new=None,days=0,reason,actor,now):
+    if not db.in_transaction:raise RuntimeError("Créditos mensais exigem transação")
+    if after is not None and not 0<=after<=MONTHLY_DAY_MAX:raise ValueError("Saldo mensal insuficiente ou limite excedido")
+    request_used_elsewhere(db,request,"monthly_day_events")
+    db.execute("""INSERT INTO monthly_day_events(group_id,request_id,fingerprint,event_type,delta_days,
+       balance_after_days,code,customer_name,old_expires,new_expires,added_days,reason,actor,created_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (group,request,fingerprint,event,delta,after,code,name,old,new,days,reason,actor,now))
+
+def monthly_day_grant(db,data,actor,now):
+    group=data.get("group_id");quantity=data.get("quantity");reason=data.get("reason")
+    request=_monthly_day_request(data.get("request_id"))
+    if type(group) is not int or not 1<=group<=2**63-1 or type(quantity) is not int or not 1<=quantity<=MAX_BALANCE:
+        raise ValueError("Revenda ou quantidade de créditos inválida")
+    if not isinstance(reason,str) or not 3<=len(reason.strip())<=250:raise ValueError("Informe uma justificativa")
+    reason=reason.strip()
+    fp=json.dumps(["monthly_credit_add",group,quantity,reason,actor],separators=(",",":"))
+    prior=_monthly_day_prior(db,request,fp)
+    if prior:return {"ok":True,"available_days":prior["balance_after_days"],"replayed":True}
+    if not monthly_enabled(db,group):raise ValueError("Plano mensal não liberado para esta revenda")
+    if monthly_day_invoice_conflict(db,group):raise ValueError("Revenda já faturada por fatura; não some a carteira pré-paga à faturação")
+    days=quantity*MONTHLY_DAYS_PER_CREDIT
+    after=monthly_day_wallet(db,group)["available_days"]+days
+    _monthly_day_event(db,group=group,request=request,fingerprint=fp,event="monthly_credit_add",
+                       delta=days,after=after,reason=reason,actor=actor,now=now)
+    return {"ok":True,"available_days":after,"replayed":False}
+
+def _monthly_expiry_row(db,code,viewer):
+    row=db.execute("""SELECT d.expires,d.name,d.blocked,m.group_id,
+                COALESCE(m.category,'unclassified') AS category,COALESCE(m.archived,0) AS archived
+                FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE d.code=?""",(code,)).fetchone()
+    if not row or viewer is not None and row["group_id"]!=viewer:raise PermissionError("Cliente não autorizado")
+    if row["category"]!="monthly" or not row["expires"] or row["archived"]:
+        raise ValueError("Ajuste disponível para clientes mensais já ativados e não arquivados")
+    return row
+
+def monthly_expiry_quote(db,code,expected,target_date,now,viewer=None):
+    row=_monthly_expiry_row(db,code,viewer)
+    if type(expected) is not int or expected!=row["expires"]:raise ValueError("Validade mudou. Atualize a ficha.")
+    if not isinstance(target_date,str) or not re.fullmatch(r"20[0-9]{2}-[0-9]{2}-[0-9]{2}",target_date):
+        raise ValueError("Data de vencimento inválida")
+    try:target=datetime.strptime(target_date,"%Y-%m-%d").date()
+    except ValueError:raise ValueError("Data de vencimento inválida") from None
+    current=datetime.fromtimestamp(expected,MONTHLY_TZ)
+    today=datetime.fromtimestamp(now,MONTHLY_TZ).date()
+    if target<today or target>today+timedelta(days=3650):raise ValueError("Escolha uma data entre hoje e dez anos")
+    new=int(datetime.combine(target,current.timetz()).timestamp())
+    if new==expected:raise ValueError("Escolha outra data de vencimento")
+    added=max(0,(target-max(current.date(),today)).days) if new>expected else 0
+    if new>expected and not added:raise ValueError("Para prorrogar cliente vencido, escolha pelo menos o dia seguinte")
+    group=row["group_id"];wallet=monthly_day_wallet(db,group);reason=None
+    if added:
+        if row["blocked"]:reason="Desbloqueie o cliente antes de prorrogar"
+        elif group is not None and (not monthly_enabled(db,group) or financial_blocked(db,group,now)):
+            reason="Rede sem autorização mensal ou com bloqueio financeiro"
+        elif group is not None and monthly_day_invoice_conflict(db,group):
+            reason="Revenda faturada por fatura: ajuste pré-pago indisponível para evitar cobrança dupla"
+        elif not wallet["enabled"]:reason="Habilite a carteira mensal pré-paga em Revendas"
+        elif wallet["available_days"] is not None and wallet["available_days"]<added:reason="Saldo mensal insuficiente"
+    return {"code":code,"expected_expires":expected,"expires":new,"added_days":added,
+            "charged_days":added if group is not None else 0,"available_days":wallet["available_days"],
+            "unlimited":wallet["unlimited"],"can_apply":reason is None,"reason":reason,"refund_days":0}
+
+def monthly_expiry_adjust(db,data,actor,now,viewer=None):
+    code=data.get("code");expected=data.get("expected_expires");date=data.get("date")
+    request=_monthly_day_request(data.get("request_id"))
+    row=_monthly_expiry_row(db,code,viewer);group=row["group_id"]
+    fp=json.dumps(["monthly_expiry_adjust",code,group,actor,expected,date,data.get("quoted_expires"),data.get("quoted_days")],separators=(",",":"))
+    prior=_monthly_day_prior(db,request,fp)
+    if prior:return {"ok":True,"expires":prior["new_expires"],"added_days":prior["added_days"],
+        "charged_days":-prior["delta_days"],"available_days":prior["balance_after_days"],"replayed":True}
+    quote=monthly_expiry_quote(db,code,expected,date,now,viewer)
+    if not quote["can_apply"]:raise ValueError(quote["reason"])
+    if "quoted_expires" in data or "quoted_days" in data:
+        if type(data.get("quoted_expires")) is not int or type(data.get("quoted_days")) is not int or (
+                data["quoted_expires"],data["quoted_days"])!=(quote["expires"],quote["charged_days"]):
+            raise ValueError("Cotação alterada. Calcule novamente antes de confirmar.")
+    wallet=monthly_day_wallet(db,group)
+    after=None if not wallet["enabled"] or wallet["unlimited"] else wallet["available_days"]-quote["charged_days"]
+    before=monthly_memberships(db,code,now)
+    db.execute("UPDATE devices SET expires=? WHERE code=?",(quote["expires"],code))
+    check_monthly_capacity(db,code,before,now)
+    _monthly_day_event(db,group=group,request=request,fingerprint=fp,event="monthly_expiry_adjust",
+                       delta=-quote["charged_days"],after=after,code=code,name=row["name"],old=expected,
+                       new=quote["expires"],days=quote["added_days"],reason="Validade alterada no painel",actor=actor,now=now)
+    return dict(quote,ok=True,available_days=after,replayed=False)
+
+def _monthly_day_renewal(db,group,code,request,actor,now,old,new,name):
+    wallet=monthly_day_wallet(db,group)
+    if group is None or not wallet["enabled"]:return
+    if monthly_day_invoice_conflict(db,group):raise ValueError("Carteira mensal e faturação incompatíveis")
+    internal="renew-day-"+hashlib.sha256(request.encode()).hexdigest()
+    _monthly_day_event(db,group=group,request=internal,fingerprint=request,event="monthly_credit_renewal",
+                       delta=-MONTHLY_DAYS_PER_CREDIT,after=wallet["available_days"]-MONTHLY_DAYS_PER_CREDIT,
+                       code=code,name=name,old=old,new=new,days=MONTHLY_DAYS_PER_CREDIT,
+                       reason="Ativação ou renovação mensal",actor=actor,now=now)
+
 def monthly_activate(db,data,actor,now,group=None):
     request=data.get("request_id");code=data.get("code");name=data.get("name")
     if not isinstance(request,str) or not re.fullmatch(r"[a-zA-Z0-9_-]{16,100}",request):raise ValueError("Identificador inválido")
@@ -496,6 +633,7 @@ def monthly_activate(db,data,actor,now,group=None):
     check_monthly_capacity(db,code,before,now)
     db.execute("DELETE FROM claimable_devices WHERE code=?",(code,))
     group_id=row["group_id"]
+    _monthly_day_renewal(db,group_id,code,request,actor,now,row["expires"],expires,name.strip() if name else row["name"])
     db.execute("""INSERT INTO monthly_operations(request_id,fingerprint,group_id,code,actor,previous_expires,expires,created_at,event_type,customer_name,balance_after)
         VALUES (?,?,?,?,?,?,?,?,?,?,?)""",(request,fingerprint,group_id,code,actor,0 if row["category"]=="trial" else row["expires"],expires,now,
         "renewal" if row["category"]=="monthly" else "activation_monthly",name.strip() if name else row["name"],
@@ -703,6 +841,11 @@ def billing_change(db,viewer,data,now):
         return {"ok":True}
     if action=="terms":
         cents=data.get("unit_cents");basis=data.get("basis");day=data.get("due_day")
+        if monthly_day_wallet(db,group)["enabled"] or db.execute("""WITH RECURSIVE subtree(id) AS (
+            SELECT ? UNION SELECT p.group_id FROM reseller_parents p JOIN subtree s ON p.parent_id=s.id)
+            SELECT 1 FROM monthly_day_events WHERE event_type='monthly_credit_add' AND group_id IN (SELECT id FROM subtree)
+            LIMIT 1""",(group,)).fetchone():
+            raise ValueError("Rede possui carteira mensal pré-paga; não adicione cobrança por fatura")
         if type(cents) is not int or not 1<=cents<=100000000 or basis not in ("operations","devices","active_network") or type(day) is not int or not 1<=day<=28:raise ValueError("Preço, forma de cobrança ou vencimento inválido")
         auto=db.execute("SELECT enabled FROM billing_automation WHERE group_id=?",(group,)).fetchone()
         if auto and auto["enabled"]:raise ValueError("Desative o fechamento automático antes de alterar as condições")
@@ -950,7 +1093,8 @@ def record_admin_annual(db,group,code,actor,now,renewal):
 
 def credit_history(db,viewer,reseller_id,kind,period,page,now):
     """One audit view over the append-only credit, annual issuance, and monthly events."""
-    kinds={"all","credit_add","credit_remove","activation_annual","activation_monthly","renewal"}
+    kinds={"all","credit_add","credit_remove","activation_annual","activation_monthly","renewal",
+           "monthly_credit_add","monthly_credit_renewal","monthly_expiry_adjust"}
     if kind not in kinds or period not in ("7d","30d","all") or type(page) is not int or not 1<=page<=100000:
         raise ValueError("Filtros do extrato inválidos")
     if reseller_id is not None and (type(reseller_id) is not int or not 1<=reseller_id<=2**63-1):
@@ -970,15 +1114,17 @@ def credit_history(db,viewer,reseller_id,kind,period,page,now):
         COALESCE(event_type,CASE WHEN reason LIKE 'Licença anual: %' THEN 'activation_annual'
          WHEN delta>0 THEN 'credit_add' ELSE 'credit_remove' END) AS type,
         delta AS amount,balance_after,COALESCE(device_code,CASE WHEN reason LIKE 'Licença anual: %' THEN substr(reason,16) END) AS code,
-        customer_name,COALESCE(event_note,reason) AS note FROM reseller_credit_ledger {where}
+        customer_name,COALESCE(event_note,reason) AS note,NULL AS amount_days,NULL AS balance_after_days FROM reseller_credit_ledger {where}
       UNION ALL SELECT 'monthly-'||id,created_at,group_id,actor,
         COALESCE(event_type,CASE WHEN previous_expires>created_at THEN 'renewal' ELSE 'activation_monthly' END),
-        0,balance_after,code,customer_name,NULL FROM monthly_operations {where}
+        0,balance_after,code,customer_name,NULL,NULL,NULL FROM monthly_operations {where}
       UNION ALL SELECT 'admin-annual-'||id,created_at,group_id,COALESCE(actor,'admin'),
-        COALESCE(event_type,'activation_annual'),0,balance_after,code,customer_name,NULL FROM admin_annual_events {where}
+        COALESCE(event_type,'activation_annual'),0,balance_after,code,customer_name,NULL,NULL,NULL FROM admin_annual_events {where}
+      UNION ALL SELECT 'monthly-day-'||id,created_at,group_id,actor,event_type,
+        0,NULL,code,customer_name,reason,delta_days,balance_after_days FROM monthly_day_events {where}
     )"""
     condition="" if kind=="all" else "WHERE e.type=?"
-    params=binds*3+([] if kind=="all" else [kind])
+    params=binds*4+([] if kind=="all" else [kind])
     count=db.execute(events+" SELECT COUNT(*) FROM e "+condition,params).fetchone()[0]
     pages=max(1,(count+49)//50)
     page=min(page,pages)
@@ -995,4 +1141,5 @@ def credit_history(db,viewer,reseller_id,kind,period,page,now):
         FROM reseller_accounts a JOIN client_groups g ON g.id=a.group_id
         ORDER BY g.name COLLATE NOCASE,a.group_id""")] if viewer is None else []
     return {"rows":rows,"page":page,"pages":pages,"count":count,"wallets":wallets,
-            "balance":balance(db,scope) if scope is not None else None,"unlimited":scope is None}
+            "balance":balance(db,scope) if scope is not None else None,"unlimited":scope is None,
+            "monthly_day_wallet":monthly_day_wallet(db,scope)}

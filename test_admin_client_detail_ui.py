@@ -230,3 +230,59 @@ class ClientDetailRealApi(unittest.TestCase):
                 self.assertEqual(db.execute('SELECT archived FROM client_meta WHERE code=?',(a['code'],)).fetchone()[0],0)
                 self.assertEqual(db.execute('SELECT blocked FROM devices WHERE code=?',(a['code'],)).fetchone()[0],0)
             browser.close()
+
+    def test_monthly_expiry_preview_debit_and_replay(self):
+        from datetime import datetime,timezone,timedelta
+        import credits
+        origin=f'http://127.0.0.1:{self.http.server_port}'
+        with sync_playwright() as pw:
+            browser=pw.chromium.launch(executable_path=os.getenv('WV_CHROMIUM_PATH') or None)
+            page=browser.new_page(viewport=dict(width=390,height=844))
+            d=page.request.post(origin+'/api/device/register',data={}).json()
+            page.goto(origin+'/admin')
+            page.locator('#email').fill('admin@example.invalid')
+            page.locator('#password').fill(server.PASSWORD)
+            page.locator('#loginForm button').click()
+            expect(page.locator('.metrics')).to_be_visible()
+            now=int(time.time());old=now+30*86400
+            with server.connect() as db:
+                db.execute("INSERT INTO client_groups(id,name) VALUES(77,'Revenda fixture')")
+                salt='0123456789abcdef0123456789abcdef'
+                db.execute('INSERT INTO reseller_accounts(group_id,email,salt,password_hash) VALUES(?,?,?,?)',
+                           (77,'fixture-days@example.invalid',salt,server.reseller_hash('fixture-password-123',salt)))
+                db.execute('INSERT INTO monthly_access VALUES(77,1)')
+                db.execute("UPDATE devices SET expires=?,name='Vencimento de teste' WHERE code=?",(old,d['code']))
+                db.execute("""INSERT INTO client_meta(code,group_id,category) VALUES(?,77,'monthly')
+                           ON CONFLICT(code) DO UPDATE SET group_id=77,category='monthly'""",(d['code'],))
+            grant=page.request.post(origin+'/api/admin/monthly',data=dict(action='credit_grant',group_id=77,quantity=1,
+                reason='Crédito de teste',request_id='test-days-http-grant-01'))
+            self.assertEqual(grant.status,200,grant.text())
+            self.assertEqual(grant.json()['available_days'],30)
+            page.reload();page.locator('[data-nav=clients]').click()
+            page.locator('[data-client-action=detail]').click()
+            page.get_by_role('button',name='Alterar vencimento').click()
+            dialog=page.locator('#operation')
+            date=(datetime.fromtimestamp(old,timezone(timedelta(hours=-3)))+timedelta(days=1)).date().isoformat()
+            dialog.locator('#expiryDate').fill(date)
+            dialog.get_by_role('button',name='Calcular ajuste').click()
+            expect(dialog.locator('#expiryQuote')).to_contain_text('0,033333 crédito',timeout=10000)
+            with server.connect() as db:
+                self.assertEqual(credits.monthly_day_wallet(db,77)['available_days'],30)
+            with page.expect_response(lambda r:r.url.endswith('/api/admin/clients') and r.request.method=='POST' and
+                (r.request.post_data_json or {}).get('action')=='expiry_adjust') as event:
+                dialog.get_by_role('button',name='Confirmar alteração').click()
+            result=event.value
+            self.assertEqual(result.status,200,result.text())
+            expect(dialog).to_be_hidden()
+            self.assertEqual(result.json()['available_days'],29)
+            replay=page.request.post(origin+'/api/admin/clients',data=result.request.post_data_json)
+            self.assertEqual(replay.status,200,replay.text())
+            self.assertTrue(replay.json()['replayed'])
+            with server.connect() as db:
+                self.assertEqual(credits.monthly_day_wallet(db,77)['available_days'],29)
+                self.assertEqual(db.execute('SELECT expires FROM devices WHERE code=?',(d['code'],)).fetchone()[0],old+86400)
+                self.assertEqual(credits.balance(db,77),0)
+            history=page.request.get(origin+'/api/admin/credits/history?type=monthly_expiry_adjust&period=all&reseller_id=77').json()
+            self.assertEqual(len(history['rows']),1)
+            self.assertEqual(history['rows'][0]['amount_days'],-1)
+            browser.close()
