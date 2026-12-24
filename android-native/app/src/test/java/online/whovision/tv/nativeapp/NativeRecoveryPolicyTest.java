@@ -60,4 +60,11 @@ public class NativeRecoveryPolicyTest {
     String future=fmt.format(new java.util.Date(System.currentTimeMillis()+120000L));
     assertTrue(NativeRecoveryPolicy.vodRetryDelayMs(future)>110000L);
  }
+ @Test public void liveEndedAndActualHttpAreNotMisrepresented(){
+    assertTrue(NativeRecoveryPolicy.liveFailureText(0,"SOURCE_ENDED").contains("encerrada"));
+    assertTrue(NativeRecoveryPolicy.liveFailureText(0,"WATCHDOG").contains("tempo limite"));
+    assertTrue(NativeRecoveryPolicy.liveFailureText(503,"GRANT_FAILED").startsWith("HTTP 503"));
+    assertTrue(NativeRecoveryPolicy.liveFailureText(429,"RATE_LIMITED").startsWith("HTTP 429"));
+    assertFalse(NativeRecoveryPolicy.liveFailureText(0,"https://fixture.invalid/secret").contains("secret"));
+ }
 }
