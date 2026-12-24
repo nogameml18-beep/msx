@@ -186,13 +186,28 @@ button.danger{color:var(--red);border-color:#75465c;background:#362332}
 .resellerBalance{display:grid;grid-template-columns:repeat(auto-fit,minmax(116px,1fr));gap:7px}.resellerBalance>div{padding:10px;border:1px solid #3b314d;border-radius:10px;background:#15131e;display:grid;gap:2px;min-width:0}.resellerBalance b{font-size:1.25rem;overflow-wrap:anywhere;color:#e5d2ff}.resellerBalance small{font-size:.72rem}
 .resellerMainActions{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:7px}.resellerMainActions a{display:flex;justify-content:center;align-items:center;min-height:44px;text-decoration:none;border:1px solid #8462bb;background:#51338a;border-radius:9px;color:white;font-weight:700;padding:7px 12px}.resellerCreditActions{display:grid;grid-template-columns:repeat(auto-fit,minmax(90px,1fr));gap:6px}.resellerCreditActions button{font-size:.78rem;padding:6px}
 .resellerLinks{display:flex;gap:8px;flex-wrap:wrap}.resellerLinks a{text-decoration:none;border:1px solid #41374e;padding:10px 12px;border-radius:9px;color:#d8c2f3;background:#191622;font-size:.82rem}
-#syncCenter{position:fixed;z-index:25;right:16px;bottom:18px;width:min(390px,calc(100vw - 32px));border:1px solid #8063b6;border-radius:16px;background:linear-gradient(135deg,#2c2042,#181724 70%);box-shadow:0 12px 44px #0009;padding:12px;max-height:65vh;overflow:auto}
-.playlistManager #syncCenter,.playlistManager #syncCenter[data-expanded="true"]{position:sticky;bottom:48px;right:auto;transform:none;width:100%;max-height:38vh;padding:9px;margin-top:8px;z-index:3}
-#syncCenter[data-expanded="true"]{bottom:50%;right:50%;transform:translate(50%,50%);width:min(410px,calc(100vw - 32px));padding:20px}
-.syncHead{display:flex;align-items:center;justify-content:space-between;gap:8px}.syncHead strong{font-size:.94rem}.syncHead button{padding:5px 8px;font-size:.78rem;min-height:36px}.syncJob{display:grid;gap:4px;padding:9px 0;border-top:1px solid #4c3a65;margin-top:7px}.syncJob small{font-size:.76rem}.syncJob progress{width:100%;height:6px;accent-color:#b992ff}.syncJob[data-state="failed"] strong{color:var(--red)}.syncJob[data-state="ready"] strong{color:var(--green)}
-.syncPulse{display:inline-block;width:9px;height:9px;border-radius:50%;background:#bf97ff;margin-right:7px;animation:syncPulse 1.4s ease-in-out infinite}@keyframes syncPulse{50%{box-shadow:0 0 0 7px #b28cff22;opacity:.5}}
-@media(max-width:700px){#syncCenter{bottom:calc(76px + env(safe-area-inset-bottom,0px));right:12px;width:calc(100vw - 24px)}.playlistManager{max-height:calc(100dvh - 28px)}}
-@media(prefers-reduced-motion:reduce){.syncPulse{animation:none}}
+/* Janela de sincronização premium: vidro fosco, entrada/saída suaves, sem cobrir a navegação. */
+#syncCenter{position:fixed;z-index:25;right:calc(16px + env(safe-area-inset-right,0px));bottom:calc(18px + env(safe-area-inset-bottom,0px));width:min(390px,calc(100vw - 32px));border:1px solid #a987e066;border-radius:20px;background:linear-gradient(150deg,#3a2563d9,#1b1729e6 62%,#14121fee);-webkit-backdrop-filter:blur(18px) saturate(1.5);backdrop-filter:blur(18px) saturate(1.5);box-shadow:0 18px 54px #05030d99,inset 0 1px 0 #ffffff1f;padding:14px 16px;max-height:min(65dvh,560px);overflow:auto;overscroll-behavior:contain;scrollbar-width:none;transition:opacity .38s ease,transform .45s cubic-bezier(.22,1,.36,1),width .38s ease,bottom .45s cubic-bezier(.22,1,.36,1),right .45s cubic-bezier(.22,1,.36,1),padding .38s ease;animation:syncIn .5s cubic-bezier(.22,1,.36,1)}
+#syncCenter::-webkit-scrollbar{display:none}
+@keyframes syncIn{from{opacity:0;transform:translateY(22px) scale(.97)}to{opacity:1;transform:none}}
+#syncCenter[data-leaving="true"]{opacity:0;transform:translateY(18px) scale(.97);pointer-events:none}
+#syncCenter[data-collapsed="true"]{width:auto;max-width:calc(100vw - 24px);padding:9px 12px;border-radius:999px}
+.playlistManager #syncCenter,.playlistManager #syncCenter[data-expanded="true"]{position:sticky;bottom:48px;right:auto;transform:none;width:100%;max-height:38vh;padding:11px 13px;margin-top:8px;z-index:3;animation:none}
+#syncCenter[data-expanded="true"]{bottom:50%;right:50%;transform:translate(50%,50%);width:min(420px,calc(100vw - 32px));padding:20px}
+.syncHead{display:flex;align-items:center;justify-content:space-between;gap:10px}.syncHead strong{font-size:.95rem;letter-spacing:.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.syncActions{display:flex;gap:6px;flex:0 0 auto}.syncActions button{padding:5px 11px;font-size:.78rem;min-height:36px;border-radius:999px;border:1px solid #a987e055;background:#ffffff12;color:#efe7ff;transition:background .25s ease,border-color .25s ease}.syncActions button:hover{background:#ffffff22;border-color:#a987e099}
+.syncJob{display:grid;gap:5px;padding:11px 0 3px;border-top:1px solid #ffffff1a;margin-top:10px;animation:syncJobIn .45s cubic-bezier(.22,1,.36,1)}
+@keyframes syncJobIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+.syncJob small{font-size:.78rem;color:#cfc3e8;font-variant-numeric:tabular-nums}.syncJob[data-state="failed"] strong{color:var(--red)}.syncJob[data-state="ready"] strong{color:var(--green)}
+.syncBar{position:relative;height:7px;border-radius:999px;background:#ffffff1c;overflow:hidden}
+.syncBarFill{position:relative;height:100%;border-radius:inherit;background:linear-gradient(90deg,#7c4dff,#b388ff 55%,#e0b0ff);box-shadow:0 0 14px #9d6bff88;transition:width .7s cubic-bezier(.22,1,.36,1);overflow:hidden}
+.syncBarFill::after{content:"";position:absolute;inset:0;background:linear-gradient(105deg,transparent 25%,#ffffff66 50%,transparent 75%);transform:translateX(-100%);animation:syncShimmer 1.7s ease-in-out infinite}
+.syncBar[data-indeterminate="true"] .syncBarFill{width:38%!important;animation:syncSlide 1.5s ease-in-out infinite}
+@keyframes syncShimmer{to{transform:translateX(100%)}}
+@keyframes syncSlide{0%{transform:translateX(-110%)}55%{transform:translateX(185%)}100%{transform:translateX(185%)}}
+.syncPulse{display:inline-block;width:9px;height:9px;border-radius:50%;background:#c9a6ff;margin-right:8px;vertical-align:1px;animation:syncPulse 1.9s ease-in-out infinite}@keyframes syncPulse{50%{box-shadow:0 0 0 8px #b28cff1f;opacity:.55}}
+@media(max-width:700px){#syncCenter{bottom:calc(84px + env(safe-area-inset-bottom,0px));right:calc(12px + env(safe-area-inset-right,0px));left:calc(12px + env(safe-area-inset-left,0px));width:auto}#syncCenter[data-expanded="true"]{left:50%;right:auto;transform:translate(-50%,50%);width:calc(100vw - 24px)}#syncCenter[data-collapsed="true"]{left:auto}.playlistManager{max-height:calc(100dvh - 28px)}}
+@media(prefers-reduced-motion:reduce){#syncCenter,.syncJob{animation:none;transition:none}.syncPulse,.syncBarFill,.syncBarFill::after{animation:none;transition:none}}
 
 /* Monitoramento em tempo real: último card da Home, atualizado sem recarregar. */
 .monitoringCard{background:radial-gradient(ellipse at 100% 0,#2e2150 0,transparent 55%),linear-gradient(150deg,#1d1a2c,#14131d 70%);border-color:#4d3d6e;border-radius:18px;box-shadow:0 10px 30px #08060d40}
@@ -363,35 +378,46 @@ async function api(path,data){
  return result
 }
 
-const syncJobs=new Map();let syncExpanded=false,syncMinTimer=0;
+const syncJobs=new Map();let syncExpanded=false,syncCollapsed=false,syncMinTimer=0,syncLeaveTimer=0;
 const syncPhase={queued:'Na fila de sincronização',connecting:'Conectando ao provedor',xtream_auth:'Autenticando',indexing_live:'Indexando canais ao vivo',indexing_movies:'Indexando filmes',indexing_series:'Indexando séries',ingesting:'Recebendo lista',validating:'Validando catálogo',finalizing:'Publicando catálogo',waiting_rate_limit:'Aguardando limite do provedor',running:'Preparando catálogo',ready:'Lista sincronizada',failed:'Falha na sincronização',none:'Importação não localizada',superseded:'Importação substituída',untracked:'Publicação não confirmada'};
 function syncHome(){
  const node=$('syncCenter'),dialog=$('operation');if(!node)return;
  const host=dialog?.open&&dialog.classList.contains('playlistManager')?dialog:document.body;
  if(node.parentElement!==host)host.appendChild(node);
 }
-function clearSync(){clearTimeout(syncMinTimer);syncJobs.clear();syncExpanded=false;syncHome();renderSync()}
+function clearSync(){clearTimeout(syncMinTimer);syncJobs.clear();syncExpanded=false;syncCollapsed=false;syncHome();renderSync()}
 function renderSync(){
  syncHome();const node=$('syncCenter');if(!node)return;
- if(!account||!syncJobs.size){node.hidden=true;node.replaceChildren();return}
+ if(!account||!syncJobs.size){
+  if(!node.hidden&&node.dataset.leaving!=='true'){
+   node.dataset.leaving='true';clearTimeout(syncLeaveTimer);
+   syncLeaveTimer=setTimeout(()=>{if(!syncJobs.size){node.hidden=true;delete node.dataset.leaving;node.replaceChildren()}},380);
+  }else if(node.hidden){node.replaceChildren()}
+  return}
+ clearTimeout(syncLeaveTimer);delete node.dataset.leaving;
  const jobs=[...syncJobs.values()],active=jobs.filter(j=>!j.done).length;
- node.hidden=false;node.dataset.expanded=String(syncExpanded);
+ node.hidden=false;node.dataset.expanded=String(syncExpanded&&!syncCollapsed);node.dataset.collapsed=String(syncCollapsed);
+ const shown=syncCollapsed?[]:(syncExpanded?jobs:jobs.filter(j=>!j.done).slice(-1).concat(active?[]:jobs.slice(-1)));
  node.innerHTML='<div class="syncHead"><strong>'+(active?'<span class="syncPulse" aria-hidden="true"></span>':'')+
   (active?num(active)+' '+(active===1?'lista sincronizando':'listas sincronizando'):'Sincronização')+'</strong>'+
-  '<button type="button" id="syncToggle" aria-expanded="'+syncExpanded+'">'+(syncExpanded?'Minimizar':'Detalhes')+'</button></div>'+
-  (syncExpanded?jobs:jobs.filter(j=>!j.done).slice(-1).concat(active?[]:jobs.slice(-1))).map(j=>'<div class="syncJob" data-state="'+esc(j.state)+'"><strong>'+esc(j.label)+'</strong><small role="status">'+esc(j.message||syncPhase[j.phase]||syncPhase[j.state]||'Consultando servidor')+
-   (j.count>0?' · '+num(j.count)+' itens':'')+'</small>'+
-   (!j.done?'<progress aria-label="Transferência da lista" '+(j.total>0?'max="'+j.total+'" value="'+Math.min(j.received,j.total)+'"':'')+'></progress>':'')+
+  '<span class="syncActions">'+(syncCollapsed?'':'<button type="button" id="syncToggle" aria-expanded="'+syncExpanded+'">'+(syncExpanded?'Minimizar':'Detalhes')+'</button>')+
+  '<button type="button" id="syncCollapse" aria-expanded="'+(!syncCollapsed)+'" aria-label="'+(syncCollapsed?'Expandir janela de sincronização':'Recolher janela de sincronização')+'">'+(syncCollapsed?'Expandir':'Recolher')+'</button></span></div>'+
+  shown.map(j=>{
+   const pct=j.total>0?Math.min(100,Math.round(Math.min(j.received,j.total)/j.total*100)):null;
+   return '<div class="syncJob" data-state="'+esc(j.state)+'"><strong>'+esc(j.label)+'</strong><small role="status">'+esc(j.message||syncPhase[j.phase]||syncPhase[j.state]||'Consultando servidor')+
+   (j.count>0?' · '+num(j.count)+' itens':'')+(pct!==null&&!j.done?' · '+pct+'%':'')+'</small>'+
+   (!j.done?'<div class="syncBar" role="progressbar" aria-label="Transferência da lista" '+(pct!==null?'aria-valuemin="0" aria-valuemax="100" aria-valuenow="'+pct+'"':'data-indeterminate="true"')+'><div class="syncBarFill" style="width:'+(pct!==null?Math.max(pct,2):38)+'%"></div></div>':'')+
    (syncExpanded&&!j.done&&j.received>0?'<small>'+esc(importBytes(j.received))+(j.total>0?' de '+esc(importBytes(j.total)):' recebidos')+' · '+(j.total>0?'transferência':'tamanho final desconhecido')+'</small>':'')+
-   (j.done?'<button type="button" data-sync-dismiss="'+esc(j.id)+'">Dispensar</button>':'')+'</div>').join('');
- $('syncToggle').onclick=()=>{syncExpanded=!syncExpanded;clearTimeout(syncMinTimer);renderSync()};
+   (j.done?'<button type="button" data-sync-dismiss="'+esc(j.id)+'">Dispensar</button>':'')+'</div>'}).join('');
+ const toggle=$('syncToggle');if(toggle)toggle.onclick=()=>{syncExpanded=!syncExpanded;clearTimeout(syncMinTimer);renderSync()};
+ $('syncCollapse').onclick=()=>{syncCollapsed=!syncCollapsed;if(syncCollapsed)syncExpanded=false;clearTimeout(syncMinTimer);renderSync()};
  for(const b of node.querySelectorAll('[data-sync-dismiss]'))b.onclick=()=>{syncJobs.delete(b.dataset.syncDismiss);renderSync()};
 }
 function trackSync(code,job,label){
  if(!job||!job.id||!job.playlist||!['queued','running','ready','failed'].includes(job.state))return;
  if(syncJobs.has(job.id))return;
  const j={id:job.id,playlist:job.playlist,code,label:label||'Lista do cliente',state:job.state,phase:job.state,count:0,received:0,total:0,done:false};
- syncJobs.set(j.id,j);syncExpanded=true;clearTimeout(syncMinTimer);
+ syncJobs.set(j.id,j);syncExpanded=true;syncCollapsed=false;clearTimeout(syncMinTimer);
  syncMinTimer=setTimeout(()=>{syncExpanded=false;renderSync()},2500);renderSync();
  const accountAtStart=account;
  async function poll(){
