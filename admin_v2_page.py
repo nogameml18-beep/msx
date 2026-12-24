@@ -137,6 +137,7 @@ main{width:min(1340px,100%);padding:26px clamp(18px,3vw,40px) 48px}
 .detailSection .form{max-width:none;gap:14px}.detailSection textarea{resize:vertical;min-height:82px}
 .detailSaveRow{display:flex;gap:8px;align-items:center;justify-content:flex-end;flex-wrap:wrap}.detailSaveRow p{font-size:.85rem;color:var(--muted);flex:1}.detailSaveRow .primary{width:auto;min-width:142px}
 .detailSecurityActions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.detailSecurityActions .dangerAction{grid-column:1/-1;color:var(--red);border-color:#75465c;background:#362332}
+.checkRow{display:flex;gap:9px;align-items:center}.checkRow input{width:auto;min-height:auto;flex-shrink:0}.appConfigNote{border:1px solid #4c3b6a;border-radius:11px;padding:10px 12px;background:#221c36;color:#e2d9f1;font-size:.85rem;line-height:1.45}
 .playlistSection>.sectionHead{align-items:flex-start}.playlistSection>.sectionHead h2{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .playlistPrivacy{display:flex;gap:8px;align-items:flex-start;background:#221c36;border:1px solid #4c3b6a;border-radius:11px;padding:10px 12px;color:#ceb4ff}.playlistPrivacy small{font-size:.78rem;line-height:1.45;color:#e2d9f1}
 .clientQuickActions{grid-template-columns:repeat(3,minmax(0,1fr))!important}.clientQuickActions button{white-space:normal;min-height:44px}.playlistManager{width:min(760px,94vw);max-height:88vh;overflow:auto}.listManagerHero{padding:15px;background:linear-gradient(140deg,#302046,#181421);border:1px solid #5d467c;border-radius:15px;display:grid;gap:5px}.listManagerHero strong{font-size:1.18rem;overflow-wrap:anywhere}.listManagerToolbar{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}.playlistAccess{margin:6px 0;border:1px solid #504063;border-radius:12px;padding:10px;background:#100e17}.playlistAccess summary{cursor:pointer;font-weight:700;color:#d9bcff}.playlistAccess[data-access-index] [data-access-body]{display:grid;gap:7px}.accessField{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px 8px;padding:9px;background:#1b1725;border:1px solid #3d324e;border-radius:8px;min-width:0}.accessField small{grid-column:1/-1;color:#bba8d3;letter-spacing:.04em}.accessField .sourceValue{overflow-wrap:anywhere;word-break:break-word;font-size:.87rem;user-select:text;min-width:0}.accessField button{padding:4px 8px;min-height:34px;font-size:.77rem}.messageDialog{width:min(530px,94vw)}.messageCard{display:grid;gap:11px;padding:16px;background:linear-gradient(145deg,#241936,#15121c);border:1px solid #60457f;border-radius:15px}.messageCard strong{font-size:1.18rem}.messageCard textarea{resize:vertical;min-height:124px;line-height:1.5;background:#100e17;color:#f5efff}.messageActions{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}.messageActions button{min-height:46px}.waAction{background:#163d2c;color:#8df5ad;border-color:#398358;display:flex;align-items:center;justify-content:center;gap:7px}.waAction svg{width:22px;height:22px;flex-shrink:0}
@@ -310,6 +311,7 @@ let page='home',account=null,devices=[],archivedDevices=[],trashPage=1,groups=[]
 let filter='all',query='',groupFilter='',clientPage=1,historyPage=1,resellerView='network',historyFilter='',operationFilter='all',period='30d';
 let version=0,toastTimer=0,searchFrame=0,activationDraft=null,renewals=new Map();
 let settingsData=null,settingsOwner='',detailFromList=false,pendingFocusClient=null;
+let appNotice=null,appNoticeError='';
 let detailDraft=null,settingsDraft=null,sessionExpired=false;
 const params=new URLSearchParams(location.search);
 // SPA history: every page pushes a state; back/forward and deep links
@@ -585,7 +587,11 @@ function monitoringRow(row,generated){
  row=row&&typeof row==='object'?row:{};
  const customer=monitoringText(row.customer)||monitoringText(row.customer_name)||monitoringText(row.name)||monitoringText(row.client)||'Cliente sem nome';
  const masked=monitoringText(row.mac_masked)||monitoringText(row.masked_mac)||monitoringText(row.mac)||monitoringText(row.device);
- const context=[monitoringText(row.profile),monitoringText(row.reseller_name)].filter(Boolean).join(' · ');
+ const platformLabels={android_tv:'Android TV',android_mobile:'Android Mobile',android:'Android (app nativo)',fire_tv:'Fire TV',roku:'Roku',web:'Web',msx:'MSX',msx_lg:'LG (MSX)',msx_samsung:'Samsung (MSX)',msx_roku:'Roku (MSX)',msx_generic:'MSX',msx_fire_tv:'Fire TV (MSX)'};
+ const platformLabel=platformLabels[monitoringText(row.platform)]||'';
+ const appVersion=monitoringText(row.app_version).slice(0,40);
+ const context=[monitoringText(row.profile),monitoringText(row.reseller_name),platformLabel,
+  appVersion?'v'+appVersion:''].filter(Boolean).join(' · ');
  // Contrato real: content é objeto {kind,title,series_title,season,episode,
  // category,restricted} ou null; o formato simples (string) segue aceito.
  const detail=row.content&&typeof row.content==='object'?row.content:null;
@@ -755,6 +761,9 @@ function drawRows(){
   if(!d){selectedClientCode=null;drawClients();return}
   if($('detailIdentity'))$('detailIdentity').innerHTML=clientIdentityMarkup(d);
   if($('detailSecurity'))$('detailSecurity').innerHTML=clientSecurityMarkup(d);
+  if($('detailApp')&&!$('detailApp').contains(document.activeElement)){
+   $('detailApp').innerHTML=clientAppMarkup(d);bindClientApp(d);
+  }
   if($('detailPlaylists')?.reloadLists)$('detailPlaylists').reloadLists();
   return
  }
@@ -773,14 +782,72 @@ function clientIdentityMarkup(d){
  const plan={monthly:'Mensal · 30 dias',annual:'Anual (histórico)',trial:'Teste grátis',unclassified:'Não definido'}[d.category]||'Não definido';
  return '<div class="detailHeroTop"><span class="detailAvatar" aria-hidden="true">'+esc(String(d.name||'?').trim().slice(0,1).toUpperCase()||'?')+'</span><div class="detailHeroName"><span class="pageKicker">FICHA DO CLIENTE</span><h1>'+esc(d.name||'Sem nome')+'</h1><div class="inline"><span class="badge" data-status="'+state+'">'+labels[state]+'</span><small>'+esc(group(d))+'</small></div></div><div class="detailHeroAction">'+btn(d.expires?'Renovar (+30 dias)':'Ativar mensal','data-client-action="renew"',true)+btn('Mensagem','data-client-action="whatsapp"')+'</div></div>'+
  '<div class="detailFacts"><div><small>MAC do dispositivo</small><div class="inline"><b class="mono">'+esc(mac(d))+'</b>'+btn('Copiar','data-client-action="copy-mac" class="copyMac" aria-label="Copiar MAC"')+'</div></div>'+
- '<div><small>Plataforma</small><b>'+esc(detailPlatform(d))+'</b></div><div><small>Validade</small><b>'+esc(date(d.expires))+'</b>'+
+ '<div><small>Plataforma</small><b>'+esc(detailPlatform(d))+'</b></div>'+
+ '<div><small>Versão do aplicativo</small><b>'+esc(d.app_version||'Não informada')+'</b></div><div><small>Validade</small><b>'+esc(date(d.expires))+'</b>'+
   (['monthly','trial'].includes(d.category)&&d.expires?btn('Alterar vencimento','data-client-action="expiry" class="expiryEdit"'):'')+'</div><div><small>Plano</small><b>'+esc(plan)+'</b></div>'+
- '<div><small>Último acesso</small><b>'+esc(time(seen(d))||'Não registrado')+'</b></div></div>'+
+ '<div><small>Último acesso</small><b>'+esc(time(seen(d))||'Não registrado')+'</b></div>'+
+ '<div><small>Telas da lista</small><b>'+esc(Number.isSafeInteger(d.screens)&&d.screens>=1?d.screens+(d.screens===1?' tela':' telas'):'Não informado')+'</b></div>'+
+ '<div><small>Validade da lista (provedor)</small><b>'+esc(Number(d.provider_expires)>0?date(d.provider_expires):'Não informado')+'</b></div></div>'+
  (d.financial_blocked?'<p class="detailWarning">Acesso suspenso por bloqueio financeiro da revenda.</p>':'');
 }
 function clientSecurityMarkup(d){
+ const pin=d.parental_pin_enabled?'PIN parental ativo':d.parental_pin_configured?'PIN parental configurado e desativado':'PIN parental não configurado';
  return '<div class="sectionHead"><h2>Segurança e acesso</h2><span class="badge" data-status="'+(d.mac_password_protected?'active':'pending')+'">'+(d.mac_password_protected?'MAC protegido':'Sem senha do MAC')+'</span></div>'+
- '<div class="detailSecurityActions">'+btn('Senha do MAC','data-client-action="mac-password"')+btn('Sincronização de perfis','data-client-action="cloud"')+btn(d.blocked?'Desbloquear aparelho':'Bloquear aparelho','data-client-action="block" class="dangerAction"')+'</div>';
+ '<p class="subtle">'+esc(pin)+'. Redefinir remove o PIN; o cliente cria um novo no aplicativo.</p>'+
+ '<div class="detailSecurityActions">'+btn('Senha do MAC','data-client-action="mac-password"')+btn('Sincronização de perfis','data-client-action="cloud"')+
+ btn('Redefinir PIN parental','data-client-action="reset-pin"'+(d.parental_pin_configured?'':' disabled title="Nenhum PIN configurado neste aparelho"'))+
+ btn(d.blocked?'Desbloquear aparelho':'Bloquear aparelho','data-client-action="block" class="dangerAction"')+'</div>';
+}
+function clientAppMarkup(d){
+ const native=['android_tv','android_mobile'].includes(d.platform);
+ const cfg=d.player_config&&typeof d.player_config==='object'?d.player_config:{};
+ const dis=native?' disabled':'';
+ const note=native
+  ?'App nativo (Android): nesta versão ele não consome modo de interface, buffer, relay HTTPS nem player abaixo. As opções ficam desativadas para não prometer efeito; elas valem para web/MSX.'
+  :Number(d.platform_observed_at)
+   ?'Opções aplicadas ao cliente web/MSX no próximo contato do aplicativo.'
+   :'Plataforma ainda não identificada: as opções valem para web/MSX; se o cliente usar o app nativo, elas podem não ter efeito.';
+ const select=(id,label,options,value)=>'<label>'+esc(label)+'<select id="'+id+'"'+dis+'>'+
+  options.map(([v,t])=>opt(v,t,value)).join('')+'</select></label>';
+ return '<div class="sectionHead"><div><span class="sectionLabel">APLICATIVO</span><h2>Configuração do aparelho</h2></div></div>'+
+ '<p class="appConfigNote">'+esc(note)+'</p>'+
+ '<form id="detailAppForm" class="form" autocomplete="off">'+
+ select('detailUiMode','Modo de interface (web/MSX)',[['auto','Automático'],['animated','Animado completo'],['performance','Modo desempenho']],d.ui_mode||'auto')+
+ select('detailBufferMode','Buffer de reprodução (web/MSX)',[['low','Baixo'],['balanced','Equilibrado'],['high','Alto']],cfg.buffer_mode||'balanced')+
+ select('detailAndroidPlayer','Player (web/Android web)',[['exoplayer','ExoPlayer'],['web','Web']],cfg.android_player||'exoplayer')+
+ '<label class="checkRow"><input id="detailRelayHttps" type="checkbox"'+(cfg.https_relay===false?'':' checked')+dis+'> Relay HTTPS (web/MSX)</label>'+
+ '<div class="detailSaveRow"><p id="detailAppStatus" role="status" aria-live="polite"></p>'+
+ '<button type="submit" class="primary" id="detailAppSave"'+dis+'>Salvar configuração</button></div></form>';
+}
+function bindClientApp(d){
+ const form=$('detailAppForm');if(!form)return;
+ form.onsubmit=e=>{
+  e.preventDefault();
+  const submit=$('detailAppSave'),feedback=$('detailAppStatus');
+  busyButton(submit,async()=>{
+   feedback.textContent='Salvando…';
+   try{
+    await api('devices/'+encodeURIComponent(d.code)+'/config',{
+     ui_mode:$('detailUiMode').value,
+     player_config:{buffer_mode:$('detailBufferMode').value,
+      https_relay:$('detailRelayHttps').checked,
+      android_player:$('detailAndroidPlayer').value}});
+    try{await refresh()}catch(_){}
+    if(form.isConnected&&selectedClientCode===d.code){drawRows();const f=$('detailAppStatus');if(f)f.textContent='Configuração salva.'}
+    tell('Configuração do aparelho salva.');
+   }catch(err){if(form.isConnected)feedback.textContent=err.message}
+  });
+ };
+}
+function resetParentalPin(d){
+ modal('Redefinir PIN parental',
+  '<p>O PIN parental de <strong>'+esc(d.name||mac(d))+'</strong> será removido. O conteúdo protegido fica sem trava até o cliente criar um novo PIN no aplicativo.</p>',
+  'Redefinir PIN',async()=>{
+   await api(actionPath(d,'reset_pin'),{action:'reset_pin'});
+   try{await refresh()}catch(_){}
+   if(page==='clients')drawRows();
+   tell('PIN parental removido. O cliente pode criar um novo no aplicativo.');
+  });
 }
 function clientDetailMarkup(d){
  return '<article class="stack clientDetail" data-client="'+esc(d.code)+'"><div class="detailTrail">'+btn('‹ Voltar aos clientes','id="detailBack"')+'<small>Clientes / Ficha do cliente</small></div>'+
@@ -790,7 +857,8 @@ function clientDetailMarkup(d){
  field('detailPhone','WhatsApp (opcional)','tel','maxlength="22" value="'+esc(d.customer_whatsapp||'')+'"')+
  '<label>Observações internas (opcional)<textarea id="detailNotes" rows="3" maxlength="1000" placeholder="Informações úteis para o atendimento">'+esc(d.notes||'')+'</textarea></label>'+
  '<div class="detailSaveRow"><p id="detailSaveStatus" role="status" aria-live="polite"></p><button type="submit" class="primary" id="detailSave">Salvar dados</button></div></form></section>'+
- '<section class="card detailSection" id="detailSecurity">'+clientSecurityMarkup(d)+'</section></div>'+
+ '<section class="card detailSection" id="detailSecurity">'+clientSecurityMarkup(d)+'</section>'+
+ '<section class="card detailSection" id="detailApp">'+clientAppMarkup(d)+'</section></div>'+
  '<section class="card detailSection playlistSection"><div class="sectionHead"><div><span class="sectionLabel">CONTEÚDO</span><h2>Listas de reprodução <span id="detailPlaylistCount" class="badge" hidden></span></h2><p class="subtle">Gerencie as listas vinculadas ao aparelho.</p></div>'+btn('+ Adicionar lista','id="detailAddPlaylist"',true)+'</div>'+
  '<div class="playlistPrivacy"><span aria-hidden="true">◈</span><small>Por segurança, as URLs atuais não são exibidas. Você pode substituir uma lista sem apagar a versão válida durante a importação.</small></div>'+
  '<div class="rows" id="detailPlaylists" aria-live="polite" aria-busy="true"><p>Carregando listas…</p></div></section></div></article>';
@@ -832,6 +900,7 @@ function drawClientDetail(d){
   })
  };
  $('detailName').oninput=()=>$('detailName').setCustomValidity('');
+ bindClientApp(d);
  $('detailAddPlaylist').onclick=()=>addClientPlaylist(d);
  const list=$('detailPlaylists');
  bindPlaylistRows(d,list,()=>list.isConnected&&selectedClientCode===d.code,true);
@@ -1379,7 +1448,11 @@ async function settingsAction(payload,button){
 function drawSettings(epoch){
  $('page').innerHTML='<div class="stack">'+heading('Configurações','Código do provedor e servidores DNS.')+
   '<div id="settingsBody" class="stack" aria-live="polite"><p class="card">Carregando configurações…</p></div></div>';
- api('settings').then(data=>{
+ const noticeLoad=account&&account.role==='admin'
+  ?api('app-notice').then(data=>{appNotice=data;appNoticeError=''})
+    .catch(err=>{appNotice=null;appNoticeError=err.message})
+  :Promise.resolve();
+ Promise.all([api('settings'),noticeLoad]).then(([data])=>{
   if(epoch!==version||!$('settingsBody'))return;
   settingsData=data;
   if(settingsOwner&&!(data.resellers||[]).some(r=>String(r.group_id)===settingsOwner))settingsOwner='';
@@ -1446,7 +1519,30 @@ function renderSettings(){
   field('newServerLabel','Nome do servidor','text','maxlength="80" placeholder="Ex.: Principal"')+
   field('newServerUrl','Endereço (DNS/URL)','text','required maxlength="500" inputmode="url" spellcheck="false" placeholder="http://servidor:8080"')+
   '<p id="addServerStatus" role="status"></p><button class="primary" id="addServer">Adicionar servidor</button></form></section>';
- body.innerHTML=ownerSelect+'<div class="settingsGrid"><div class="stack">'+codeCard+connectCard+'</div>'+dnsCard+'</div>';
+ const notice=appNotice&&typeof appNotice==='object'?appNotice:{};
+ const noticeCard=isAdmin?'<section class="card stack"><div><span class="sectionLabel">AVISO GLOBAL</span><h2>Aviso no aplicativo</h2>'+
+  '<p class="subtle">Entregue no bootstrap web/MSX e Android web. O app nativo atual pode não exibir o aviso; ele continua mantido para os demais clientes.</p></div>'+
+  (appNoticeError?'<p data-error>'+esc(appNoticeError)+'</p>':
+  '<form id="appNoticeForm" class="form" autocomplete="off">'+
+  '<label>Mensagem<textarea id="noticeMessage" rows="3" maxlength="1000" placeholder="Ex.: Nova versão disponível">'+esc(notice.message||'')+'</textarea></label>'+
+  '<label>Público<select id="noticeTarget">'+
+   opt('all','Todos',notice.target||'all')+opt('msx','Só MSX',notice.target||'all')+
+   opt('android','Só Android',notice.target||'all')+'</select></label>'+
+  field('noticeVersion','Versão Android recomendada (opcional)','text','maxlength="40" value="'+esc(notice.recommended_android_version||'')+'" placeholder="Ex.: 2.0.6"')+
+  '<label class="checkRow"><input id="noticeActive" type="checkbox"'+(notice.active?' checked':'')+'> Aviso ativo</label>'+
+  '<p id="noticeStatus" role="status"></p><button class="primary" id="noticeSave">Salvar aviso</button></form>')+'</section>':'';
+ body.innerHTML=ownerSelect+'<div class="settingsGrid"><div class="stack">'+codeCard+connectCard+'</div>'+dnsCard+'</div>'+noticeCard;
+ if($('appNoticeForm'))$('appNoticeForm').onsubmit=e=>{
+  e.preventDefault();
+  busyButton($('noticeSave'),async()=>{
+   try{
+    appNotice=await api('app-notice',{message:$('noticeMessage').value.trim(),
+     target:$('noticeTarget').value,active:$('noticeActive').checked,
+     recommended_android_version:$('noticeVersion').value.trim()||null});
+    appNoticeError='';renderSettings();tell('Aviso global salvo.');
+   }catch(err){if($('noticeStatus'))$('noticeStatus').textContent=err.message}
+  });
+ };
  if(settingsDraft){
   if($('settingsAlias')&&settingsDraft.alias)$('settingsAlias').value=settingsDraft.alias;
   if($('newServerLabel'))$('newServerLabel').value=settingsDraft.label;
@@ -1586,7 +1682,7 @@ document.addEventListener('click',e=>{
   if(status(d)==='pending')openActivation(d);else openClients('all',mac(d));return}
  if(b.dataset.clientAction){
   const d=devices.find(x=>x.code===b.closest('[data-client]')?.dataset.client);if(!d)return;
-  const handlers={detail:()=>openClientDetail(d),expiry:()=>editExpiry(d),archive:()=>archiveClient(d),'copy-mac':()=>clipboard(mac(d)),renew:()=>renew(d),m3u:()=>managePlaylists(d),whatsapp:()=>whatsapp(d),'mac-password':()=>setPassword(d),cloud:()=>cloudAccount(d),block:()=>blockClient(d)};
+  const handlers={detail:()=>openClientDetail(d),expiry:()=>editExpiry(d),archive:()=>archiveClient(d),'copy-mac':()=>clipboard(mac(d)),renew:()=>renew(d),m3u:()=>managePlaylists(d),whatsapp:()=>whatsapp(d),'mac-password':()=>setPassword(d),cloud:()=>cloudAccount(d),'reset-pin':()=>resetParentalPin(d),block:()=>blockClient(d)};
   handlers[b.dataset.clientAction]?.();return
  }
  if(b.dataset.settingsAction){settingsButton(b);return}

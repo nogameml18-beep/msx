@@ -247,6 +247,62 @@ class MonitoringTests(unittest.TestCase):
         self.assertEqual(statuses[60], 429)
 
 
+    def test_native_platform_and_app_version_are_additive(self):
+        admin = self.admin()
+        device = self.device('Nativo')
+        # Heartbeat sem platform/app_version continua aceito.
+        self.assertEqual(self.heartbeat(device)[0], 200)
+        item = self.panel(admin)[1]['items'][0]
+        self.assertIsNone(item['app_version'])
+        # App nativo informa plataforma/versão; painel expõe os dois.
+        status, body, _ = self.heartbeat(
+            device, platform='android_tv', app_version='2.0.6')
+        self.assertEqual(status, 200, body)
+        item = self.panel(admin)[1]['items'][0]
+        self.assertEqual((item['platform'], item['app_version']),
+                         ('android_tv', '2.0.6'))
+        # Omitir nos próximos heartbeats não apaga o que foi informado.
+        self.clock += 15
+        self.assertEqual(self.heartbeat(device)[0], 200)
+        item = self.panel(admin)[1]['items'][0]
+        self.assertEqual((item['platform'], item['app_version']),
+                         ('android_tv', '2.0.6'))
+        # Ficha do aparelho acompanha a plataforma/versão canônicas.
+        with server.connect() as db:
+            row = db.execute(
+                'SELECT platform,app_version,platform_observed_at '
+                'FROM devices WHERE code=?', (device['code'],)).fetchone()
+        self.assertEqual((row['platform'], row['app_version']),
+                         ('android_tv', '2.0.6'))
+        self.assertIsInstance(row['platform_observed_at'], int)
+        # Apelido nativo genérico é aceito sem sobrescrever a plataforma.
+        self.assertEqual(self.heartbeat(
+            device, platform='android', app_version='2.0.7')[0], 200)
+        item = self.panel(admin)[1]['items'][0]
+        self.assertEqual((item['platform'], item['app_version']),
+                         ('android', '2.0.7'))
+        with server.connect() as db:
+            self.assertEqual(db.execute(
+                'SELECT platform FROM devices WHERE code=?',
+                (device['code'],)).fetchone()[0], 'android_tv')
+        # Versão/plataforma inválidas seguem recusadas.
+        self.assertEqual(self.heartbeat(
+            device, app_version='versão com espaço')[0], 400)
+        self.assertEqual(self.heartbeat(
+            device, platform='desconhecida')[0], 400)
+        # Alias watching também aceita app_version aditivo.
+        other = self.device('Watching')
+        status, body, _ = self.request(
+            'POST', monitoring.WATCHING_PATH,
+            {'watching': True, 'title': 'Canal', 'kind': 'live',
+             'platform': 'fire_tv', 'app_version': '2.0.6',
+             'started_at': int(self.clock)}, token=other['token'])
+        self.assertEqual(status, 200, body)
+        item = next(i for i in self.panel(admin)[1]['items']
+                    if i['device_code'] == other['code'])
+        self.assertEqual((item['platform'], item['app_version']),
+                         ('fire_tv', '2.0.6'))
+
     def test_player_watching_alias_contract(self):
         # Payload exato de cinema_watching_presence.py (frente player).
         admin = self.admin()

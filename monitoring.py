@@ -11,7 +11,10 @@ POST /api/device/player-presence   (app; Authorization: Bearer <token do aparelh
       "state": "playing" | "paused" | "buffering" | "idle",
       "mac": "02:AA:BB:CC:DD:EE",                     // opcional, conferido
       "profile": "principal",                         // opcional
-      "platform": "android_tv",                       // opcional, enum do painel
+      "platform": "android_tv",                       // opcional; enum do painel
+                                                      // ou apelido nativo
+                                                      // (android, fire_tv, roku…)
+      "app_version": "2.0.6",                         // opcional, aditivo
       "content": null | {
         "kind": "live" | "movie" | "series" | "episode",
         "title": "Nome do canal/filme/episódio",
@@ -31,8 +34,10 @@ POST /api/device/player-presence   (app; Authorization: Bearer <token do aparelh
 
 POST /api/presence/watching  (alias do player; mesmo Bearer)
   {"watching": true, "title": str, "kind": "live|movie|episode|series",
-   "episode": "T1 E2 · nome" | "", "platform": "web|android|msx",
-   "started_at": epoch}  ou  {"watching": false} para parar/pausar.
+   "episode": "T1 E2 · nome" | "", "platform": "web|android|msx|android_tv|…",
+   "app_version": "2.0.6", "started_at": epoch}
+  ou  {"watching": false} para parar/pausar. platform/app_version são
+  aditivos: heartbeat sem eles continua aceito e preserva o último valor.
   started_at do cliente só é aceito dentro de [agora-12h, agora+60s].
 
 GET /api/admin/monitoring[?status=all|online|offline&limit=1..500]
@@ -44,7 +49,8 @@ GET /api/admin/monitoring[?status=all|online|offline&limit=1..500]
     "summary": {"total": int, "online": int, "offline": int, "watching": int},
     "items": [{
       "device_code": str, "mac": str, "name": str, "group_id": int|null,
-      "reseller_name": str|null, "platform": str|null, "profile": str|null,
+      "reseller_name": str|null, "platform": str|null,
+      "app_version": str|null, "profile": str|null,
       "online": bool, "state": "playing"|"paused"|"buffering"|"idle"|"stopped",
       "content": null | {"kind": str, "title": str|null,
         "series_title": str|null, "season": int|null, "episode": int|null,
@@ -85,7 +91,30 @@ _PROFILE = re.compile(r'[a-z0-9_-]{1,60}')
 _STATES = ('playing', 'paused', 'buffering', 'idle')
 _KINDS = ('live', 'movie', 'series', 'episode')
 _BODY_KEYS = {'session', 'action', 'state', 'mac', 'profile', 'platform',
-              'content', 'position_seconds', 'duration_seconds'}
+              'app_version', 'content', 'position_seconds', 'duration_seconds'}
+# Apelidos que clientes nativos podem informar além do enum do painel.
+# O valor guardado é o apelido normalizado; o painel rotula para exibição.
+_PLATFORM_ALIASES = {'android': 'android', 'android_native': 'android',
+                     'native_android': 'android', 'fire_tv': 'fire_tv',
+                     'firetv': 'fire_tv', 'roku': 'roku', 'web': 'web',
+                     'msx': 'msx'}
+
+
+def _platform(value):
+    if value is None:
+        return None
+    if value in multi.PLATFORMS:
+        return value
+    if isinstance(value, str) and value.lower() in _PLATFORM_ALIASES:
+        return _PLATFORM_ALIASES[value.lower()]
+    _reject()
+
+
+def _app_version(value):
+    try:
+        return multi.version(value)
+    except ValueError:
+        _reject()
 _CONTENT_KEYS = {'kind', 'title', 'series_title', 'season', 'episode', 'category'}
 # Título/categoria nunca podem carregar URL nem credencial do provedor.
 _UNSAFE_TEXT = re.compile(
@@ -130,6 +159,9 @@ def migrate(db):
         watching_seconds INTEGER NOT NULL DEFAULT 0,
         last_heartbeat_at INTEGER NOT NULL
       )""")
+    columns = {r[1] for r in db.execute('PRAGMA table_info(player_presence)')}
+    if 'app_version' not in columns:
+        db.execute('ALTER TABLE player_presence ADD COLUMN app_version TEXT')
     db.execute("""CREATE INDEX IF NOT EXISTS player_presence_recent
         ON player_presence(last_heartbeat_at DESC)""")
     db.execute("""CREATE TRIGGER IF NOT EXISTS wv_player_presence_device_removed
@@ -201,9 +233,8 @@ def _payload(body):
     if profile is not None and (not isinstance(profile, str)
                                 or not _PROFILE.fullmatch(profile)):
         _reject()
-    platform = body.get('platform')
-    if platform is not None and platform not in multi.PLATFORMS:
-        _reject()
+    platform = _platform(body.get('platform'))
+    app_version = _app_version(body.get('app_version'))
     mac = body.get('mac')
     if mac is not None:
         mac = normalize_mac(mac)
@@ -221,7 +252,8 @@ def _payload(body):
     if position is not None and duration is not None and position > duration:
         _reject()
     return {'session': session, 'action': action, 'state': state, 'mac': mac,
-            'profile': profile, 'platform': platform, 'content': content,
+            'profile': profile, 'platform': platform,
+            'app_version': app_version, 'content': content,
             'position_seconds': position, 'duration_seconds': duration,
             'started_at_hint': None}
 
@@ -247,11 +279,13 @@ def execute_watching(connect, token, rate, body):
             _reject()
         return _execute(connect, token, rate, {
             'session': 'watching-stop', 'action': 'stop', 'state': 'idle',
-            'mac': None, 'profile': None, 'platform': None, 'content': None,
+            'mac': None, 'profile': None, 'platform': None,
+            'app_version': None, 'content': None,
             'position_seconds': None, 'duration_seconds': None,
             'started_at_hint': None})
     if not {'watching', 'title', 'kind'} <= set(body) <= {
-            'watching', 'title', 'kind', 'episode', 'platform', 'started_at'}:
+            'watching', 'title', 'kind', 'episode', 'platform',
+            'app_version', 'started_at'}:
         _reject()
     kind, title = body['kind'], _text(body['title'], 160)
     if kind not in _KINDS:
@@ -260,9 +294,8 @@ def execute_watching(connect, token, rate, body):
     if not isinstance(episode_label, str) or len(episode_label) > 160:
         _reject()
     episode_label = episode_label.strip()
-    platform = body.get('platform')
-    if platform not in (None, 'web', 'android', 'msx'):
-        _reject()
+    platform = _platform(body.get('platform'))
+    app_version = _app_version(body.get('app_version'))
     content = {'kind': kind, 'title': title, 'series_title': None,
                'season': None, 'episode': None, 'category': None,
                'restricted': False}
@@ -288,6 +321,7 @@ def execute_watching(connect, token, rate, body):
     return _execute(connect, token, rate, {
         'session': session, 'action': 'heartbeat', 'state': 'playing',
         'mac': None, 'profile': None, 'platform': platform,
+        'app_version': app_version,
         'content': content, 'position_seconds': None,
         'duration_seconds': None, 'started_at_hint': hint})
 
@@ -304,6 +338,7 @@ def _execute(connect, token, rate, data):
         db.execute('DELETE FROM player_presence WHERE last_heartbeat_at<?',
                    (now - RETENTION_SECONDS,))
         row = db.execute("""SELECT d.code,d.expires,d.blocked,d.seen,d.last_seen_at,
+                d.platform AS device_platform,d.app_version AS device_app_version,
                 COALESCE(m.archived,0) AS archived,a.native_mac
             FROM devices d LEFT JOIN client_meta m ON m.code=d.code
             LEFT JOIN android_device_cloud a ON a.device=d.code
@@ -323,6 +358,13 @@ def _execute(connect, token, rate, data):
             raise Problem(403, 'Dispositivo sem licença ativa')
         previous = db.execute(
             'SELECT * FROM player_presence WHERE device=?', (code,)).fetchone()
+        if previous and previous['binding'] == binding:
+            # platform/app_version são aditivos: heartbeat que omite os
+            # campos não apaga o que o app já informou nesta sessão.
+            if data['platform'] is None:
+                data = dict(data, platform=previous['platform'])
+            if data['app_version'] is None:
+                data = dict(data, app_version=previous['app_version'])
         content = data['content']
         if (data['action'] == 'stop' and content is None and previous
                 and previous['binding'] == binding):
@@ -372,13 +414,14 @@ def _execute(connect, token, rate, data):
                 watching = now - started_at
         state = 'stopped' if data['action'] == 'stop' else data['state']
         db.execute("""INSERT INTO player_presence(device,binding,session_hash,state,
-                profile,platform,kind,title,series_title,season,episode,category,
+                profile,platform,app_version,kind,title,series_title,season,episode,category,
                 restricted,position_seconds,duration_seconds,started_at,
                 watching_seconds,last_heartbeat_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(device) DO UPDATE SET binding=excluded.binding,
                 session_hash=excluded.session_hash,state=excluded.state,
                 profile=excluded.profile,platform=excluded.platform,
+                app_version=excluded.app_version,
                 kind=excluded.kind,title=excluded.title,
                 series_title=excluded.series_title,season=excluded.season,
                 episode=excluded.episode,category=excluded.category,
@@ -389,7 +432,7 @@ def _execute(connect, token, rate, data):
                 watching_seconds=excluded.watching_seconds,
                 last_heartbeat_at=excluded.last_heartbeat_at""",
             (code, binding, session_hash, state, data['profile'],
-             data['platform'],
+             data['platform'], data['app_version'],
              content['kind'] if content else None,
              content['title'] if content else None,
              content['series_title'] if content else None,
@@ -399,6 +442,16 @@ def _execute(connect, token, rate, data):
              int(content['restricted']) if content else 0,
              data['position_seconds'], data['duration_seconds'],
              started_at, watching, now))
+        # Plataforma/versão canônicas informadas pelo app autenticado também
+        # valem para a ficha do cliente; apelido genérico não sobrescreve.
+        if (data['platform'] in multi.PLATFORMS
+                and data['platform'] != row['device_platform']):
+            db.execute('''UPDATE devices SET platform=?,platform_observed_at=?
+                WHERE code=?''', (data['platform'], now, code))
+        if (data['app_version']
+                and data['app_version'] != row['device_app_version']):
+            db.execute('UPDATE devices SET app_version=? WHERE code=?',
+                       (data['app_version'], code))
         # Última atividade geral do aparelho, no máximo 1 escrita/minuto.
         if max(row['seen'] or 0, row['last_seen_at'] or 0) < now - 60:
             db.execute('UPDATE devices SET seen=?,last_seen_at=? WHERE code=?',
@@ -431,7 +484,8 @@ def snapshot(connect, identity, status='all', limit=DEFAULT_LIMIT):
             db.commit()
             raise Problem(401, 'Sessão inválida')
         rows = db.execute("""SELECT p.*,d.name,d.expires,d.blocked,d.tokenhash,
-                d.platform AS device_platform,m.group_id,m.category AS plan_category,
+                d.platform AS device_platform,d.app_version AS device_app_version,
+                m.group_id,m.category AS plan_category,
                 g.name AS reseller_name,a.native_mac
             FROM player_presence p JOIN devices d ON d.code=p.device
             LEFT JOIN client_meta m ON m.code=d.code
@@ -478,6 +532,7 @@ def snapshot(connect, identity, status='all', limit=DEFAULT_LIMIT):
                 'name': row['name'], 'group_id': bucket,
                 'reseller_name': row['reseller_name'],
                 'platform': row['platform'] or row['device_platform'],
+                'app_version': row['app_version'] or row['device_app_version'],
                 'profile': row['profile'], 'online': online,
                 'state': row['state'], 'content': content,
                 'position_seconds': row['position_seconds'],
