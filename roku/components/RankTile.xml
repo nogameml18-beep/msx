@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<component name="RankTile" extends="Group">
+ <interface>
+  <field id="itemContent" type="node" onChange="paint" />
+  <field id="itemHasFocus" type="boolean" onChange="focusChanged" />
+ </interface>
+ <script type="text/brightscript" uri="pkg:/components/RankTile.brs" />
+ <children>
+  <Rectangle id="outline" width="254" height="173" color="0x3B2958FF" />
+  <Rectangle translation="[4,4]" width="246" height="165" color="0x201830FF" />
+  <Label id="rank" translation="[8,21]" width="88" height="95" horizAlign="center" color="0xDFBDFFFF" font="font:LargeBoldSystemFont" />
+  <Poster id="poster" translation="[105,7]" width="94" height="132" loadWidth="94" loadHeight="132" loadDisplayMode="scaleToFit" />
+  <Label id="title" translation="[9,139]" width="236" height="29" maxLines="1" color="0xFFFFFFFF" font="font:SmallSystemFont" />
+ </children>
+</component>

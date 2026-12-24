@@ -1,0 +1,232 @@
+# WhoVision Native — prévia de desenvolvimento e preparação das lojas
+
+Projeto Android independente, com interface Java nativa e Media3/ExoPlayer.
+Não substitui o APK estável `android-tv`, não altera o portal web/MSX nem o
+pipeline de atualização/assinatura em produção. O projeto não contém os
+assets HTML/Capacitor do APK anterior. A identidade visual do APK existente
+(ícone e banner de TV) é reutilizada como fonte de recursos, sem modificar
+a origem. A política de rede desta prévia é própria, restrita a HTTPS.
+
+**Estado:** prévia para desenvolvimento e homologação. Um build aprovado é
+necessário, mas não equivale a aprovação da loja ou garantia de funcionamento
+em todos os dispositivos. Nenhum envio às lojas, assinatura de produção ou
+instalação em aparelho de cliente ocorre automaticamente.
+
+## Funcionalidades da prévia
+
+Tela nativa de vínculo por MAC, catálogo autenticado com categorias, páginas, capas, Top 10 e reprodução Media3 HTTPS; layout automático por tamanho e tipo de aparelho. A fase 3 acrescenta gestão real de perfis, presença, favoritos e progresso na nuvem (PUT), recuperação por código, seleção e atualização de listas autorizadas, configuração de PIN no servidor (o catálogo desta prévia continua filtrado, sem liberar conteúdo restrito), busca global, sinopse/elenco reais, temporadas, guia de programação e aba Futebol/Esportes com categorias reais da lista. Não são inventados eventos nem horários. Continuam pendentes homologação em aparelhos físicos e a paridade de funções avançadas, incluindo desbloqueio parental nativo, algumas fontes/formatos legados e acesso ao catálogo em situações de ativação pendente. O identificador do pacote debug é separado e precisa de vínculo próprio para usar uma lista autorizada.
+
+## Compilar
+
+Requisitos: JDK 21, Android SDK 36, Build Tools 36.0.0 e os SDK/platform-tools
+instalados; `ANDROID_HOME` ou `ANDROID_SDK_ROOT` configurados. Executar
+na raiz do repositório. O wrapper Gradle 8.14.3 existente é usado apenas
+para executar este projeto separado. Não é necessário instalar Capacitor
+nem Node.js para compilar o Android nativo.
+
+```sh
+./android-tv/android/gradlew -p android-native --no-daemon \
+  :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease :app:bundleRelease
+```
+
+| Arquivo (relativo ao repositório) | Uso |
+|---|---|
+| `android-native/app/build/outputs/apk/debug/app-debug.apk` | Prévia instalável via ADB: `online.whovision.tv.nativepreview`. Não sobrescreve o APK estável. Assinatura de debug, não usar para publicação. |
+| `android-native/app/build/outputs/apk/release/app-release-unsigned.apk` | Candidato Fire OS, **sem assinatura**. Após homologação, deve receber assinatura autorizada antes da submissão. |
+| `android-native/app/build/outputs/bundle/release/app-release.aab` | Candidato Google Play, **sem assinatura** e não instalável diretamente. Requer chave de upload autorizada antes da submissão. |
+
+O workflow `Android native preview` roda testes e builds isolados na revisão
+do PR, verifica os manifests do APK e bundle, e disponibiliza apenas
+artefatos de desenvolvimento. Não usa segredos de assinatura, Play Console,
+Amazon Developer Console ou Railway. A release usa o applicationId
+`online.whovision.tv` e o versionCode provisório 10; confirme o último
+versionCode usado em cada loja e aumente-o se necessário antes de publicar.
+A resolução de dependências e a mesclagem de manifest devem passar com
+minSdk 22 — **não** contornar a exigência de SDK mínimo de dependências com
+`tools:overrideLibrary`.
+
+## Fase 4: experiência Cinema Premium
+
+A interface ganhou Hero cinematográfico com gradiente leve e ações reais,
+logo em dois tons, navegação compacta, pôsteres medidos em 2:3, títulos
+legíveis, Top 10 com números separados e foco de alto contraste. A grade
+nativa de TV possui cursor D-pad determinístico e testes de direção/OK.
+O player Media3 mantém o motor e os controles reais, com cabeçalho, título,
+indicador ao vivo, barra de progresso roxa, foco visível, retrocesso/avanço
+VOD e tela de erro com tentativa explícita.
+
+A nova homologação de reprodução usa um MP4 AVC de 24s, 320×180, formado
+por desenho geométrico original e sem conteúdo de terceiro, armazenado
+exclusivamente no APK de testes. O modo de mídia local é uma função privada
+de instrumentação do build debug; no release permanece a política HTTPS.
+São verificados decodificação e os controles reais do Media3. Isso não
+substitui reprodução de fontes autorizadas em aparelhos físicos.
+
+## Homologação automatizada da interface
+
+O workflow separado `Android native emulator UI` utiliza emuladores reais
+do Android SDK: smartphone API 35, tablet API 35, Android TV API 22 (imagem
+TV, x86) e Android TV API 36 (imagem TV, x86_64). São testes instrumentados
+da Activity nativa, incluindo Home, catálogo, categorias, detalhes, séries,
+Ao vivo, Futebol, proporção de grade, foco D-pad e ausência de WebView.
+A sessão é uma fixture sintética injetada localmente exclusivamente no build
+debug; nenhuma credencial, sessão ou catálogo real é usado. São preservadas
+capturas da interface e relatórios do Android Test Runner quando disponíveis.
+A execução de emulador não substitui testes físicos Fire OS, Android TV,
+Google TV, Roku, especialmente decodificadores, Wi-Fi e controle remoto.
+
+
+## Compatibilidade: Android / Google TV / Fire OS
+
+- SDK mínimo 22 (Android 5.1 / Fire OS 5), compilação e alvo 36. O Android
+  precisa executar em smartphones e tablets com toque, e em Android TV /
+  Google TV e Fire TV com controle remoto. O alvo moderno não implica que
+  APIs modernas estejam disponíveis em aparelhos antigos.
+- Manifest inclui launchers tradicionais e Leanback; touchscreen e
+  Leanback não são requisitos obrigatórios. Não usa serviços Google para
+  login ou playback.
+- Verificar no build compilado o manifesto mesclado, permissões, arquitetura
+  de bibliotecas nativas (se acrescentadas), APK/AAB reais e ausência de
+  instalador, atualização independente e assets WebView.
+- Android 16: edge-to-edge exige tratamento de insets. O opt-out temporário
+  de predictive back preserva navegação durante a prévia; validar e migrar
+  para APIs modernas de Back quando a navegação estiver pronta.
+- Cache de capas: memória e disco limitados, reaproveitados apenas no
+  escopo autorizado (sessão, lista/revisão e perfil quando informado).
+  A identidade opaca de um ticket de imagem pode mudar sem mudança de
+  capa; nesse caso o cliente solicita novamente a imagem real. Não se
+  associa uma capa antiga a outro título por nome/URL da lista. Para
+  reaproveitar entre tickets seria necessário um identificador de arte
+  estável e verificável fornecido pelo servidor, não uma heurística.
+- Fire TV Stick 1ª geração / AFTM: **teste físico obrigatório**. A instalação
+  prevista pelo minSdk não demonstra capacidade de decodificar todos os
+  formatos. Testar Wi-Fi, limite de memória, 720p/1080p, HLS/TS e MP4
+  autorizados, codec suportado, foco, pausa, retorno, saída de tela cheia,
+  recuperação após desconexão e retomada do app. Não prometer 4K em
+  hardware sem suporte.
+- Fire OS 5/6/7/8/14/16 devem ser avaliados com dispositivos representativos,
+  respeitando diferenças de TLS, certificados, decodificadores e rede.
+- **Fire TV Vega OS não é Android**. Este APK não cobre Fire TVs que usam
+  Vega; precisam de uma versão própria, com VPKG. Exemplos: 4K Select (AFTCA002), HD 2026 (AFTCL001), 4K 3ª geração 2026 (AFTCR001). Confirmar o modelo/OS
+  na seleção de dispositivos Amazon, sem anunciar compatibilidade universal.
+
+O VPKG ainda não foi criado: o ambiente de desenvolvimento atual não dispõe do VDT oficial e não satisfaz o requisito de sistema Linux suportado, espaço e simulador. Desenvolver e testar em Ubuntu 20.04/22.04/24.04 x86_64 ou macOS compatível, com o SDK oficial e aparelho Vega. Usar armazenamento protegido da plataforma, foco D-pad e API nativa de mídia; não reaproveitar APK ou gravar credenciais em AsyncStorage.
+
+Referências oficiais:
+[Instalar Vega SDK](https://developer.amazon.com/docs/vega/latest/install-vega-sdk), [Identificação dos dispositivos](https://developer.amazon.com/docs/device-specs/identify-fire-tv-devices), [Fire OS Overview](https://developer.amazon.com/docs/fire-tv/fire-os-overview),
+[Fire OS 16](https://developer.amazon.com/docs/fire-tv/fire-os-16),
+[Requisitos multimídia Fire TV](https://developer.amazon.com/docs/fire-tv/multimedia-app-requirements),
+[Android 16: mudanças de comportamento](https://developer.android.com/about/versions/16/behavior-changes-16),
+[Vega OS e testes](https://developer.amazon.com/docs/vega/latest/run-apps).
+
+## O que falta antes de publicar
+
+### Bloqueios comuns às três lojas
+
+- [ ] Homologação de todas as telas, acessibilidade, controles, rolagem,
+  login/vínculo, expiração, perfis, retomada, lista autorizada, EPG e
+  player em **dispositivos físicos**. Testes com ambiente de homologação ou
+  conteúdo licenciado, sem senhas/reais do cliente em logs ou artefatos.
+- [ ] Confirmar licenças de transmissão, catálogo, canais, marcas, capas,
+  sinopses, imagens, países e direitos de distribuição. A capacidade
+  técnica de reproduzir uma lista M3U não confere esses direitos. Não
+  usar material de terceiros na ficha das lojas sem autorização; preparar
+  comprovantes para revisão. Conferir também avisos de licença das
+  bibliotecas (Media3 e dependências) e de recursos utilizados.
+- [ ] Política de privacidade publicada com URL funcional e acesso no app.
+  Mapear identificador de aparelho/MAC derivado, token de sessão,
+  perfis, histórico/retomada/favoritos, diagnósticos, URLs e dados de rede,
+  fornecedores e compartilhamentos efetivamente realizados. Declarar
+  finalidade, retenção, segurança e solicitação de exclusão (incluindo
+  exclusão de conta onde aplicável). Verificar se fontes de mídia HTTP
+  escolhidas pelo usuário exigem divulgação adicional; jamais transmitir
+  token/credencial WhoVision por HTTP. A ficha de dados depende da versão
+  final e dos servidores; não declarar ausência de coleta sem auditoria.
+- [ ] Conta de revisão/homologação fornecida pelos responsáveis com conteúdo
+  autorizado, válido e sem necessidade de intervenção manual. Classificação
+  indicativa, suporte e canal para denúncia de direitos autorais. Rever
+  pagamentos/assinaturas conforme o modelo permitido por cada loja; não
+  incluir contratação externa no app sem avaliar as regras de pagamentos.
+- [ ] Ícone, banner, imagens reais do aplicativo, nome/descrição, contato
+  de suporte, classificação de conteúdo e territórios de distribuição.
+  Confirmar que a descrição não promete serviços ou compatibilidade que
+  não foram testados.
+
+### Google Play (Android, Android TV e Google TV)
+
+- [ ] Conta de desenvolvedor verificada, ficha de loja, formulários App
+  Content/Data safety e políticas acima. Verificar ao submeter a regra
+  vigente de target API: API 36 é a meta deste candidato.
+- [ ] AAB de release assinado com a chave de upload aprovada. Configurar
+  Play App Signing e liberar Android TV como formato suportado; validar
+  requisitos de qualidade, navegação D-pad, banner e todas as telas.
+  Validar 16 KB/64 bits caso haja bibliotecas nativas: inspecionar APK/AAB,
+  alinhamento ELF/ZIP e executar em dispositivo/emulador 16 KB compatível.
+- [ ] **Migração MAC/assinatura:** o Android 8+ vincula ANDROID_ID ao
+  usuário, dispositivo e chave de assinatura. O MAC virtual do WhoVision
+  deriva de ANDROID_ID, portanto a chave que realmente assina o APK
+  distribuído (não a chave de upload) pode mudar a identidade do aparelho.
+  O debug usa pacote/chave diferentes e nunca deve ser usado como prova
+  de preservação do MAC. Para manter vínculo em atualização do estável,
+  confirmar a assinatura de produção compatível e versionCode antes de
+  qualquer lançamento, ou homologar migração segura e autorizada de MAC
+  e sessão no servidor. Nunca trocar chaves nem reatribuir clientes
+  automaticamente. Guardar a keystore somente no ambiente autorizado.
+- [ ] Teste interno, fechado e aprovação. Para **contas pessoais abertas
+  após 13/11/2023**, normalmente é exigido teste fechado com pelo menos
+  12 participantes inscritos continuamente por 14 dias antes de pedir
+  acesso à produção; verificar a elegibilidade real da conta no Console.
+- [ ] Só enviar para análise/publicação após autorização do proprietário.
+
+Fontes oficiais:
+[Target API](https://support.google.com/googleplay/android-developer/answer/11926878),
+[Qualidade Android TV](https://developer.android.com/develop/adaptive-apps/quality-guidelines/tv-app-quality),
+[16 KB](https://developer.android.com/guide/practices/page-sizes),
+[Play App Signing](https://support.google.com/googleplay/android-developer/answer/9842756),
+[ANDROID_ID](https://developer.android.com/reference/android/provider/Settings.Secure#ANDROID_ID),
+[Teste fechado](https://support.google.com/googleplay/android-developer/answer/14151465),
+[Data safety](https://support.google.com/googleplay/android-developer/answer/10787469),
+[Dados do usuário](https://support.google.com/googleplay/android-developer/answer/10144311),
+[Exclusão de conta](https://support.google.com/googleplay/android-developer/answer/13327111),
+[Propriedade intelectual](https://support.google.com/googleplay/android-developer/answer/9888072).
+
+### Amazon Appstore (Fire TV com Fire OS)
+
+- [ ] Conta Amazon Developer do proprietário. APK release assinado com a
+  assinatura autorizada; conferir versionCode e identidade/MAC após
+  instalação ou atualização. Selecionar os modelos Fire OS homologados.
+- [ ] Ficha, dados/privacidade, classificação, material de revisão
+  licenciado e teste de certificação multimídia. Testar os aparelhos
+  reais, sobretudo AFTM antigo e Fire OS moderno, antes de afirmar suporte.
+- [ ] Para Vega OS: preparar VPKG separado e selecionar track adequada;
+  não enviar um APK como se fosse compatível com Vega.
+- [ ] Só submeter após autorização do proprietário.
+
+Fontes oficiais:
+[Fluxo de submissão](https://developer.amazon.com/docs/app-submission/submitting-apps-to-amazon-appstore),
+[Testes Amazon](https://developer.amazon.com/docs/app-submission/test-criteria),
+[Privacidade e conformidade](https://developer.amazon.com/docs/app-submission/add-policy-and-compliance-details),
+[Propriedade intelectual](https://developer.amazon.com/docs/policy-center/intellectual-property),
+[Vega: submissão](https://developer.amazon.com/docs/vega/2.0/app-submission).
+
+### Roku Streaming Store
+
+Roku tem projeto nativo próprio (SceneGraph/BrightScript), reprodução e
+empacotamento próprios. Não reutiliza APK, AAB, WebView/Capacitor,
+Gradle nem chaves Android. Verificar o pacote Roku separadamente.
+
+- [ ] Testar interface 10-foot, teclas e retorno, estados de loading, rede,
+  formatos compatíveis com Video node, autenticação/autorização, retomada
+  e limites de desempenho. Usar beta em dispositivo real.
+- [ ] Empacotar no Roku Developer Mode, assinar com chave Roku independente,
+  preencher metadados de loja, fornecer dados de revisão, direitos,
+  política de privacidade, classificar conteúdo, e implementar integração
+  adicional exigida pela certificação (incluindo deep linking quando
+  aplicável).
+- [ ] Rodar Static Analysis e App Behavior Analysis, revisar todos os
+  critérios e somente publicar com autorização do proprietário.
+
+Fontes oficiais:
+[App Publishing](https://developer.roku.com/dev/docs/channel-publishing-guide),
+[Certification criteria](https://developer.roku.com/dev/docs/certification),
+[App Behavior Analysis](https://developer.roku.com/dev/docs/channel-behavior-analysis-tool).

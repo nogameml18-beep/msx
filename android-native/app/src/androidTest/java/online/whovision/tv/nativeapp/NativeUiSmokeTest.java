@@ -1,0 +1,280 @@
+package online.whovision.tv.nativeapp;
+
+import android.app.Instrumentation;
+import android.content.Context;
+import android.content.Intent;
+import android.content.res.Configuration;
+import android.graphics.Rect;
+
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.GridView;
+import android.widget.TextView;
+import android.webkit.WebView;
+import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.test.platform.app.InstrumentationRegistry;
+import androidx.test.uiautomator.By;
+import androidx.test.uiautomator.UiDevice;
+import androidx.test.uiautomator.UiObject2;
+import androidx.test.uiautomator.Until;
+import android.app.UiModeManager;
+import java.util.concurrent.atomic.AtomicReference;
+import org.json.*;
+import org.junit.*;
+import org.junit.runner.RunWith;
+import static org.junit.Assert.*;
+
+/**
+ * Executes the actual Activity, layout, category selector and catalogue using
+ * a debug-only in-process fixture. No production session, artwork or playback.
+ * Device profiles are configured by the emulator job.
+ */
+@RunWith(AndroidJUnit4.class)
+public final class NativeUiSmokeTest {
+    private static final String TOKEN="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    private static final String REV="0123456789abcdef0123456789abcdef";
+    private static final String ACCOUNT="fedcba9876543210fedcba9876543210";
+    private Instrumentation instrumentation;
+    private Context target;
+    private UiDevice ui;
+    private NativeMainActivity activity;
+    private final AtomicReference<Throwable> failure=new AtomicReference<>();
+    private volatile String chosenCategory="";
+    private volatile String lastFixtureRoute="";
+
+    @Before public void setup() {
+        instrumentation=InstrumentationRegistry.getInstrumentation();
+        target=instrumentation.getTargetContext();
+        ui=UiDevice.getInstance(instrumentation);
+        new NativeTokenStore(target).clear();
+        NativeMainActivity.installTestTransport((path,body,bearer)->{
+            try{return fixture(path,body,bearer);}catch(Throwable error){failure.compareAndSet(null,error);throw new java.io.IOException("Fixture contract error",error);}
+        });
+        Intent launch=new Intent(target,NativeMainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TASK);
+        activity=(NativeMainActivity)instrumentation.startActivitySync(launch);
+    }
+
+    @After public void teardown() {
+        if(activity!=null)instrumentation.runOnMainSync(activity::finish);
+        instrumentation.waitForIdleSync();
+        NativeMainActivity.installTestTransport(null);
+        new NativeTokenStore(target).clear();
+    }
+
+    private JSONObject row(String kind,int seq,String name) {
+        return NativeApi.json("kind",kind,"seq",seq,"id",String.valueOf(seq),"name",name,"category","ação|test","year","2026","adult",false);
+    }
+    private JSONArray rows(String kind) {
+        JSONArray a=new JSONArray();
+        for(int i=1;i<=12;i++)a.put(row(kind,i,kind.equals("movie")?"Filme de teste "+i:kind.equals("series")?"Série de teste "+i:"Canal de teste "+i));
+        return a;
+    }
+    private JSONObject fixture(String path,JSONObject b,String bearer) throws Exception {
+        lastFixtureRoute=path;
+        if(path.equals("/api/android/device/session")){
+            assertNotNull(b);assertEquals("open",b.optString("action"));
+            return NativeApi.json("token",TOKEN,"mac",b.getString("native_mac"),"code","ABCDEF1234");
+        }
+        if(path.equals("/api/device/status")){
+            assertEquals(TOKEN,b.optString("token"));
+            return NativeApi.json("status","active","catalog_v3",true,"revision",REV,"catalog_mode","m3u","code","ABCDEF1234","expires",4102444800L);
+        }
+        if(path.startsWith("/api/device/profile-cloud")){
+            assertEquals(TOKEN,bearer);
+            if(path.endsWith("/presence"))return NativeApi.json("active",true,"in_use",false);
+            return NativeApi.json("account",ACCOUNT,"records",new JSONArray().put(NativeApi.json("kind","profile","profile","principal","key","","value",NativeApi.json("name","Principal","avatar",1),"updated_at",100)),"conflicts",new JSONArray());
+        }
+        assertNotNull(b);assertEquals(TOKEN,b.optString("token"));assertEquals(REV,b.optString("version"));
+        if(path.equals("/api/device/catalog/home")){
+            JSONArray data=rows(b.optString("kind"));
+            return NativeApi.json("items",data,"shelves",NativeApi.json("top",new JSONArray().put("1").put("2").put("3"),"hero_candidates",new JSONArray().put("1")));
+        }
+        if(path.equals("/api/device/catalog/vod-browse")){
+            String kind=b.optString("kind");
+            JSONArray groups=new JSONArray().put(NativeApi.json("id","ação|test","name","Ação","count",12,"cat_key","chave-categoria"));
+            for(int i=1;i<=23;i++)groups.put(NativeApi.json("id","category"+i,"name","Categoria teste "+i,"count",12,"cat_key","chave"+i));
+            chosenCategory=b.optString("category","");
+            return NativeApi.json("total",12,"catalog_total",288,"categories",groups,"items",rows(kind));
+        }
+        if(path.equals("/api/device/catalog/summary"))return NativeApi.json("groups",new JSONArray().put(NativeApi.json("kind","live","id","ação|test","name","Ação","count",12,"cat_key","chave-categoria")).put(NativeApi.json("kind","live","id","esportes","name","Futebol e esportes","count",1,"cat_key","esportes-real")));
+        if(path.equals("/api/device/catalog/page")){if("esportes".equals(b.optString("category")))return NativeApi.json("count",1,"items",new JSONArray().put(row("live",42,"Canal esportivo de teste")));return NativeApi.json("count",12,"items",rows("live"));}
+        if(path.equals("/api/device/catalog/epg"))return NativeApi.json("programs",new JSONArray().put(NativeApi.json("title","Guia de teste","start",1700000000,"end",4102444800L)));
+        if(path.equals("/api/device/movie/details")||path.equals("/api/device/msx/series/details"))return NativeApi.json("overview","Sinopse de teste autorizada");
+        if(path.equals("/api/device/catalog/episodes"))return NativeApi.json("episodes",new JSONArray().put(NativeApi.json("kind","series","seq",23,"name","Episódio de teste","season",1,"episode",1)));
+        throw new AssertionError("Unexpected fixture route: "+path);
+    }
+
+    private void screenshot(String label) {
+        instrumentation.waitForIdleSync();
+        assertTrue("safe screenshot label",label.matches("[a-z]+"));
+        // Gradle uninstalls the test application before returning. The shell
+        // capture survives that uninstall, including on API22 where UTP
+        // does not supply an additionalTestOutputDir. Fixture data only.
+        try (java.io.InputStream out=new android.os.ParcelFileDescriptor.AutoCloseInputStream(
+                instrumentation.getUiAutomation().executeShellCommand("screencap -p /data/local/tmp/wv-native-ui-"+label+".png"))) {
+            byte[] buffer=new byte[1024];while(out.read(buffer)!=-1){}
+        } catch(java.io.IOException e){throw new AssertionError("Screenshot capture failed",e);}
+    }
+
+    private boolean remoteDevice(){return "tv".equals(InstrumentationRegistry.getArguments().getString("wvExpectedShape",""))||target.getPackageManager().hasSystemFeature("android.software.leanback");}
+    private void clickText(String value) {
+        UiObject2 object=ui.wait(Until.findObject(By.text(value)),12000);
+        assertNotNull("UI element not visible: "+value,object);
+        object.click();
+    }
+    private void focusRemoteButton(String label,boolean prefix){
+        // Use accessibility focus only to establish the test's starting
+        // control; selection is a real remote CENTER key, never a tap.
+        android.view.accessibility.AccessibilityNodeInfo root=instrumentation.getUiAutomation().getRootInActiveWindow();
+        assertNotNull("Active window",root);
+        boolean focused=false;
+        try{
+            for(android.view.accessibility.AccessibilityNodeInfo node:root.findAccessibilityNodeInfosByText(label)){
+                try{String name=node.getText()==null?"":node.getText().toString();if(
+                    (prefix?name.startsWith(label):name.equals(label))&&node.isFocusable()&&node.isEnabled()){
+                    focused=node.isFocused()||node.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_FOCUS);
+                    if(focused)break;
+                }}finally{node.recycle();}
+            }
+        }finally{root.recycle();}
+        assertTrue("Remote control must focus "+label,focused);
+        assertFocusedRemoteControl(label,prefix);
+    }
+    private void assertFocusedRemoteControl(String label,boolean prefix){
+        assertTrue("Expected real focused control "+label,ui.wait(Until.hasObject(
+            prefix?By.textStartsWith(label).focused(true):By.text(label).focused(true)),4000));
+    }
+    private void activateRemoteButton(String label,boolean prefix){
+        focusRemoteButton(label,prefix);
+        assertTrue("Remote CENTER "+label,ui.pressDPadCenter());
+        instrumentation.waitForIdleSync();
+    }
+    private void activateTab(String label){
+        if(!remoteDevice()){clickText(label);return;}
+        // The actual Activity's nav receives remote events. Other reset
+        // points establish focus without invoking click or changing tab.
+        activateRemoteButton(label,false);
+    }
+    private GridView findGrid(View v) {
+        assertFalse("WebView must never render native UI",v instanceof WebView);
+        if(v instanceof TextView)assertFalse("Text is selectable in native UI",((TextView)v).isTextSelectable());
+        if(v instanceof GridView)return (GridView)v;
+        if(v instanceof ViewGroup)for(int i=0;i<((ViewGroup)v).getChildCount();i++){
+            GridView grid=findGrid(((ViewGroup)v).getChildAt(i));if(grid!=null)return grid;
+        }
+        return null;
+    }
+    private void awaitGrid(String stage) {
+        // Home and Films deliberately share real title names. Waiting only
+        // for "Filme de teste 1" can match the previous Home while the
+        // legacy TV is still processing the navigation click.
+        final long deadline=android.os.SystemClock.elapsedRealtime()+12000;
+        final boolean[] ready={false};
+        do {
+            instrumentation.runOnMainSync(()->{
+                GridView g=findGrid(activity.getWindow().getDecorView());
+                ready[0]=g!=null&&g.getCount()>0&&g.getWidth()>0&&g.getHeight()>0&&g.getChildCount()>0;
+            });
+            if(ready[0])return;
+            android.os.SystemClock.sleep(75);
+        }while(android.os.SystemClock.elapsedRealtime()<deadline);
+        assertTrue("Native grid must actually mount after "+stage+"; last fixture route="+lastFixtureRoute,ready[0]);
+    }
+    private void assertGrid() {
+        awaitGrid("navigation");
+        instrumentation.runOnMainSync(()->{
+            GridView g=findGrid(activity.getWindow().getDecorView());
+            assertNotNull("Native GridView required",g);
+            int dp=activity.getResources().getConfiguration().screenWidthDp;
+            UiModeManager mode=(UiModeManager)activity.getSystemService(Context.UI_MODE_SERVICE);
+            boolean tv=(mode!=null&&mode.getCurrentModeType()==Configuration.UI_MODE_TYPE_TELEVISION)||activity.getPackageManager().hasSystemFeature("android.software.leanback");
+            assertEquals("Responsive column count",NativeDisplay.columns(dp,tv),g.getNumColumns());
+            assertTrue("Grid is visible",g.getWidth()>0&&g.getHeight()>0);
+            assertTrue("Items present",g.getCount()>0);
+            Rect bounds=new Rect();assertTrue(g.getGlobalVisibleRect(bounds));
+            assertTrue("Grid lies inside content",bounds.width()<=ui.getDisplayWidth()&&bounds.height()<=ui.getDisplayHeight());
+            View first=g.getChildAt(0);
+            if(first instanceof ViewGroup&&((ViewGroup)first).getChildCount()>=2){
+                View poster=((ViewGroup)first).getChildAt(0),caption=((ViewGroup)first).getChildAt(1);
+                assertTrue("Visible 2:3 poster",poster.getWidth()>0&&Math.abs(poster.getHeight()-poster.getWidth()*1.5f)<=2);
+                assertTrue("Caption is below real cover",caption.getTop()>=poster.getBottom()&&caption.getHeight()>0);
+            }
+        });
+    }
+
+    private void assertGridSelection(int expected,String reason){
+        instrumentation.runOnMainSync(()->{
+            GridView g=findGrid(activity.getWindow().getDecorView());
+            assertNotNull(g);assertTrue(reason+" (focus="+g.hasFocus()+", selected="+g.getSelectedItemPosition()+")",
+                g.hasFocus()&&g.getSelectedItemPosition()==expected);
+        });
+    }
+
+    @Test public void authorizedNativeJourney() {
+        // On startup the actual cloud profile dialog appears from fixture.
+        String expectedShape=InstrumentationRegistry.getArguments().getString("wvExpectedShape","");
+        clickText("Principal");
+        assertTrue("Home rail not rendered",ui.wait(Until.hasObject(By.text("TOP 10 FILMES")),12000));
+        if("tv".equals(expectedShape))assertTrue("TV profile must render in landscape",ui.getDisplayWidth()>ui.getDisplayHeight());
+        screenshot("home");
+        if(remoteDevice()){
+            focusRemoteButton("Início",false);
+            assertTrue(ui.pressDPadRight()); assertFocusedRemoteControl("Ao vivo",false);
+            assertTrue(ui.pressDPadRight()); assertFocusedRemoteControl("Filmes",false);
+            assertTrue("Open Filmes with real remote CENTER",ui.pressDPadCenter());
+        }else clickText("Filmes");
+        assertTrue("Film grid not rendered",ui.wait(Until.hasObject(By.text("Filme de teste 1")),12000));
+        assertGrid();
+        screenshot("films");
+        if(remoteDevice()){
+            instrumentation.runOnMainSync(()->{
+                GridView g=findGrid(activity.getWindow().getDecorView());
+                g.requestFocus();g.setSelection(0);
+            });
+            // Movement is verified by real UiAutomator D-pad events, not by
+            // calling the grid's movement policy or forcing selection after.
+            ui.pressDPadRight();instrumentation.waitForIdleSync();
+            assertGridSelection(1,"D-pad should navigate the native poster grid");
+            int[] columns={0};
+            instrumentation.runOnMainSync(()->columns[0]=findGrid(activity.getWindow().getDecorView()).getNumColumns());
+            ui.pressDPadDown();instrumentation.waitForIdleSync();
+            assertGridSelection(1+columns[0],"D-pad down should preserve the poster column");
+            ui.pressDPadLeft();instrumentation.waitForIdleSync();
+            assertGridSelection(columns[0],"D-pad left should select the preceding title");
+            ui.pressDPadUp();instrumentation.waitForIdleSync();
+            assertGridSelection(0,"D-pad up should restore the first poster");
+            ui.pressDPadCenter();
+            assertTrue("D-pad OK should open the focused movie details",ui.wait(Until.hasObject(By.text("Assistir")),12000));
+            assertTrue("D-pad OK should open the exact first movie",ui.wait(Until.hasObject(By.text("Filme de teste 1")),12000));
+            ui.pressBack();
+            assertTrue("Grid should remain reachable after D-pad detail back",ui.wait(Until.hasObject(By.textStartsWith("Categoria:")),12000));
+        }
+        UiObject2 category=ui.wait(Until.findObject(By.textStartsWith("Categoria:")),12000);
+        assertNotNull("Native category trigger absent",category);if(remoteDevice())activateRemoteButton("Categoria:",true);else category.click();
+        UiObject2 action=ui.wait(Until.findObject(By.textStartsWith("Ação")),12000);
+        assertNotNull("Native category list absent",action);screenshot("categories");if(remoteDevice())activateRemoteButton("Ação",true);else action.click();
+        assertTrue("Film grid unavailable after category",ui.wait(Until.hasObject(By.text("Filme de teste 1")),12000));
+        long categoryDeadline=android.os.SystemClock.elapsedRealtime()+12000;
+        while(!"ação|test".equals(chosenCategory)&&android.os.SystemClock.elapsedRealtime()<categoryDeadline)android.os.SystemClock.sleep(75);
+        assertEquals("ação|test",chosenCategory);
+        assertGrid();
+        if(remoteDevice()){
+            instrumentation.runOnMainSync(()->{GridView g=findGrid(activity.getWindow().getDecorView());assertNotNull(g);g.requestFocus();g.setSelection(0);});
+            assertTrue(ui.pressDPadCenter());
+        }else clickText("Filme de teste 1");
+        assertTrue("Native details action absent",ui.wait(Until.hasObject(By.text("Assistir")),12000));
+        screenshot("details");ui.pressBack();
+        activateTab("Séries");
+        assertTrue("Series grid not rendered",ui.wait(Until.hasObject(By.text("Série de teste 1")),12000));
+        assertGrid();
+        screenshot("series");
+        activateTab("Ao vivo");
+        assertTrue("Live grid not rendered",ui.wait(Until.hasObject(By.text("Canal de teste 1")),12000));
+        screenshot("live");
+        activateTab("Futebol");
+        assertTrue("Sports catalog not rendered",ui.wait(Until.hasObject(By.text("Canal esportivo de teste")),12000));
+        screenshot("sports");
+        // Controlled fixture: no real account, no real stream.
+        assertNull("Unhandled fixture contract",failure.get());
+    }
+}
