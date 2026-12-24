@@ -185,4 +185,27 @@ public class NativeApiTest {
         });
         assertTrue(api.playbackRevisionChanged(old,MAC));assertEquals(1,calls[0]);assertEquals(first,old.revision);
     }
+    @Test public void claimedBearerCanBePreservedBeforeTransientCatalogueStatus() throws Exception {
+        final int[] calls={0};NativeApi api=new NativeApi((path,b,bearer)->{
+            calls[0]++;if(calls[0]==1){assertEquals("/api/android/device/session",path);assertEquals("open",b.optString("action"));
+                return NativeApi.json("token",TOKEN,"mac",MAC,"code","ABCDEF1234");}
+            assertEquals("/api/device/status",path);assertEquals(TOKEN,b.optString("token"));
+            if(calls[0]==2)return NativeApi.json("status","active","catalog_v3",false,"catalog_state","loading","playlist_linked",true,"playlist_status","importing");
+            return status("m3u");
+        });
+        String token=api.openToken(MAC);assertEquals(TOKEN,token);assertEquals(1,calls[0]);
+        try{api.status(MAC,token,false);fail("temporary catalogue accepted");}
+        catch(NativeApi.ApiError e){assertTrue(e.authenticatedCatalogueWait());}
+        assertEquals(token,api.status(MAC,token,false).token);assertEquals(3,calls[0]);
+    }
+    @Test public void explicitDetachOrRefusedLicenseCannotMasqueradeAsRefreshWaiting() throws Exception {
+        for(String state:new String[]{"blocked","expired","pending"}){
+            try{new NativeApi.Session(TOKEN,NativeApi.json("status",state,"catalog_state","loading","playlist_linked",true));fail(state);}
+            catch(NativeApi.ApiError e){assertEquals(403,e.status);assertFalse(e.authenticatedCatalogueWait());}
+        }
+        try{new NativeApi.Session(TOKEN,NativeApi.json("status","active","catalog_v3",false,"catalog_state","detached","playlist_detached",true,"playlist_linked",true));fail("detached catalogue accepted");}
+        catch(NativeApi.ApiError e){assertEquals(409,e.status);assertTrue(e.playlistDetached);assertFalse(e.authenticatedCatalogueWait());}
+        assertFalse(new NativeApi.ApiError(401,"waiting").authenticatedCatalogueWait());
+        assertFalse(new NativeApi.ApiError(409,"session_active").authenticatedCatalogueWait());
+    }
 }
