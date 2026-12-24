@@ -9,7 +9,7 @@ from catalog_jobs import CatalogJobs
 from provider_registry import base_url
 
 class ProviderTests(unittest.TestCase):
-    def test_single_dns_credential_and_persistent_code(self):
+    def test_scoped_dns_fallback_and_persistent_code(self):
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/'catalog.sqlite3'
             calls=[]
@@ -35,26 +35,26 @@ class ProviderTests(unittest.TestCase):
             self.assertRegex(code,r'^\d{6}$')
             self.assertEqual(CatalogJobs(path,opener=fake).provider.config()['code'],code)
             with self.assertRaises(ValueError):j.enqueue_provider('tv','wrong','fake+user','fake&pass','mpegts')
-            # The credential goes to the first enabled DNS only; it is never
-            # sprayed across every registered server when that one rejects it.
+            # Código do provedor tenta as DNS ativas DELE em ordem: a
+            # primeira recusa, a segunda aceita e a busca para nela.
             job=j.enqueue_provider('tv',code,'fake+user','fake&pass','mpegts')
             self.assertTrue(j.process_one())
             state=j.status('tv',job['id'])
-            self.assertEqual(state['state'],'failed')
-            self.assertEqual(calls,[('first.example','/player_api.php')])
+            self.assertEqual(state['state'],'ready')
+            self.assertEqual(calls[0],('first.example','/player_api.php'))
+            self.assertTrue(all(host=='second.example' for host,_ in calls[1:]))
             self.assertNotIn('source',state)
-            # Panel disables the rejecting DNS; the next attempt uses the next
-            # enabled server, still exactly one.
+            # DNS desativada no painel sai do escopo das próximas tentativas.
             calls.clear()
             p.change({'action':'toggle','id':cfg['servers'][0]['id']})
-            job=j.enqueue_provider('tv',code,'fake+user','fake&pass','mpegts')
+            job=j.enqueue_provider('tv2',code,'fake+user','fake&pass','mpegts')
             self.assertTrue(j.process_one())
-            state=j.status('tv',job['id'])
+            state=j.status('tv2',job['id'])
             self.assertEqual((state['state'],state['count']),('ready',0))
             self.assertEqual(calls,[('second.example','/player_api.php')]*5)
             self.assertIn('Xtream',state['message'])
-            self.assertEqual(j.store.summary('tv')['count'],0)
-            self.assertEqual(j.direct_source('tv')[1]['base'],'http://second.example')
+            self.assertEqual(j.store.summary('tv2')['count'],0)
+            self.assertEqual(j.direct_source('tv2')[1]['base'],'http://second.example')
             p.change({'action':'alias','alias':'newvision'})
             self.assertEqual(p.request('newvision','u','p','m3u8')['urls'],['http://second.example'])
             p.change({'action':'move','id':cfg['servers'][1]['id'],'direction':'up'})

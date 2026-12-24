@@ -1,7 +1,7 @@
 from parental_categories import adult_category, adult_metadata
 from catalog_store import MAX_SEQUENCE, channel_group
 from catalog_limits import budget, check_limit, log_limit
-from xtream_index import IndexedRows
+from xtream_index import IndexedRows, _JsonTextDecoder
 from itertools import islice
 from movie_details import episode_metadata, episode_variant_priority, series_group_identity, text as safe_metadata_text
 """On-demand Xtream adapter. No full M3U download, no media proxy or persistent catalog.
@@ -64,7 +64,7 @@ def matches_title(title,terms):
     return all(term in normalized for term in terms)
 
 def category_identifier(kind, value):
-    return identifier(str(value).strip() if kind=='live' else value)
+    return identifier(value)
 
 
 def live_row_matches(row, category):
@@ -79,12 +79,18 @@ def live_row_matches(row, category):
 
 def vod_row_category(raw,names,adult_ids):
     if not isinstance(raw,dict):return None
-    primary=str(raw.get('category_id',''))
+    def id_text(value):
+        if isinstance(value,bool):return ''
+        if isinstance(value,float) and value.is_integer() and abs(value)<10**18:
+            value=int(value)
+        return str(value).strip() if isinstance(value,(str,int)) else ''
+    primary=id_text(raw.get('category_id',''))
     # Some Xtream lists supply category_ids in lieu of category_id.
     # Missing or ambiguous labels must not bypass the family filter.
     extra=raw.get('category_ids')
     if isinstance(extra,list) and len(extra)>32:return None
-    aliases={str(value) for value in extra} if isinstance(extra,list) else set()
+    aliases={id_text(value) for value in extra} if isinstance(extra,list) else set()
+    aliases.discard('')
     if primary in names:
         if primary not in adult_ids and aliases.intersection(adult_ids):return None
         return primary
@@ -113,7 +119,12 @@ def index_fields(raw,now=None):
 
 
 def identifier(value):
-    s=str(value)
+    # Painéis reais emitem id como número JSON (1 ou 1.0); bool e float
+    # fracionário não são identidade e continuam rejeitados.
+    if isinstance(value,bool):raise ValueError('Identificador inválido na resposta do provedor')
+    if isinstance(value,float) and value.is_integer() and abs(value)<10**18:
+        value=int(value)
+    s=str(value).strip() if isinstance(value,str) else str(value)
     if not SAFE_ID.fullmatch(s):raise ValueError('Identificador inválido na resposta do provedor')
     return s
 
@@ -219,7 +230,14 @@ class XtreamDirect:
                 check_limit('xtream_buffered_bytes',len(raw),max_bytes,'bytes',stage='xtream',
                             message='Resposta do provedor muito grande; use categoria menor ou modo M3U')
         try:decoded=json.loads(raw)
-        except (ValueError,UnicodeError):raise ValueError('Resposta Xtream inválida') from None
+        except (ValueError,UnicodeError):
+            # Auth de painel real vem em latin-1 (ex.: "Conexão liberada");
+            # decodificação estrita derrubava a importação para o fallback
+            # M3U. Mesmo decoder tolerante do streaming de categorias:
+            # estrutura JSON é ASCII, fallback por byte não inventa dados.
+            try:decoded=json.loads(_JsonTextDecoder().feed(bytes(raw),final=True))
+            except (ValueError,UnicodeError,RecursionError):
+                raise ValueError('Resposta Xtream inválida') from None
         # Ingestion validates the parsed page and need not duplicate the wire
         # payload. Request/cache callers still receive immutable bytes.
         return (bytes(raw) if retain_raw else None),decoded
@@ -1176,12 +1194,14 @@ class XtreamDirect:
             # Diagnostico seguro (sem URL/credencial): canal sem
             # guia nao fica invisivel no log do servidor.
             _LOG.warning('epg_match channel=%r feeds=%s tvg_id=%r rank=%s '
-                         'rows=0 reason=%s source=xtream',
+                         'rows=0 reason=%s cause=%s status=%s source=xtream',
                          str(item.get('name') or '')[:60],
                          diagnostics.get('feeds',1),
                          bool(diagnostics.get('tvg_id')),
                          diagnostics.get('rank',0),
-                         diagnostics.get('reason','no_match'))
+                         diagnostics.get('reason','no_match'),
+                         diagnostics.get('cause','') or '-',
+                         diagnostics.get('status',0))
         return rows
 
     @staticmethod
@@ -1375,11 +1395,13 @@ class XtreamDirect:
         # (sem URL/credencial), como preview/grade/fullscreen.
         _log=_LOG.info if programs else _LOG.warning
         _log('epg_match channel=%r feeds=%s tvg_id=%r rank=%s rows=%s '
-             'reason=%s source=xtream_day',
+             'reason=%s cause=%s status=%s source=xtream_day',
              str(item.get('name') or '')[:60],
              diagnostics.get('feeds',1),bool(diagnostics.get('tvg_id')),
              diagnostics.get('rank',0),len(programs),
-             'ok' if programs else diagnostics.get('reason','no_match'))
+             'ok' if programs else diagnostics.get('reason','no_match'),
+             diagnostics.get('cause','') or '-',
+             diagnostics.get('status',0))
         if count>=2:
             result['days']=[]
             for offset in range(count):

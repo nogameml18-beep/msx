@@ -13,7 +13,7 @@ from contextlib import contextmanager, suppress
 from functools import lru_cache
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit
 from parental_categories import adult_category, adult_metadata
-from catalog_limits import MAX_SEQUENCE, budget, check_limit
+from catalog_limits import MAX_SEQUENCE, budget, check_limit, log_limit
 from movie_details import actor_name, episode_metadata, episode_variant_priority, known_year, series_group_identity, text as safe_metadata_text
 
 MAX_ITEMS = budget('MAX_ITEMS')
@@ -25,7 +25,7 @@ PAGE_MAX = 100
 KIND_EPOCH = 4
 SEARCH_DEADLINE = 4.0  # segundos; busca full-scan nunca segura a abertura
 ATTR = re.compile(r"""\s*([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s,]+))""")
-_DURATION = re.compile(r'#EXTINF:[+-]?\d+(?:\.\d+)?')
+_DURATION = re.compile(r'#EXTINF:[+-]?\d+(?:\.\d+)?', re.I)
 _BAD_URL_CHAR = re.compile(r"[\s\x00-\x1f\\]")
 # Common absolute HTTP URLs have this ASCII authority grammar. Fall back to
 # urllib for IPv6, IDN, unusual host labels, noncanonical ports and relative
@@ -307,11 +307,16 @@ def iter_m3u(stream, max_bytes=None, max_items=None, *, source_url=None, provide
     max_items=budget('MAX_ITEMS') if max_items is None else max_items
     max_line=budget('M3U_MAX_LINE_BYTES')
     readline=stream.readline
+    overlong_logged=False
     def check_line(size):
-        # Keep exact limits/logs, but avoid repeated keyword-heavy calls for
-        # every healthy line. The limit functions are only needed on overflow.
-        if size>max_line:check_limit('m3u_line_bytes',size,max_line,'bytes',stage='m3u')
+        # Linha gigante isolada vira descarte da entrada (sentinela abaixo),
+        # não derruba a lista; o limite total de bytes continua fatal.
         if total>max_bytes:check_limit('m3u_bytes',total,max_bytes,'bytes',stage='m3u')
+    def note_overlong(size):
+        nonlocal overlong_logged
+        if not overlong_logged:
+            overlong_logged=True
+            log_limit('m3u_line_bytes',size,max_line,'bytes',stage='m3u')
 
     @lru_cache(maxsize=2048)
     def series_identity(title,year):
@@ -344,13 +349,20 @@ def iter_m3u(stream, max_bytes=None, max_items=None, *, source_url=None, provide
         elif first[:4] in (b'#\x00E\x00',b'\x00#\x00E'):
             utf16='utf-16-le' if first[:1]==b'#' else 'utf-16-be'
         if utf16 is None:
-            yield decode_line(first)
-            while True:
-                raw=readline(max_line+1)
-                if not raw:
-                    return
-                total+=len(raw);check_line(len(raw))
-                yield decode_line(raw)
+            chunk=first
+            while chunk:
+                if len(chunk)>max_line and not chunk.endswith(b'\n'):
+                    # Drena o resto da linha física sem guardá-la; a entrada
+                    # é rejeitada/contada, o restante da lista publica.
+                    note_overlong(len(chunk))
+                    while chunk and not chunk.endswith(b'\n'):
+                        chunk=readline(max_line+1)
+                        total+=len(chunk);check_line(len(chunk))
+                    yield '\x00OVERLONG\n'
+                else:
+                    yield decode_line(chunk)
+                chunk=readline(max_line+1)
+                total+=len(chunk);check_line(len(chunk))
             return
         import codecs
         decoder=codecs.getincrementaldecoder(utf16)()
@@ -365,8 +377,18 @@ def iter_m3u(stream, max_bytes=None, max_items=None, *, source_url=None, provide
                 else:
                     total+=len(raw);check_line(len(raw))
                     buffer+=decoder.decode(raw)
-                if len(buffer)>max_line+1:
-                    check_limit('m3u_line_bytes',len(buffer),max_line,'bytes',stage='m3u')
+                if len(buffer)>max_line+1 and '\n' not in buffer:
+                    note_overlong(len(buffer))
+                    buffer=''
+                    while not eof and '\n' not in buffer:
+                        raw=readline(max_line+1)
+                        if not raw:
+                            eof=True;buffer+=decoder.decode(b'',final=True)
+                        else:
+                            total+=len(raw);check_line(len(raw))
+                            buffer=decoder.decode(raw)
+                    buffer=buffer.split('\n',1)[1] if '\n' in buffer else ''
+                    yield '\x00OVERLONG\n'
             if '\n' in buffer:
                 line,buffer=buffer.split('\n',1)
                 yield line+'\n'
@@ -376,14 +398,31 @@ def iter_m3u(stream, max_bytes=None, max_items=None, *, source_url=None, provide
             else:
                 return
     lines=physical_lines()
-    header=clean_provider_text(next(lines,''))
-    if not re.match(r'^#EXTM3U(?:\s|$)',header):
+    header=''
+    for _ in range(17):
+        header=clean_provider_text(next(lines,''))
+        if header:break
+    if not header:
+        raise ValueError('Catálogo vazio ou inválido')
+    if not re.match(r'^#EXTM3U(?:\s|$)',header,re.I):
         raise ValueError('Catálogo M3U inválido')
+    header='#EXTM3U'+header[len('#EXTM3U'):]
     if epg_sources is not None:epg_sources(m3u_epg_sources(header,source_url))
     for raw_line in lines:
+        if raw_line=='\x00OVERLONG\n' or len(raw_line)>max_line+1:
+            if info is not None:
+                if _empty_catalog_marker(info):skipped+=1
+                else:rejected+=1
+                info=None
+            else:
+                received+=1;rejected+=1
+                if received>max_items:
+                    check_limit('m3u_items',received,max_items,'entries',stage='m3u',
+                                message='Catálogo excede o limite integral de entradas')
+            continue
         line=clean_provider_text(raw_line)
         if line.startswith('#'):
-            if line.startswith('#EXTINF:'):
+            if line[:8].upper()=='#EXTINF:':
                 if info is not None:
                     if _empty_catalog_marker(info):skipped+=1
                     else:rejected+=1
@@ -393,9 +432,9 @@ def iter_m3u(stream, max_bytes=None, max_items=None, *, source_url=None, provide
                                 message='Catálogo excede o limite integral de entradas')
                 info=parse_extinf(line,source_url,default_group=None)
                 extgrp=''
-            elif info is not None and line.startswith('#EXTGRP:'):
+            elif info is not None and line[:8].upper()=='#EXTGRP:':
                 extgrp=extgrp or line[len('#EXTGRP:'):].strip()
-            elif line.startswith('#EXT-X-') and HLS.match(line):
+            elif line[:7].upper()=='#EXT-X-' and HLS.match(line.upper()):
                 raise ValueError('Envie o catálogo, não um manifesto HLS individual')
         elif line:
             if info is None:

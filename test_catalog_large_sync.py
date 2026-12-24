@@ -107,9 +107,13 @@ class LargeCatalogTests(unittest.TestCase):
                 return super().readline(min(1, limit))
 
         self.assertEqual(list(iter_objects(ShortReader(body), len(body), 1024)), records)
-        for invalid in (b'', b'[{}', b'[{},]', b'{}', b'[{},{}]!', b'[null]', b'[{}{}]'):
+        for invalid in (b'', b'[{}', b'[{},]', b'[{},{}]!', b'[{}{}]'):
             with self.subTest(body=invalid), self.assertRaises(InvalidArray):
                 list(iter_objects(ShortReader(invalid), 1024, 1024))
+        # Formas reais de painel: objeto indexado vazio e elemento escalar
+        # viram descarte contado, não erro fatal da importação.
+        self.assertEqual(list(iter_objects(ShortReader(b'{}'), 1024, 1024)), [])
+        self.assertEqual(list(iter_objects(ShortReader(b'[null]'), 1024, 1024)), [None])
         reader = CatalogEncodingReader(io.BytesIO(gzip.compress(body)[:-1]), 'gzip',
                                        max_bytes=1000, max_line=1000, stage='xtream')
         with self.assertRaisesRegex(ValueError, 'incompleto'):
@@ -132,7 +136,6 @@ class LargeCatalogTests(unittest.TestCase):
                 ('MAX_ITEMS', 'xtream_items', 8, 9),
                 ('XTREAM_MAX_REQUESTS', 'xtream_requests', 6, 7),
                 ('XTREAM_MAX_RESPONSE_BYTES', 'xtream_response_bytes', 50, None),
-                ('XTREAM_MAX_RECORD_BYTES', 'xtream_record_bytes', 28, None),
                 ('XTREAM_MAX_CATEGORIES', 'xtream_categories', 5, 6),
                 ('XTREAM_MAX_CATEGORY_BYTES', 'xtream_category_bytes', 40, None),
                 ('XTREAM_MAX_STAGED_BYTES', 'xtream_staged_bytes', 320, None)):
@@ -142,6 +145,14 @@ class LargeCatalogTests(unittest.TestCase):
                         self.provider.run()
                 self.assertEqual(error.exception.code, 'capacity')
                 self.assert_limit(logs, name, value, cap)
+        # Registro acima do limite é descartado por item; se todos estouram,
+        # a massa descartada falha como incompleto (preserva o anterior).
+        with patch.dict(os.environ, {'WV_CATALOG_XTREAM_MAX_RECORD_BYTES': '28'}):
+            with self.assertLogs('whovision.catalog', level='WARNING') as logs:
+                with self.assertRaises(CatalogSyncError) as error:
+                    self.provider.run()
+            self.assertEqual(error.exception.code, 'incomplete')
+            self.assert_limit(logs, 'xtream_record_bytes', None, 28)
         for invalid in ('', '-1', 'abc', '0', '9999999999999999999999'):
             with patch.dict(os.environ, WV_CATALOG_MAX_ITEMS=invalid):
                 self.assertEqual(budget('MAX_ITEMS'), 3_000_000)
@@ -151,13 +162,20 @@ class LargeCatalogTests(unittest.TestCase):
         body = b'#EXTM3U\n'+entry*2
         self.assertEqual(len(list(iter_m3u(io.BytesIO(body), max_bytes=len(body), max_items=2))), 2)
         for variable, name, cap, value in (
-                ('M3U_MAX_LINE_BYTES','m3u_line_bytes',12,13),
                 ('M3U_MAX_BYTES','m3u_bytes',len(body)-1,len(body)),
                 ('MAX_ITEMS','m3u_items',1,2)):
             with self.subTest(variable=variable), patch.dict(os.environ, {'WV_CATALOG_'+variable:str(cap)}):
                 with self.assertLogs('whovision.catalog') as logs, self.assertRaises(CatalogLimitError):
                     list(iter_m3u(io.BytesIO(body)))
                 self.assert_limit(logs, name, value, cap)
+        # Linha acima do limite descarta a entrada; massa rejeitada falha
+        # como integridade, com log do limite e sem vazar a lista.
+        from catalog_store import CatalogIntegrityError
+        with patch.dict(os.environ, {'WV_CATALOG_M3U_MAX_LINE_BYTES': '12'}):
+            with self.assertLogs('whovision.catalog') as logs, \
+                    self.assertRaises(CatalogIntegrityError):
+                list(iter_m3u(io.BytesIO(body)))
+            self.assert_limit(logs, 'm3u_line_bytes', 13, 12)
         data = gzip.compress(body*100)
         with self.assertLogs('whovision.catalog') as logs, self.assertRaises(CatalogLimitError):
             CatalogEncodingReader(io.BytesIO(data), 'gzip', expected=len(data), max_bytes=10, max_line=100)

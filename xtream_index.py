@@ -83,15 +83,32 @@ class _JsonTextDecoder:
 
 
 def iter_objects(stream, response_limit, record_limit):
-    """Decode a single complete JSON array, keeping only a record and read-ahead.
+    """Decode one complete JSON collection, keeping only a record and read-ahead.
 
-    Require EOF even after ']' so that HTTP framing, gzip CRCs and trailers
+    Aceita as formas reais de painéis Xtream: array de objetos, objeto
+    indexado por id ({"1": {...}}) e invólucro com array ({"data": [...]}).
+    Um elemento escalar ou um registro acima do limite é pulado (yield None,
+    contado como descartado por quem ingere) em vez de derrubar a importação
+    inteira; a completude continua conferida por contagens/EOF. Require EOF
+    even after the closing bracket so HTTP framing, gzip CRCs and trailers
     are checked before a page can be considered complete.
     """
     text = _JsonTextDecoder()
     decode = json.JSONDecoder().raw_decode
     buf, pos, size = '', 0, 0
-    state = 'start'
+    # Pilha de contêineres: 'array' ou 'object' (invólucro/indexado).
+    stack = []
+    state = 'start'  # start|first|record|separator|obj_first|obj_record|obj_colon|obj_value|obj_separator|end
+    key = None
+    skip = None  # [depth, in_string, escaped] pulando registro gigante
+    logged_oversized = False
+
+    def record_bytes(a, b):
+        return len(buf[a:b].encode('utf-8', 'surrogatepass'))
+
+    def after_value():
+        return 'obj_separator' if stack and stack[-1] == 'object' else 'separator'
+
     while True:
         block = stream.readline(min(CHUNK, response_limit-size+1))
         size += len(block)
@@ -99,35 +116,92 @@ def iter_objects(stream, response_limit, record_limit):
         buf = buf[pos:] + text.feed(block, final=not block)
         pos = 0
         while pos < len(buf):
+            if skip is not None:
+                depth, in_string, escaped = skip
+                while pos < len(buf):
+                    char = buf[pos]; pos += 1
+                    if in_string:
+                        if escaped: escaped = False
+                        elif char == '\\': escaped = True
+                        elif char == '"': in_string = False
+                    elif char == '"': in_string = True
+                    elif char in '{[': depth += 1
+                    elif char in '}]':
+                        depth -= 1
+                        if depth == 0:
+                            skip = None
+                            state = after_value()
+                            yield None
+                            break
+                else:
+                    skip = [depth, in_string, escaped]
+                continue
             char = buf[pos]
             if char in ' \t\n\r':
                 pos += 1
-            elif char == '[' and state == 'start':
-                pos += 1
-                state = 'first'
-            elif char == ']' and state in ('first', 'separator'):
-                pos += 1
-                state = 'end'
+            elif state == 'start' and char == '[':
+                stack.append('array'); pos += 1; state = 'first'
+            elif state == 'start' and char == '{':
+                stack.append('object'); pos += 1; state = 'obj_first'
+            elif char == ']' and state in ('first', 'separator') and stack and stack[-1] == 'array':
+                pos += 1; stack.pop()
+                state = 'obj_separator' if stack else 'end'
+            elif char == '}' and state in ('obj_first', 'obj_separator') and stack and stack[-1] == 'object':
+                pos += 1; stack.pop()
+                state = 'obj_separator' if stack else 'end'
             elif char == ',' and state == 'separator':
-                pos += 1
-                state = 'record'
-            elif char == '{' and state in ('first', 'record'):
+                pos += 1; state = 'record'
+            elif char == ',' and state == 'obj_separator':
+                pos += 1; state = 'obj_record'
+            elif char == ':' and state == 'obj_colon':
+                pos += 1; state = 'obj_value'
+            elif state in ('obj_first', 'obj_record') and char == '"':
+                try:
+                    key, end = decode(buf, pos)
+                except (json.JSONDecodeError, RecursionError):
+                    if record_bytes(pos, len(buf)) > record_limit or not block:
+                        raise InvalidArray() from None
+                    break
+                pos, state = end, 'obj_colon'
+            elif state == 'obj_value' and char == '[':
+                stack.append('array'); pos += 1; state = 'first'
+            elif state in ('first', 'record', 'obj_value'):
+                if state == 'obj_value' and isinstance(key, str) and \
+                        key.lower() in ('error', 'errors'):
+                    raise InvalidArray()
                 try:
                     item, end = decode(buf, pos)
                 except (json.JSONDecodeError, RecursionError):
-                    check_limit('xtream_record_bytes', len(buf[pos:].encode()), record_limit,
-                                'bytes', stage='xtream')
+                    if record_bytes(pos, len(buf)) > record_limit:
+                        if char in '{[':
+                            # Registro gigante isolado: pula com scanner
+                            # estrutural sem guardar o registro inteiro.
+                            if not logged_oversized:
+                                logged_oversized = True
+                                from catalog_limits import log_limit
+                                log_limit('xtream_record_bytes', record_bytes(pos, len(buf)),
+                                          record_limit, 'bytes', stage='xtream')
+                            skip = [0, False, False]
+                            continue
+                        raise InvalidArray() from None
                     if not block:
                         raise InvalidArray() from None
                     break
-                check_limit('xtream_record_bytes', len(buf[pos:end].encode()), record_limit,
-                            'bytes', stage='xtream')
-                pos, state = end, 'separator'
-                yield item
+                oversized = record_bytes(pos, end) > record_limit
+                if oversized and not logged_oversized:
+                    logged_oversized = True
+                    from catalog_limits import log_limit
+                    log_limit('xtream_record_bytes', record_bytes(pos, end),
+                              record_limit, 'bytes', stage='xtream')
+                pos = end
+                state = after_value()
+                # Objeto válido é o registro; escalar/array aninhado ou
+                # registro gigante vira descarte contado, nunca fatal.
+                yield item if isinstance(item, dict) and not oversized else None
             else:
                 raise InvalidArray()
         if not block:
-            if state != 'end':
+            if state != 'end' or skip is not None:
                 raise InvalidArray()
             return
 
@@ -235,6 +309,9 @@ class Stage:
         return self.size, self.total, self.digest.copy()
 
     def write(self, kind, counts, batch):
+        # Retorna quantos duplicados divergentes foram descartados (mantém o
+        # primeiro); quem ingere soma ao limiar de descartes do tipo.
+        skipped = 0
         db = self.db
         with db:
             db.execute('BEGIN IMMEDIATE')
@@ -252,7 +329,7 @@ class Stage:
                         (self.id, kind, ident, category)).fetchone()
                     if old:
                         if old[0] != payload:
-                            raise InvalidArray()
+                            skipped += 1
                         continue
                 else:
                     self.total += 1
@@ -263,6 +340,7 @@ class Stage:
                 counts[category] += 1
             if self.guard:
                 self.guard(db)
+        return skipped
 
 
 class IndexedRows:
