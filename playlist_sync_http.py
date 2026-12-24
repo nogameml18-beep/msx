@@ -10,6 +10,7 @@ from xtream_sync import lookup_summary
 _LABELS = {
     'idle': 'Nenhuma lista para sincronizar.',
     'connecting': 'Conectando à lista...',
+    'xtream_auth': 'Autenticando no provedor...',
     'downloading': 'Baixando lista de reprodução...',
     'waiting_rate_limit': 'Provedor ocupado (429). Retomando automaticamente...',
     'indexing_live': 'Organizando Canais Ao Vivo...',
@@ -37,9 +38,16 @@ _ERRORS = {
     'incomplete': 'A lista chegou incompleta. Tente novamente ou fale com o administrador.',
     'storage': 'Não há espaço para concluir a sincronização no servidor.',
     'catalog_capacity': 'A lista excedeu os limites de sincronização do catálogo.',
+    'empty_catalog': 'O provedor retornou uma lista vazia. Confira o plano da lista.',
+    'catalog_shrink': 'O provedor retornou um catálogo muito menor; o anterior foi preservado.',
+    'unsupported_encoding': 'O provedor respondeu em codificação não suportada.',
+    'account_inactive': 'A conta no provedor está vencida ou inativa.',
+    'provider_unavailable': 'Nenhum servidor do provedor respondeu agora.',
+    'host_busy': 'Outra sincronização deste provedor está em andamento.',
+    'import_failed': 'Falha interna ao preparar o catálogo. Tente novamente.',
 }
 _PROGRESS_STATES = {
-    'connecting', 'downloading', 'waiting_rate_limit', 'indexing_live', 'indexing_movies', 'indexing_series', 'finalizing'
+    'connecting', 'xtream_auth', 'downloading', 'waiting_rate_limit', 'indexing_live', 'indexing_movies', 'indexing_series', 'finalizing'
 }
 
 

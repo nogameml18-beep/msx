@@ -43,7 +43,11 @@ def public_ip(address):
              address in ipaddress.ip_network('64:ff9b:1::/48'))))
 
 def credentials(user,password,output):
-    if not all(isinstance(x,str) and 1<=len(x)<=256 and not any(ord(c)<32 for c in x) for x in (user,password)):
+    if not isinstance(user,str) or not user.strip():
+        raise ValueError('Informe o usuário da sua lista.')
+    if not isinstance(password,str) or not password:
+        raise ValueError('Informe a senha da sua lista.')
+    if not all(len(x)<=256 and not any(ord(c)<32 for c in x) for x in (user,password)):
         raise ValueError('Credenciais inválidas')
     if output not in ('mpegts','m3u8'):raise ValueError('Formato inválido')
     return dict(username=user,password=password),output
@@ -222,11 +226,24 @@ class ProviderLoginError(ValueError):
         'account_inactive':'Sua conta no provedor está vencida ou inativa. Fale com quem vendeu a lista.',
         'provider_unavailable':'Nenhum servidor do provedor respondeu agora. Tente novamente em instantes.',
     }
-    def __init__(self,code):
+    def __init__(self,code,status=None):
         self.code=code
+        self.stage='xtream_auth'
+        if status is not None:self.status=status
         super().__init__(self.MESSAGES[code])
 
+def _account_int(value):
+    try:
+        number=int(str(value).strip())
+    except (TypeError,ValueError):
+        return None
+    return number if 0<=number<=4102444800 else None
+
 def resolve(request,opener,*,stop_on=None):
+    url,base,_info=resolve_account(request,opener,stop_on=stop_on)
+    return url,base
+
+def resolve_account(request,opener,*,stop_on=None):
     """Use only registered origins; check Xtream user_info before building M3U.
 
     Tenta as DNS ativas do escopo já autorizado (código da revenda dona do
@@ -236,7 +253,7 @@ def resolve(request,opener,*,stop_on=None):
     revenda, e o worker refiltra pelas DNS ainda ativas antes de chamar.
     """
     auth=request['auth']
-    rejected=inactive=unavailable=False
+    rejected=inactive=unavailable=False;last_status=None
     seen=set()
     for base in list(request['urls'])[:20]:
         if base in seen:continue
@@ -250,21 +267,38 @@ def resolve(request,opener,*,stop_on=None):
                     size+=len(part)
                     if size>262144:raise ValueError('Resposta inválida')
                     chunks.append(part)
-                info=json.loads(b''.join(chunks)).get('user_info',{})
+                raw=b''.join(chunks)
+                try:decoded=json.loads(raw)
+                except (ValueError,UnicodeError):
+                    # Painel real responde auth em latin-1 ("Conexão liberada").
+                    decoded=json.loads(raw.decode('latin-1'))
+                info=decoded.get('user_info',{}) if isinstance(decoded,dict) else {}
                 if not isinstance(info,dict):raise ValueError('Resposta inválida')
-                if str(info.get('auth'))!='1':
+                auth_value=info.get('auth')
+                if not (auth_value is True or str(auth_value).strip().lower() in ('1','true')):
                     rejected=True;continue
-                if str(info.get('status','')).lower()!='active':
+                status=info.get('status')
+                if status is not None and str(status).strip().lower()!='active':
                     inactive=True;continue
-            return base+'/get.php?'+urlencode(dict(auth,type='m3u_plus',output=request['output'])),base
+                # Licença da conta no provedor: validade e telas. Só os
+                # números saem daqui; nunca usuário/senha ou texto remoto.
+                account={'exp_date':_account_int(info.get('exp_date')) or None,
+                         'max_connections':_account_int(info.get('max_connections'))}
+                if account['exp_date'] is not None and account['exp_date']<=time.time():
+                    inactive=True;continue
+            return (base+'/get.php?'+urlencode(dict(auth,type='m3u_plus',output=request['output'])),
+                    base,account)
         except Exception as error:
             # A rate-limited sync must not try alternate registered DNS to
             # avoid a Retry-After window. Other callers retain their policy.
             if stop_on is not None and stop_on(error):raise
-            if getattr(error,'status',None)==401:rejected=True
-            else:unavailable=True
+            if getattr(error,'status',None) in (401,403):
+                rejected=True;last_status=error.status
+            else:
+                unavailable=True
+                if getattr(error,'status',None):last_status=error.status
             # Never log remote messages or private query strings.
             continue
-    if inactive:raise ProviderLoginError('account_inactive')
-    if rejected and not unavailable:raise ProviderLoginError('unauthorized')
-    raise ProviderLoginError('provider_unavailable')
+    if inactive:raise ProviderLoginError('account_inactive',last_status)
+    if rejected and not unavailable:raise ProviderLoginError('unauthorized',last_status)
+    raise ProviderLoginError('provider_unavailable',last_status)

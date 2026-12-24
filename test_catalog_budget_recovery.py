@@ -92,7 +92,7 @@ class CatalogBudgetTests(unittest.TestCase):
         now = int(time.time())
         with self.jobs.store.connect() as db:
             db.execute("UPDATE import_jobs SET state='failed' WHERE id=?", (job,))
-            db.execute('INSERT INTO catalog_import_errors VALUES (?,?)', (job, 'storage'))
+            db.execute('INSERT INTO catalog_import_errors(job,code) VALUES (?,?)', (job, 'storage'))
             db.execute("INSERT INTO catalog_import_retry(job,source,expected_revision,expires,not_before,mode) VALUES (?,?,?,?,?,?)",
                        (job, self.jobs.vault.seal('https://lists.example/library.m3u', 'retry:owner:' + job),
                         active, now + 1200, now + 900, 'm3u'))

@@ -37,13 +37,14 @@ class CatalogSyncError(ValueError):
           'capacity':'O catálogo excede os limites de sincronização. Catálogo anterior preservado.',
           'unauthorized':'O acesso ao provedor não está autorizado. Catálogo anterior preservado.'}
 
-    def __init__(self,code,retry_after=None,*,diagnostic=None,status=None,stage=None):
+    def __init__(self,code,retry_after=None,*,diagnostic=None,status=None,stage=None,counts=None):
         super().__init__(self.TEXT[code])
         self.code=code
         self.retry_after=retry_after
         self.diagnostic=diagnostic
         if status is not None:self.status=status
         if stage is not None:self.stage=stage
+        if counts is not None:self.counts=counts
 
 
 class ProviderCatalogHTTP(ValueError):
@@ -559,6 +560,7 @@ class PreparedXtream:
     category_counts: dict
     pages: dict
     stage: Stage
+    partial_errors: tuple = ()
 
     @property
     def total(self):return sum(self.counts.values())
@@ -586,7 +588,7 @@ class XtreamPreparer:
         @contextlib.contextmanager
         def source(url):
             remaining=deadline-self.clock()
-            if remaining<=0:raise CatalogSyncError('temporary')
+            if remaining<=0:raise CatalogSyncError('temporary',diagnostic='timeout')
             with open_catalog(url,timeout=min(catalog_timeout(),remaining),seconds=remaining,on_status=report,
                               accept_compression=True,follow_m3u_redirects=True) as stream:
                 yield stream
@@ -594,7 +596,7 @@ class XtreamPreparer:
 
     def prepare(self,adapter,source,*,progress=None,max_items=None,seconds=None,
                 transport=None,fallback_on_rate_limit=False,detail_progress=None,auth_verified=False,
-                preview_progress=None,db=None,owner='',revision='',guard=None,prioritize_home=False,batch_progress=None,allow_m3u_fast_path=False):
+                preview_progress=None,db=None,owner='',revision='',guard=None,prioritize_home=False,batch_progress=None,allow_m3u_fast_path=False,partial_ok=False):
         account=(source.get('base'),source.get('auth'))
         scope=hashlib.sha256(json.dumps(account,sort_keys=True).encode()).digest()
         if not self.slot.acquire(blocking=False):raise CatalogSyncError('temporary',2)
@@ -602,17 +604,18 @@ class XtreamPreparer:
             stage=Stage(db,owner,revision,guard,budget('MAX_ITEMS') if max_items is None else max_items)
             try:
                 return self._prepare(adapter,source,scope,progress,stage,seconds,transport,
-                                     fallback_on_rate_limit,detail_progress,auth_verified,preview_progress,prioritize_home,batch_progress,allow_m3u_fast_path)
+                                     fallback_on_rate_limit,detail_progress,auth_verified,preview_progress,prioritize_home,batch_progress,allow_m3u_fast_path,partial_ok)
             except BaseException:
                 stage.close()
                 raise
         except CatalogLimitError as error:
-            raise CatalogSyncError('capacity',diagnostic=error.limit) from None
-        except (InvalidArray,UnicodeError):
-            raise CatalogSyncError('incomplete',stage='parse') from None
+            raise CatalogSyncError('capacity',diagnostic=error.limit,
+                                   stage=getattr(error,'stage',None)) from None
+        except (InvalidArray,UnicodeError) as error:
+            raise CatalogSyncError('incomplete',stage=getattr(error,'stage','parse')) from None
         finally:self.slot.release()
 
-    def _prepare(self,adapter,source,scope,progress,stage,seconds,transport,fallback_on_rate_limit,detail_progress,auth_verified,preview_progress,prioritize_home,batch_progress,allow_m3u_fast_path):
+    def _prepare(self,adapter,source,scope,progress,stage,seconds,transport,fallback_on_rate_limit,detail_progress,auth_verified,preview_progress,prioritize_home,batch_progress,allow_m3u_fast_path,partial_ok=False):
         seconds=budget('SYNC_SECONDS') if seconds is None else max(1,min(seconds,budget('SYNC_SECONDS')))
         deadline=self.clock()+seconds
         opener=self._endpoint(adapter,deadline)
@@ -633,7 +636,7 @@ class XtreamPreparer:
                     print(json.dumps(dict(event='catalog_sync_strategy',level='info',route='m3u',
                         reason='expensive_scoped_categories',completed_scoped=scoped_requests,
                         planned_scoped=planned,threshold=scope_threshold),separators=(',',':')),flush=True)
-                raise CatalogSyncError('incomplete',diagnostic='m3u_stream_preferred')
+                raise CatalogSyncError('incomplete',diagnostic='m3u_stream_preferred',stage=current_stage[0])
         max_requests=budget('XTREAM_MAX_REQUESTS')
         max_response=budget('XTREAM_MAX_RESPONSE_BYTES')
         max_record=budget('XTREAM_MAX_RECORD_BYTES')
@@ -644,18 +647,20 @@ class XtreamPreparer:
             # Fair-use pauses do not consume the active provider-read budget.
             return deadline + (transport.waited+transport.paced-initial_wait if transport else 0)
 
+        current_stage=['xtream_auth']
         def check_time(now):
             end=cutoff()
             if now>=end:
                 log_limit('xtream_sync_seconds',now-end+seconds,seconds,'seconds',stage='xtream')
-                raise CatalogSyncError('temporary')
+                raise CatalogSyncError('temporary',diagnostic='timeout',stage=current_stage[0])
 
         def consume_budget():
             nonlocal spent,last
             with self.lock:pause=self.cooldowns.get(scope)
             now=self.clock()
             if not transport and pause and pause[0]>now:
-                raise CatalogSyncError(pause[1],math.ceil(pause[0]-now))
+                raise CatalogSyncError(pause[1],math.ceil(pause[0]-now),stage=current_stage[0],
+                                       status=429 if pause[1]=='rate_limited' else None)
             delay=0 if transport else max(0,last+.18-now)
             check_limit('xtream_requests',spent+1,max_requests,'requests',stage='xtream')
             check_time(now+delay)
@@ -668,8 +673,13 @@ class XtreamPreparer:
                 self.cooldowns[scope]=(self.clock()+delay,code)
                 while len(self.cooldowns)>128:self.cooldowns.popitem(last=False)
 
+        _ACTION_STAGE={None:'xtream_auth','get_live_categories':'xtream_live_categories',
+            'get_vod_categories':'xtream_movie_categories','get_series_categories':'xtream_series_categories',
+            'get_live_streams':'xtream_live','get_vod_streams':'xtream_movie','get_series':'xtream_series'}
         def query(action=None,*,consume=None,optional_bulk=False,reset=None,**params):
-            last_status=None
+            stage_name=_ACTION_STAGE.get(action,'xtream_items')
+            current_stage[0]=stage_name
+            last_status=None;last_diagnostic=None
             for attempt in range(2):
                 consume_budget()
                 try:
@@ -686,7 +696,7 @@ class XtreamPreparer:
                         with selected(url) as stream:
                             def checked_rows():
                                 for row in iter_objects(stream,max_response,max_record):
-                                    if transport and transport.cancelled():raise CatalogSyncError('temporary')
+                                    if transport and transport.cancelled():raise CatalogSyncError('temporary',diagnostic='superseded',stage=stage_name)
                                     yield row
                             value=consume(checked_rows())
                     check_time(self.clock())
@@ -703,39 +713,51 @@ class XtreamPreparer:
                         if optional_bulk and not params and delay<=5 and self.clock()+delay<deadline:
                             self.sleep(delay)
                             raise _UnsupportedBulk() from None
-                        raise CatalogSyncError('rate_limited',delay) from None
-                    if error.status in (401,403):raise CatalogSyncError('unauthorized',status=error.status) from None
+                        raise CatalogSyncError('rate_limited',delay,status=429,stage=stage_name) from None
+                    if error.status in (401,403):raise CatalogSyncError('unauthorized',status=error.status,stage=stage_name) from None
                     if optional_bulk and error.status in _BULK_UNSUPPORTED:raise _UnsupportedBulk() from None
-                    if action in (None,'get_live_categories','get_vod_categories') and not counts and error.status in (404,405,501):
-                        raise CatalogSyncError('incomplete',diagnostic='api_unsupported',status=error.status) from None
-                    if error.status not in _TEMPORARY:raise CatalogSyncError('incomplete',status=error.status) from None
+                    if (action is None or str(action).endswith('_categories')) and error.status in (404,405,501):
+                        raise CatalogSyncError('incomplete',diagnostic='api_unsupported',status=error.status,stage=stage_name) from None
+                    if error.status not in _TEMPORARY:raise CatalogSyncError('incomplete',status=error.status,stage=stage_name) from None
                     if retry and retry>2:
                         remember('temporary',retry)
-                        raise CatalogSyncError('temporary',retry,status=error.status) from None
+                        raise CatalogSyncError('temporary',retry,status=error.status,stage=stage_name) from None
                     delay=max(1,retry or 0)
-                except (CatalogSyncError,CatalogStoragePressure):
+                except (CatalogSyncError,CatalogStoragePressure) as error:
+                    if isinstance(error,CatalogSyncError) and not getattr(error,'stage',None):
+                        error.stage=stage_name
                     raise
                 except CatalogLimitError as error:
                     if optional_bulk and error.limit in ('xtream_response_bytes','xtream_bytes','xtream_wire_bytes'):
                         raise _UnsupportedBulk() from None
+                    error.stage=stage_name
                     raise
-                except InvalidArray:
+                except InvalidArray as error:
                     if optional_bulk:raise _UnsupportedBulk() from None
+                    error.stage=stage_name
                     raise
                 except OSError as error:
                     if catalog_storage_error(error):raise
+                    last_diagnostic='timeout' if isinstance(error,TimeoutError) else 'connection'
                     delay=1
                 except ValueError as error:
                     diagnostic=getattr(error,'code',None)
-                    if diagnostic in ('dns','ssl','redirect_blocked','connection','invalid_source'):
-                        raise CatalogSyncError('temporary',diagnostic=diagnostic,status=getattr(error,'status',None),stage='fetch') from None
-                    if action is None and str(error)=='Resposta Xtream inválida':
-                        raise CatalogSyncError('incomplete',diagnostic='api_unsupported',stage='parse') from None
-                    if str(error) not in ('Falha de conexão com a origem do catálogo','Tempo limite de importação atingido'):
-                        raise CatalogSyncError('incomplete') from None
-                    if getattr(error,'status',None):last_status=error.status
-                    delay=1
-                if attempt:raise CatalogSyncError('temporary',delay,status=last_status) from None
+                    if diagnostic in ('dns','ssl','redirect_blocked','connection','invalid_source','unsupported_encoding'):
+                        raise CatalogSyncError('temporary',diagnostic=diagnostic,status=getattr(error,'status',None),stage=stage_name) from None
+                    if diagnostic=='timeout' or str(error)=='Tempo limite de importação atingido':
+                        last_diagnostic='timeout';last_status=getattr(error,'status',408);delay=1
+                    elif action is None and str(error)=='Resposta Xtream inválida':
+                        raise CatalogSyncError('incomplete',diagnostic='api_unsupported',stage=stage_name) from None
+                    elif str(error) in ('Transferência HTTP incompleta','Catálogo comprimido incompleto',
+                                        'Catálogo comprimido inválido','Resposta Xtream inválida'):
+                        raise CatalogSyncError('incomplete',diagnostic='incomplete',stage=stage_name) from None
+                    elif str(error)!='Falha de conexão com a origem do catálogo':
+                        raise CatalogSyncError('incomplete',stage=stage_name) from None
+                    else:
+                        last_diagnostic='connection'
+                        if getattr(error,'status',None):last_status=error.status
+                        delay=1
+                if attempt:raise CatalogSyncError('temporary',delay,diagnostic=last_diagnostic,status=last_status,stage=stage_name) from None
                 check_time(self.clock()+delay)
                 # A broken socket may have delivered complete batches. Never
                 # merge a partial first answer with its replacement.
@@ -745,125 +767,157 @@ class XtreamPreparer:
         if not auth_verified:
             auth=query()
             user=auth.get('user_info') if isinstance(auth,dict) else None
-            if not isinstance(user,dict):raise CatalogSyncError('incomplete',diagnostic='api_unsupported',stage='parse')
+            if not isinstance(user,dict):raise CatalogSyncError('incomplete',diagnostic='api_unsupported',stage='xtream_auth')
             auth=user.get('auth')
             authorized=auth is True or str(auth).strip().lower() in ('1','true')
             status=user.get('status')
             # Status ausente com auth válido é forma real de painel; status
             # presente precisa ser Active (expirado/banido não autoriza).
-            if not authorized or (status is not None and str(status).strip().lower()!='active'):
-                raise CatalogSyncError('unauthorized')
+            if not authorized:
+                raise CatalogSyncError('unauthorized',stage='xtream_auth')
+            if status is not None and str(status).strip().lower()!='active':
+                raise CatalogSyncError('unauthorized',diagnostic='account_inactive',stage='xtream_auth')
+        partial_errors=[]
         for kind in (('movie','series','live') if prioritize_home else tuple(KINDS)):
             category_action,item_action,id_key=KINDS[kind]
-            previous=sum(map(len,category_counts.values()))
-            categories=query(category_action,consume=lambda rows:_categories(kind,rows,previous,category_limit))
-            expected={key:_expected(row) for key,row in categories.items()}
-            # When any count is missing, the bulk response cannot be
-            # verified. Avoid an expensive category waterfall even if only
-            # one count is missing or this is the second/third catalogue kind.
-            if any(total is None for total in expected.values()):
-                prefer_m3u(len(categories))
-            adults=frozenset(key for key,row in categories.items() if adult_category(row['category_name']))
-            visibility={key:(0 if kind!='live' and channel_group(row['category_name'])
-                             else 2 if key in adults else 1) for key,row in categories.items()}
-            sizes=dict.fromkeys(categories,0)
             checkpoint=stage.checkpoint()
-            seen_preview=set();preview_done=False
-            skipped={'total':0,'by_cat':{}}
+            try:
+                previous=sum(map(len,category_counts.values()))
+                checkpoint=stage.checkpoint()
+                categories=query(category_action,consume=lambda rows:_categories(kind,rows,previous,category_limit))
+                expected={key:_expected(row) for key,row in categories.items()}
+                # When any count is missing, the bulk response cannot be
+                # verified. Avoid an expensive category waterfall even if only
+                # one count is missing or this is the second/third catalogue kind.
+                if any(total is None for total in expected.values()):
+                    prefer_m3u(len(categories))
+                adults=frozenset(key for key,row in categories.items() if adult_category(row['category_name']))
+                visibility={key:(0 if kind!='live' and channel_group(row['category_name'])
+                                 else 2 if key in adults else 1) for key,row in categories.items()}
+                sizes=dict.fromkeys(categories,0)
+                checkpoint=stage.checkpoint()
+                seen_preview=set();preview_done=False
+                skipped={'total':0,'by_cat':{}}
 
-            def ingest(rows,category=None):
-                nonlocal preview_done
-                batch=[]
-                batch_bytes=0
-                for raw in rows:
-                    try:
-                        normalized=list(_normalized(kind,raw,categories,adults,category))
-                    except InvalidArray:
-                        # Um item inválido isolado é descartado (limiar
-                        # conferido no fim do tipo); massa inválida falha.
-                        skipped['total']+=1
-                        if category is not None:
-                            skipped['by_cat'][category]=skipped['by_cat'].get(category,0)+1
-                        continue
-                    for key,ident,row in normalized:
-                        if preview_progress and not preview_done and visibility[key]==1 and not adult_metadata(row) and len(seen_preview)<40 and ident not in seen_preview:
-                            # Preview é vitrine, nunca pode derrubar a importação.
-                            try:
-                                accepted=preview_progress(kind,row['name'],categories[key]['category_name'],
-                                                 row.get('stream_icon') or row.get('cover'))
-                            except Exception:
-                                accepted=False;preview_done=True
-                            if accepted is not False:seen_preview.add(ident)
-                            if accepted=='full':preview_done=True
+                def ingest(rows,category=None):
+                    nonlocal preview_done
+                    batch=[]
+                    batch_bytes=0
+                    for raw in rows:
                         try:
-                            payload=pack(row)
-                            sort_fields=index_fields(row)
-                        except (TypeError,ValueError,UnicodeError,OverflowError,RecursionError):
+                            normalized=list(_normalized(kind,raw,categories,adults,category))
+                        except InvalidArray:
+                            # Um item inválido isolado é descartado (limiar
+                            # conferido no fim do tipo); massa inválida falha.
                             skipped['total']+=1
                             if category is not None:
                                 skipped['by_cat'][category]=skipped['by_cat'].get(category,0)+1
                             continue
-                        batch.append((key,ident,sort_fields,2 if visibility[key] and (adult_metadata(row) or any(k in adults for k in row.get('category_ids',[]))) else visibility[key],payload))
-                        batch_bytes+=len(payload)
-                        if len(batch)>=BATCH or batch_bytes>=BATCH_BYTES:
-                            skipped['total']+=stage.write(kind,sizes,batch) or 0
-                            if batch_progress:batch_progress(stage.total)
-                            check_time(self.clock())
-                            batch=[];batch_bytes=0
-                if batch:
-                    skipped['total']+=stage.write(kind,sizes,batch) or 0
-                    if batch_progress:batch_progress(stage.total)
+                        for key,ident,row in normalized:
+                            if preview_progress and not preview_done and visibility[key]==1 and not adult_metadata(row) and len(seen_preview)<40 and ident not in seen_preview:
+                                # Preview é vitrine, nunca pode derrubar a importação.
+                                try:
+                                    accepted=preview_progress(kind,row['name'],categories[key]['category_name'],
+                                                     row.get('stream_icon') or row.get('cover'))
+                                except Exception:
+                                    accepted=False;preview_done=True
+                                if accepted is not False:seen_preview.add(ident)
+                                if accepted=='full':preview_done=True
+                            try:
+                                payload=pack(row)
+                                sort_fields=index_fields(row)
+                            except (TypeError,ValueError,UnicodeError,OverflowError,RecursionError):
+                                skipped['total']+=1
+                                if category is not None:
+                                    skipped['by_cat'][category]=skipped['by_cat'].get(category,0)+1
+                                continue
+                            batch.append((key,ident,sort_fields,2 if visibility[key] and (adult_metadata(row) or any(k in adults for k in row.get('category_ids',[]))) else visibility[key],payload))
+                            batch_bytes+=len(payload)
+                            if len(batch)>=BATCH or batch_bytes>=BATCH_BYTES:
+                                skipped['total']+=stage.write(kind,sizes,batch) or 0
+                                if batch_progress:batch_progress(stage.total)
+                                check_time(self.clock())
+                                batch=[];batch_bytes=0
+                    if batch:
+                        skipped['total']+=stage.write(kind,sizes,batch) or 0
+                        if batch_progress:batch_progress(stage.total)
 
-            if not categories:
-                def empty(rows):
-                    # None é sentinela de registro descartado, não ausência:
-                    # qualquer linha (válida ou descartada) nega o vazio.
-                    for _row in rows:raise InvalidArray()
-                query(item_action,consume=empty)
-            else:
-                verified=False
-                def reset_bulk():
-                    stage.reset(kind,checkpoint)
-                    sizes.update(dict.fromkeys(categories,0))
-                    skipped['total']=0;skipped['by_cat']={}
+                if not categories:
+                    def empty(rows):
+                        # None é sentinela de registro descartado, não ausência:
+                        # qualquer linha (válida ou descartada) nega o vazio.
+                        for _row in rows:raise InvalidArray()
+                    query(item_action,consume=empty)
+                else:
+                    verified=False
+                    def reset_bulk():
+                        stage.reset(kind,checkpoint)
+                        sizes.update(dict.fromkeys(categories,0))
+                        skipped['total']=0;skipped['by_cat']={}
 
-                if all(total is not None for total in expected.values()):
-                    try:
-                        query(item_action,consume=ingest,optional_bulk=True,reset=reset_bulk)
-                        missing=sum(max(0,expected[key]-sizes[key]) for key in categories)
-                        verified=(all(sizes[key]<=expected[key] for key in categories)
-                                  and missing<=skipped['total']
-                                  and skipped['total']<=max(2,(sum(expected.values()))//200))
-                    except _UnsupportedBulk:
-                        pass
-                    if not verified:reset_bulk()
-                if not verified:
-                    prefer_m3u(len(categories))
-                    scoped_requests+=len(categories)
-                    for key in (sorted(categories,key=lambda k: visibility[k]!=1) if prioritize_home else categories):
-                        before_page=stage.checkpoint()
-                        def reset_page():
-                            stage.reset(kind,before_page,category=key)
-                            sizes[key]=0
-                            skipped['total']-=skipped['by_cat'].pop(key,0)
-                        query(item_action,category_id=key,consume=lambda rows:ingest(rows,key),reset=reset_page)
-                        if expected[key] is not None and not (
-                                expected[key]-skipped['by_cat'].get(key,0)<=sizes[key]<=expected[key]):
-                            raise CatalogSyncError('incomplete',stage='parse')
-            if skipped['total']>max(2,(sum(sizes.values())+skipped['total'])//200):
-                raise CatalogSyncError('incomplete',stage='parse')
-            counts[kind]=stage.total-checkpoint[1]
-            category_counts[kind]=sizes
-            for key,row in categories.items():row['stream_count']=sizes[key]
-            payload=pack(list(categories.values()))
-            stage.charge(payload)
-            pages[(category_action,())]=payload
-            if detail_progress:
-                detail_progress(dict(
-                    {('movies' if k=='movie' else k):value for k,value in counts.items()},
-                    categories=sum(map(len,category_counts.values())),total=sum(counts.values())))
-            if progress:progress(sum(counts.values()))
-        return PreparedXtream(counts,category_counts,pages,stage)
+                    if all(total is not None for total in expected.values()):
+                        try:
+                            query(item_action,consume=ingest,optional_bulk=True,reset=reset_bulk)
+                            missing=sum(max(0,expected[key]-sizes[key]) for key in categories)
+                            verified=(all(sizes[key]<=expected[key] for key in categories)
+                                      and missing<=skipped['total']
+                                      and skipped['total']<=max(2,(sum(expected.values()))//200))
+                        except _UnsupportedBulk:
+                            pass
+                        if not verified:reset_bulk()
+                    if not verified:
+                        prefer_m3u(len(categories))
+                        scoped_requests+=len(categories)
+                        for key in (sorted(categories,key=lambda k: visibility[k]!=1) if prioritize_home else categories):
+                            before_page=stage.checkpoint()
+                            def reset_page():
+                                stage.reset(kind,before_page,category=key)
+                                sizes[key]=0
+                                skipped['total']-=skipped['by_cat'].pop(key,0)
+                            query(item_action,category_id=key,consume=lambda rows:ingest(rows,key),reset=reset_page)
+                            if expected[key] is not None and not (
+                                    expected[key]-skipped['by_cat'].get(key,0)<=sizes[key]<=expected[key]):
+                                raise CatalogSyncError('incomplete',stage='xtream_'+kind)
+                if skipped['total']>max(2,(sum(sizes.values())+skipped['total'])//200):
+                    raise CatalogSyncError('incomplete',stage='xtream_'+kind)
+                counts[kind]=stage.total-checkpoint[1]
+                category_counts[kind]=sizes
+                for key,row in categories.items():row['stream_count']=sizes[key]
+                payload=pack(list(categories.values()))
+                stage.charge(payload)
+                pages[(category_action,())]=payload
+                if detail_progress:
+                    detail_progress(dict(
+                        {('movies' if k=='movie' else k):value for k,value in counts.items()},
+                        categories=sum(map(len,category_counts.values())),total=sum(counts.values())))
+                if progress:progress(sum(counts.values()))
+            except (CatalogSyncError,InvalidArray) as kind_error:
+                # Auth + itens de outros tipos publicam parcial (o chamador
+                # decide shrink/M3U); 429/cancelado/fast-path abortam na hora
+                # para não martelar o provedor nem perder o cooldown.
+                if (not partial_ok or isinstance(kind_error,CatalogSyncError) and
+                        (kind_error.code=='rate_limited' or kind_error.diagnostic in
+                         ('superseded','host_busy','m3u_stream_preferred'))):
+                    raise
+                if isinstance(kind_error,CatalogLimitError):
+                    kind_error=CatalogSyncError('capacity',diagnostic=kind_error.limit,
+                                                stage=getattr(kind_error,'stage',None) or 'xtream_'+kind)
+                elif isinstance(kind_error,InvalidArray):
+                    kind_error=CatalogSyncError('incomplete',stage=getattr(kind_error,'stage',None) or 'xtream_'+kind)
+                stage.reset(kind,checkpoint)
+                counts[kind]=0;category_counts[kind]={}
+                pages[(category_action,())]=pack([])
+                partial_errors.append(kind_error)
+                if detail_progress:
+                    detail_progress(dict(
+                        {('movies' if k=='movie' else k):value for k,value in counts.items()},
+                        categories=sum(map(len,category_counts.values())),total=sum(counts.values())))
+                if progress:progress(sum(counts.values()))
+        if partial_errors and not sum(counts.values()):
+            first=partial_errors[0]
+            first.counts=dict(counts)
+            raise first
+        return PreparedXtream(counts,category_counts,pages,stage,tuple(partial_errors))
 
 
 def migrate_snapshot(db):

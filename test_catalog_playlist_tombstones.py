@@ -149,7 +149,11 @@ class PlaylistTombstoneTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.jobs.store.import_stream(OWNER,io.BytesIO(m3u()),stage_only=True,
                     stage_guard=lambda c:self.jobs.require_primary_deletion_revision(c,OWNER,old))
-            with self.assertRaises(ValueError):self.jobs.enqueue(OWNER,URL)
+            # Readicionar do zero pelo painel enfileira (publicação reativa);
+            # a revisão excluída continua revogada até lá.
+            readd=self.jobs.enqueue(OWNER,URL)
+            self.assertEqual(readd['state'],'queued')
+            self.assertTrue(self.jobs.primary_removed(OWNER))
             with self.assertRaises(ValueError):
                 self.jobs.direct._cached(OWNER,'old',{'source':'legacy'},'get_live_categories')
             self.assertEqual(db.execute('SELECT playlist FROM devices').fetchone()[0],'[]')

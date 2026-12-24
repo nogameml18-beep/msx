@@ -260,12 +260,26 @@ class AndroidCloudUiTests(unittest.TestCase):
         self.assertEqual(denied.value.status,404)
         self.assertEqual(forbidden,[])
         form=page.locator('#wvAndroidEntryForm')
+        connects=[]
+        page.on('request',lambda req:connects.append(req.url)
+                if '/api/device/provider/connect' in req.url else None)
         form.get_by_label('Provedor',exact=True).fill('http://example.invalid:8080')
         form.get_by_label('Usuário',exact=True).fill('alice')
+        # Senha vazia: mensagem clara, sem tooltip, preservando
+        # provedor/usuário e focando a senha; nada é enviado.
+        form.get_by_role('button',name='Entrar',exact=True).click()
+        expect(form.get_by_role('status')).to_contain_text('Informe a senha da sua lista')
+        expect(form.get_by_label('Provedor',exact=True)).to_have_value('http://example.invalid:8080')
+        expect(form.get_by_label('Usuário',exact=True)).to_have_value('alice')
+        expect(form.get_by_label('Senha',exact=True)).to_be_focused()
+        self.assertEqual(connects,[])
         form.get_by_label('Senha',exact=True).fill('fixture')
         form.get_by_role('button',name='Entrar',exact=True).click()
-        expect(form.get_by_role('status')).to_contain_text('Este MAC ainda não está cadastrado no painel')
+        # Aparelho novo não exige pré-cadastro: DNS estranho é recusado
+        # com a causa verdadeira (usar o código do provedor).
+        expect(form.get_by_role('status')).to_contain_text('Informe o código do provedor')
         expect(form.get_by_label('Senha',exact=True)).to_have_value('')
+        expect(form.get_by_label('Usuário',exact=True)).to_have_value('alice')
         expect(page.locator('#catalog')).to_be_hidden()
         self.assertEqual(forbidden,[])
         self.assertIsNone(page.evaluate("localStorage.getItem('wv_device_token')"))
