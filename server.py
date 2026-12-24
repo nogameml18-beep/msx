@@ -15611,38 +15611,60 @@ class Handler(BaseHTTPRequestHandler):
 
     def file_upload_prepare(self,data,native=False):
         sid,identity=self._file_upload_session()
-        if set(data)-{'code','name','url','size','apply_on_device','mac_password','mac_passwords'}:
-            raise ValueError('Dados da importação inválidos.')
+        retry=('playlist' in data or 'job' in data)
+        allowed_keys={'code','apply_on_device','mac_password','mac_passwords'}
+        if retry:
+            if not native or set(data)-(allowed_keys|{'playlist','job'}):
+                raise ValueError('Dados da reimportação inválidos.')
+            owner,old_job=data.get('playlist'),data.get('job')
+            if not isinstance(owner,str) or not isinstance(old_job,str) or not re.fullmatch(r'[a-f0-9]{32}',old_job):
+                raise ValueError('Dados da reimportação inválidos.')
+            target=(owner,old_job)
+        else:
+            if set(data)-(allowed_keys|{'name','url','size'}):
+                raise ValueError('Dados da importação inválidos.')
+            target=None
         catalog=CATALOG_V3
         if not catalog:return self.send(503,{'error':'Catálogo indisponível'})
-        name=data.get('name')
-        if not isinstance(name,str) or not 1<=len(name.strip())<=80:
-            raise ValueError('Informe o nome da lista.')
-        name=name.strip()
-        url=data.get('url')
-        validate_url(url)
         apply=data.get('apply_on_device',False)
         if type(apply) is not bool:raise ValueError('Seleção inválida.')
         with connect() as db:
             code=operator_device_code(db,data.get('code',''))
-            marker=self._file_upload_authorize(db,code,identity,url)
+            if not self.client_access(identity,code,db):
+                raise PermissionError('Cliente não autorizado')
             self.require_mac_password(db,identity,code,data)
+            if target:
+                with catalog.store.connect() as media:
+                    name,url=catalog.panel_native_retry_source(media,code,*target)
+            else:
+                name=data.get('name')
+                if not isinstance(name,str) or not 1<=len(name.strip())<=80:
+                    raise ValueError('Informe o nome da lista.')
+                name=name.strip()
+                url=data.get('url')
+            validate_url(url)
+            marker=self._file_upload_authorize(db,code,identity,url)
             allowed=self._file_upload_origins(db,identity)
         self.require_api_rate('panel_activation',code)
         with catalog.store.connect() as db:
             choice=db.execute('SELECT playlist FROM device_playlist_choice WHERE device=?',(code,)).fetchone()
-            if db.execute('SELECT count(*) FROM device_playlists WHERE device=?',(code,)).fetchone()[0]>=10:
+            if not target and db.execute('SELECT count(*) FROM device_playlists WHERE device=?',(code,)).fetchone()[0]>=10:
                 raise ValueError('Limite de 10 listas adicionais por dispositivo')
         initial_choice=choice[0] if choice else None
         def complete(stream):
-            return self._publish_uploaded_catalog(catalog,stream,sid,code,identity,url,name,marker,allowed,apply,initial_choice)
+            return self._publish_uploaded_catalog(catalog,stream,sid,code,identity,url,name,marker,allowed,apply,initial_choice,target)
         if native:
-            # The grant authorizes only this URL, operator and target client.
-            # It never issues a device token or grants a license.
             if 'size' in data:raise ValueError('Tamanho não esperado.')
             def claim():
                 current=self._file_panel_identity(sid,identity)
                 with connect() as db:self._file_upload_authorize(db,code,current,url,marker)
+                if target:
+                    try:
+                        with catalog.store.connect() as db:
+                            if catalog.panel_native_retry_source(db,code,*target)[1]!=url:
+                                raise ValueError('Lista alterada.')
+                    except ValueError:
+                        raise PermissionError('Lista alterada ou excluída.') from None
                 access=secrets.token_urlsafe(32)
                 result=catalog_file_import.UPLOADS.create(catalog_file_import.native_sid(access),None,
                     Path(catalog.store.path).parent,complete,catalog.check_space,unknown=True,streaming=True)
@@ -15652,8 +15674,8 @@ class Handler(BaseHTTPRequestHandler):
             result=catalog_file_import.UPLOADS.create(sid,data.get('size'),Path(catalog.store.path).parent,complete,catalog.check_space)
         return self.send(201,result,headers={'Cache-Control':'private, no-store'})
 
-    def _publish_uploaded_catalog(self,catalog,stream,sid,code,identity,url,name,marker,allowed,apply,initial_choice):
-        owner=code+':'+secrets.token_hex(16)
+    def _publish_uploaded_catalog(self,catalog,stream,sid,code,identity,url,name,marker,allowed,apply,initial_choice,target=None):
+        owner=target[0] if target else code+':'+secrets.token_hex(16)
         staged=None
         used=set()
         epg=[]
@@ -15674,6 +15696,10 @@ class Handler(BaseHTTPRequestHandler):
                 current=check_identity()
                 with connect() as db:
                     self._file_upload_authorize(db,code,current,url,marker)
+                if target:
+                    with catalog.store.connect() as media:
+                        if catalog.panel_native_retry_source(media,code,*target)[1]!=url:
+                            raise catalog_file_import.UploadError('Lista alterada.')
                 catalog.check_space()
                 def validate_item(item):
                     if allowed is not None:
@@ -15695,16 +15721,28 @@ class Handler(BaseHTTPRequestHandler):
                     latest_allowed=self._file_upload_origins(db,current)
                     if latest_allowed is not None and not used.issubset(latest_allowed):
                         raise PermissionError('Autorização do servidor alterada.')
-                    if db.execute('SELECT count(*) FROM media.device_playlists WHERE device=?',(code,)).fetchone()[0]>=10:
+                    if target:
+                        if catalog.panel_native_retry_source(db,code,*target)[1]!=url:
+                            raise catalog_file_import.UploadError('Lista alterada.')
+                    elif db.execute('SELECT count(*) FROM media.device_playlists WHERE device=?',(code,)).fetchone()[0]>=10:
                         raise catalog_file_import.UploadError('Limite de 10 listas por dispositivo.')
                     row=db.execute("""SELECT storage_id FROM media.catalog_versions
                          WHERE owner=? AND id=? AND state='loading' AND count>0""",(owner,revision)).fetchone()
                     if not row:raise catalog_file_import.UploadError('Catálogo alterado.')
                     storage=row[0]
-                    db.execute('INSERT INTO media.device_playlists VALUES (?,?,?,?)',(owner,code,name,int(time.time())))
+                    if target:
+                        db.execute("UPDATE media.import_jobs SET state='ready',source='',count=?,message='',updated=? WHERE id=? AND owner=? AND state='failed'",
+                                   (staged['count'],int(time.time()),target[1],owner))
+                        db.execute('DELETE FROM media.catalog_panel_retry WHERE owner=?',(owner,))
+                        db.execute('DELETE FROM media.catalog_import_retry WHERE job=?',(target[1],))
+                        db.execute('DELETE FROM media.catalog_import_errors WHERE job=?',(target[1],))
+                        db.execute('DELETE FROM media.catalog_import_wait WHERE job=?',(target[1],))
+                        catalog._write_import_progress(db,target[1],'ready',published_revision=revision)
+                    else:
+                        db.execute('INSERT INTO media.device_playlists VALUES (?,?,?,?)',(owner,code,name,int(time.time())))
                     db.execute("UPDATE media.catalog_versions SET state='ready' WHERE storage_id=?",(storage,))
                     db.execute('INSERT INTO media.catalog_active VALUES (?,?)',(owner,storage))
-                    db.execute('INSERT INTO media.m3u_refresh_sources VALUES (?,?,?)',
+                    db.execute('INSERT INTO media.m3u_refresh_sources VALUES (?,?,?) ON CONFLICT(owner) DO UPDATE SET revision=excluded.revision,source=excluded.source',
                         (owner,revision,catalog.vault.seal(url,'m3u:'+owner+':'+revision)))
                     valid=[]
                     for guide in epg:

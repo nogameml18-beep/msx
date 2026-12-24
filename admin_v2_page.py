@@ -780,7 +780,9 @@ function bindPlaylistRows(d,list,alive,inline=false){
    (r.state==='failed'?'<p><small>'+esc((r.failure_reason||'Não foi possível validar a lista')+attemptedProfilesText(r))+'<span data-wait></span></small></p>':'')+
    '<div class="inline playlistActions">'+
    (inline?btn('Substituir URL','data-replace-playlist="'+i+'"')+(r.id!==d.code?btn('Renomear','data-rename-playlist="'+i+'"'):''):'')+
-   (r.state==='failed'&&r.retry_job_id?btn('Reimportar','data-retry-playlist="'+i+'" data-retry-until="'+
+   (r.state==='failed'&&r.can_native_retry&&r.retry_job_id?btn('Reimportar pelo Android','data-native-retry="'+i+'" data-retry-until="'+
+     (Date.now()+1000*Math.max(0,Math.min(86400,Number(r.retry_after_seconds)||0)))+'" disabled'):'')+
+    (r.state==='failed'&&r.retry_job_id?btn(r.can_native_retry?'Tentar pelo servidor':'Reimportar','data-retry-playlist="'+i+'" data-retry-until="'+
     (Date.now()+1000*Math.max(0,Math.min(86400,Number(r.retry_after_seconds)||0)))+'" disabled'):'')+
    (r.state==='failed'&&r.can_confirm_shrink&&r.retry_job_id?btn('Importar mesmo assim','data-confirm-shrink="'+i+'"'):'')+
    btn('Excluir','data-delete-playlist="'+i+'" aria-label="'+esc('Excluir '+(r.name||'lista'))+'"')+'</div></div>').join(''):
@@ -788,6 +790,13 @@ function bindPlaylistRows(d,list,alive,inline=false){
   for(const button of list.querySelectorAll('[data-replace-playlist]'))button.onclick=()=>editPlaylistSource(d,rows[Number(button.dataset.replacePlaylist)]);
   for(const button of list.querySelectorAll('[data-rename-playlist]'))button.onclick=()=>renameClientPlaylist(d,rows[Number(button.dataset.renamePlaylist)]);
   for(const button of list.querySelectorAll('[data-delete-playlist]'))button.onclick=()=>removeClientPlaylist(d,rows[Number(button.dataset.deletePlaylist)]);
+  for(const button of list.querySelectorAll('[data-native-retry]'))button.onclick=async()=>{
+   if(button.disabled)return;
+   const r=rows[Number(button.dataset.nativeRetry)];
+   button.dataset.sending='1';button.disabled=true;
+   try{await prepareNativeM3u(d,null,null,false,{playlist:r.id,job:r.retry_job_id})}
+   catch(err){tell(err.message);if(button.isConnected){button.dataset.sending='0';button.disabled=false}}
+  };
   for(const button of list.querySelectorAll('[data-retry-playlist]'))button.onclick=async()=>{
    if(button.disabled)return;
    const r=rows[Number(button.dataset.retryPlaylist)];
@@ -857,8 +866,8 @@ async function importLocalM3u(d,name,url,file,apply){
   throw err
  }
 }
-async function prepareNativeM3u(d,name,url,apply){
- const result=await api('catalog/file-url',{code:d.code,name,url,apply_on_device:apply});
+async function prepareNativeM3u(d,name,url,apply,retry=null){
+ const result=await api('catalog/file-url',{code:d.code,...(retry||{name,url}),apply_on_device:apply});
  const grant=result.grant;
  if(typeof grant!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(grant))throw Error('Autorização de leitura inválida.');
  // Only a one-time opaque capability goes into the Android intent, never
@@ -867,7 +876,7 @@ async function prepareNativeM3u(d,name,url,apply){
  setTimeout(function(){
   modal('Ler URL no aplicativo',
    '<p>O WhoVision vai buscar a URL pela conexão do Android e enviar o catálogo em blocos para o aparelho escolhido. Nenhum arquivo precisa ser selecionado.</p>'+
-   '<p class="subtle">Autorização de uso único por cinco minutos. Use a versão do aplicativo compatível com o leitor por URL.</p>'+
+   '<p class="subtle">Autorização de uso único por cinco minutos. Use o WhoVision Android 1.1.8 ou posterior. A lista existente será mantida se a leitura falhar.</p>'+
    '<a class="primary" id="nativeUrlIntent" style="display:block;padding:14px;text-align:center;border-radius:10px;background:#7040c5;color:white;font-weight:700" href="'+esc(intent)+'" rel="noreferrer">Abrir leitor WhoVision</a>'+
    '<p><button type="button" id="nativeUrlLists">Voltar às listas</button></p>','');
   $('nativeUrlLists').onclick=function(){if(!refreshDetailLists(d))managePlaylists(d);else $('operation').close()};

@@ -2452,8 +2452,32 @@ class CatalogJobs:
                     'failure_attempts':[],'can_confirm_shrink':False,
                     'failure_reason':_failure_reason('import_failed')}
         fields['can_confirm_shrink']=bool(fields['can_confirm_shrink'] and source)
+        fields['can_native_retry']=bool(fields.get('failure_http_status')==406 and source and not source.startswith('{')
+            and ':' in owner and not self._active(db,owner) and not self._removed_owner(db,owner))
         return dict(state='failed',retry_after_seconds=delay,
                     retry_job_id=job['id'] if source else None,**fields)
+
+    def panel_native_retry_source(self,db,device,owner,job):
+        """Only an empty additional M3U slot with an explicit saved URL.
+        Never reopen a deleted slot, an activation, a published catalog, or
+        a registered provider-login credential. No server fetching occurs.
+        """
+        if owner==device or self._removed_owner(db,owner):
+            raise ValueError('Lista não disponível para leitura no aplicativo.')
+        slot=db.execute('SELECT name FROM device_playlists WHERE device=? AND id=?',(device,owner)).fetchone()
+        latest=self._latest_job(db,owner)
+        if not slot or not latest or latest['id']!=job or latest['state']!='failed' or self._active(db,owner):
+            raise ValueError('A lista mudou; atualize a tela.')
+        if db.execute('SELECT 1 FROM catalog_activation_jobs WHERE job=?',(job,)).fetchone() or db.execute('SELECT 1 FROM catalog_readd_jobs WHERE job=?',(job,)).fetchone():
+            raise ValueError('Conclua a ativação pelo painel.')
+        if self._failure_fields(db,job).get('failure_http_status')!=406:
+            raise ValueError('A falha não aceita esta modalidade de leitura.')
+        source,url,delay=self._panel_retry_data(db,owner,job)
+        if not source or source!=url or source.startswith('{'):
+            raise ValueError('A URL original não está disponível.')
+        if delay:
+            raise ValueError('Aguarde o prazo de nova tentativa da lista.')
+        return slot['name'],url
 
     def retry_panel_import(self,db,device,owner,job,*,authorize_source,confirm_shrink=False):
         # The panel holds the license transaction, with catalog attached as

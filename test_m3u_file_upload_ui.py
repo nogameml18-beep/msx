@@ -64,4 +64,40 @@ class FileUploadPanelUI(unittest.TestCase):
             self.assertNotIn('secret-fixture',dialog.inner_html())
             browser.close()
 
+
+    def test_failed_row_native_retry_uses_saved_url_without_retyping(self):
+        import contextlib
+        from catalog_jobs import TemporaryCatalogError
+        origin=f'http://127.0.0.1:{self.http.server_port}'
+        with sync_playwright() as pw:
+            browser=pw.chromium.launch(args=['--no-sandbox'])
+            page=browser.new_page(viewport={'width':390,'height':844},has_touch=True)
+            d=page.request.post(origin+'/api/device/register',data={}).json()
+            page.goto(origin+'/admin')
+            page.locator('#email').fill('admin@example.invalid')
+            page.locator('#password').fill(server.PASSWORD)
+            page.locator('#loginForm button').click()
+            expect(page.locator('.metrics')).to_be_visible()
+            jobs=server.CATALOG_V3
+            url='https://example.invalid/list?username=fixture&password=secret-fixture'
+            job=jobs.add_playlist(d['code'],'Test',url)
+            @contextlib.contextmanager
+            def unavailable(_):
+                raise TemporaryCatalogError('fixture provider 406',406)
+                yield
+            from unittest.mock import patch
+            with patch.object(jobs,'opener',unavailable):self.assertTrue(jobs.process_one())
+            page.locator('[data-nav=clients]').click()
+            page.locator('[data-client-action=detail]').click()
+            retry=page.get_by_role('button',name='Reimportar pelo Android')
+            expect(retry).to_be_visible(timeout=10000)
+            retry.click()
+            dialog=page.locator('#operation')
+            link=dialog.locator('#nativeUrlIntent')
+            expect(link).to_be_visible(timeout=10000)
+            self.assertRegex(link.get_attribute('href'),r'^intent://m3u-import\?grant=[A-Za-z0-9_-]{43}#Intent;scheme=whovision;package=online.whovision.tv;end$')
+            self.assertNotIn('secret-fixture',dialog.inner_html())
+            browser.close()
+
 if __name__=='__main__':unittest.main()
+

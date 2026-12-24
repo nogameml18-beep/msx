@@ -124,4 +124,59 @@ class NativeUrlTests(unittest.TestCase):
         final=self.finish(info,len(FILE))
         self.assertEqual(final['state'],'failed')
         self.assertEqual(server.CATALOG_V3.playlist_rows(d['code']),[])
+
+    def failed_m3u(self,d,c):
+        import contextlib
+        from catalog_jobs import TemporaryCatalogError
+        url='https://example.invalid/list?username=fixture&password=secret-fixture'
+        jobs=server.CATALOG_V3
+        @contextlib.contextmanager
+        def unavailable(_):
+            raise TemporaryCatalogError('fixture provider 406',406)
+            yield
+        st,job,_=self.post('/api/admin/playlists',{'action':'add','code':d['code'],'name':'Test','url':url},c)
+        self.assertEqual(st,202,job)
+        with patch.object(jobs,'opener',unavailable):
+            self.assertTrue(jobs.process_one())
+        st,rows,_=self.post('/api/admin/playlists',{'action':'list','code':d['code']},c)
+        self.assertEqual(st,200,rows)
+        row=next(r for r in rows if r['id']==job['playlist'])
+        self.assertEqual(row['failure_http_status'],406,row)
+        self.assertTrue(row['can_native_retry'],row)
+        self.assertNotIn('secret-fixture',json.dumps(rows))
+        return job,url
+
+    def test_failed_url_reimport_reuses_exact_slot(self):
+        d,c=self.account()
+        job,url=self.failed_m3u(d,c)
+        args={'code':d['code'],'playlist':job['playlist'],'job':job['id'],'apply_on_device':True}
+        st,r,_=self.post(PANEL,args,c)
+        self.assertEqual(st,201,r)
+        self.assertNotIn('secret-fixture',json.dumps(r))
+        st,info,_=self.post(NATIVE+'open',{'grant':r['grant']})
+        self.assertEqual(st,201,info)
+        self.assertEqual(info['url'],url)
+        self.assertEqual(self.native_chunk(info,0,FILE)[0],200)
+        done=self.finish(info,len(FILE))
+        self.assertEqual(done['state'],'ready',done)
+        self.assertEqual(done['playlist'],job['playlist'])
+        st,rows,_=self.post('/api/admin/playlists',{'action':'list','code':d['code']},c)
+        self.assertEqual(len(rows),1,rows)
+        self.assertTrue(rows[0]['ready'])
+        self.assertEqual(rows[0]['state'],'ready')
+        self.assertIsNone(rows[0].get('retry_job_id'))
+        self.assertEqual(self.post(PANEL,args,c)[0],400)
+
+    def test_failed_url_grant_cannot_move_or_restore_deleted_slot(self):
+        d,c=self.account()
+        _,other,_=self.post('/api/device/register',{})
+        job,_=self.failed_m3u(d,c)
+        args={'code':d['code'],'playlist':job['playlist'],'job':job['id']}
+        self.assertEqual(self.post(PANEL,dict(args,code=other['code']),c)[0],400)
+        st,r,_=self.post(PANEL,args,c)
+        self.assertEqual(st,201,r)
+        self.assertEqual(self.post('/api/admin/playlists',{'action':'remove','code':d['code'],'playlist':job['playlist']},c)[0],200)
+        self.assertEqual(self.post(NATIVE+'open',{'grant':r['grant']})[0],403)
+        self.assertEqual(server.CATALOG_V3.playlist_rows(d['code']),[])
+
 if __name__=='__main__':unittest.main()
