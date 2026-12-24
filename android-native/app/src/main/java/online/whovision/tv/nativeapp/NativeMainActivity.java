@@ -121,12 +121,18 @@ public final class NativeMainActivity extends Activity {
     private final int heroWatchId=View.generateViewId(),heroInfoId=View.generateViewId(),heroHeartId=View.generateViewId();
     private final int[] heroDotIds=new int[12];private int activeNavId=View.NO_ID;
     {for(int i=0;i<heroDotIds.length;i++)heroDotIds[i]=View.generateViewId();}
-    private TextView clockView,titleClockView;
-    private final Runnable clockTick=new Runnable(){public void run(){
-        if(session!=null){String label=clockLabel();
-            if(clockView!=null)clockView.setText(label);
-            if(titleClockView!=null)titleClockView.setText(label);
-            main.postDelayed(this,15000);}}};
+    private TextView clockView,titleClockView,activationClockView;
+    private final Runnable clockTick=new Runnable(){public void run(){refreshClock();}};
+    private void refreshClock(){
+        main.removeCallbacks(clockTick);
+        String label=clockLabel();
+        if(clockView!=null)clockView.setText(label);
+        if(titleClockView!=null)titleClockView.setText(label);
+        if(activationClockView!=null)activationClockView.setText(label);
+        // Align to the next local minute, without touching the login fields.
+        if(foreground&&!isFinishing()&&(session!=null||activationClockView!=null))
+            main.postDelayed(clockTick,60000L-System.currentTimeMillis()%60000L+50L);
+    }
     private String clockLabel(){
         java.util.Locale pt=java.util.Locale.forLanguageTag("pt-BR");
         String time=new java.text.SimpleDateFormat("HH:mm",pt).format(new java.util.Date());
@@ -215,7 +221,7 @@ public final class NativeMainActivity extends Activity {
     private LinearLayout linear(int direction){LinearLayout l=new LinearLayout(this);l.setOrientation(direction);return l;}
     private void gap(LinearLayout l,int height){View g=new View(this);l.addView(g,new LinearLayout.LayoutParams(1,dp(height)));}
     private void padding(View v,int n){v.setPadding(dp(n),dp(n),dp(n),dp(n));}
-    private void buildRoot(){stopLivePages();releaseEmbeddedPreview();liveMiniPlayer=null;liveMiniStatus=null;liveMiniLogo=null;liveMiniFavorite=null;root=linear(LinearLayout.VERTICAL);root.setBackgroundColor(BG);
+    private void buildRoot(){main.removeCallbacks(clockTick);activationClockView=null;clockView=null;titleClockView=null;stopLivePages();releaseEmbeddedPreview();liveMiniPlayer=null;liveMiniStatus=null;liveMiniLogo=null;liveMiniFavorite=null;root=linear(LinearLayout.VERTICAL);root.setBackgroundColor(BG);
         // Home: arte do hero encosta no topo (só o inset da status
         // bar); o header flutua SOBRE a arte, sem empurrá-la.
         boolean homeHero=session!=null&&"home".equals(tab)&&!profilePickerVisible&&!entryVisible;
@@ -275,7 +281,7 @@ public final class NativeMainActivity extends Activity {
         mark.setSpan(new ForegroundColorSpan(PURPLE),3,9,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         logo.setText(mark);logo.setTypeface(Typeface.create("sans-serif-black",Typeface.BOLD_ITALIC));logo.setIncludeFontPadding(false);logo.setSingleLine(true);
         top.addView(logo,new LinearLayout.LayoutParams(0,-2,1));
-        TextView time=text(clockLabel(),18,0xffe6d5ff,true);time.setSingleLine(true);top.addView(time);
+        activationClockView=text(clockLabel(),18,0xffe6d5ff,true);activationClockView.setMaxLines(2);activationClockView.setGravity(Gravity.END);activationClockView.setContentDescription("Relógio e data da ativação");top.addView(activationClockView);refreshClock();
         box.addView(top);gap(box,18);
         LinearLayout sides=linear(wide?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);
         LinearLayout intro=linear(LinearLayout.VERTICAL);intro.addView(text("Vincule sua lista",wide?30:24,WHITE,true));gap(intro,12);
@@ -596,7 +602,7 @@ public final class NativeMainActivity extends Activity {
                 dp(NativeParity.headerClockWidthDp(widthDp(),tv)),dp(48));
             clockParams.rightMargin=dp(6);header.addView(clockView,clockParams);
         }
-        main.removeCallbacks(clockTick);main.postDelayed(clockTick,15000);
+        refreshClock();
         ImageButton global=iconButton("search","Buscar em todo o catálogo",false,this::globalSearchDialog);
         LinearLayout.LayoutParams searchParams=new LinearLayout.LayoutParams(dp(headerButton),dp(headerButton));
         searchParams.rightMargin=dp(8);header.addView(global,searchParams);
@@ -3807,8 +3813,8 @@ public final class NativeMainActivity extends Activity {
         if(collectionOpen){collectionOpen=false;showShell();load();return;}
         if(session!=null&&!query.isEmpty()){query="";after=0;pageStack.clear();showShell();load();return;}
         if(session!=null&&!tab.equals("home")){switchTab("home");return;}new AlertDialog.Builder(this).setMessage("Deseja sair do WhoVision?").setPositiveButton("Sair",(d,w)->finish()).setNegativeButton("Continuar",null).show();}
-    @Override protected void onResume(){super.onResume();foreground=true;if(nativeUpdater!=null)nativeUpdater.resume();
+    @Override protected void onResume(){super.onResume();foreground=true;refreshClock();if(nativeUpdater!=null)nativeUpdater.resume();
         if(session!=null&&(tab.equals("live")||tab.equals("sport"))&&liveMiniPlayer!=null&&livePreviewItem!=null)startEmbeddedPreview(livePreviewItem);if(session!=null&&profileChosen&&!profilePickerVisible&&!entryVisible)maybeShowExpiry(session);}
-    @Override protected void onPause(){foreground=false;releaseEmbeddedPreview();super.onPause();}
+    @Override protected void onPause(){foreground=false;main.removeCallbacks(clockTick);releaseEmbeddedPreview();super.onPause();}
     @Override protected void onDestroy(){closeSearch();searchIo.shutdownNow();if(nativeUpdater!=null)nativeUpdater.close();stopEntrySync();entryIo.shutdownNow();stopLivePages();releaseEmbeddedPreview();previewIo.shutdownNow();generation++;session=null;refreshingPlaylist=false;main.removeCallbacks(presenceTick);main.removeCallbacks(revalidateTick);main.removeCallbacks(activationPoll);main.removeCallbacks(clockTick);main.removeCallbacks(heroTick);io.shutdownNow();guideIo.shutdownNow();detailsIo.shutdownNow();artworkIo.shutdownNow();homeIo.shutdownNow();profileChoiceEpoch++;profileIo.shutdownNow();profileFetchIo.shutdownNow();catalogIo.shutdownNow();vodPageIo.shutdownNow();if(images!=null)images.close();super.onDestroy();}
 }
