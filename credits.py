@@ -224,14 +224,14 @@ def network(db, group=None):
             WHERE d.expires>CAST(strftime('%s','now') AS INTEGER) AND d.blocked=0 AND m.archived=0
             GROUP BY m.group_id) n ON n.group_id=a.group_id
         ORDER BY g.name COLLATE NOCASE""").fetchall()
-    if group is None:return [dict(r,hierarchy_label=hierarchy_label(r["parent_id"])) for r in rows]
+    if group is None:return [dict(r,hierarchy_label=hierarchy_label(r["parent_id"]),monthly_credits=r["balance"]) for r in rows]
     children={}
     for row in rows:children.setdefault(row["parent_id"],[]).append(row)
     result=[];seen={group};stack=list(reversed(children.get(group,[])))
     while stack:
         row=stack.pop();key=row["group_id"]
         if key in seen:continue
-        seen.add(key);item=dict(row,hierarchy_label=hierarchy_label(row["parent_id"]))
+        seen.add(key);item=dict(row,hierarchy_label=hierarchy_label(row["parent_id"]),monthly_credits=row["balance"])
         if item["parent_id"]!=group:item["phone"]=""
         result.append(item);stack.extend(reversed(children.get(key,[])))
     return result
@@ -239,6 +239,15 @@ def network(db, group=None):
 def balance(db, group):
     row = db.execute("SELECT balance_after FROM reseller_credit_ledger WHERE group_id=? ORDER BY id DESC LIMIT 1", (group,)).fetchone()
     return row[0] if row else 0
+
+def monthly_credits(db, group):
+    """Saldo de créditos mensais da revenda, preservado 1:1 do ledger existente.
+
+    O plano é só mensal de 30 dias: este saldo não é crédito anual, não
+    converte para a carteira pré-paga em dias e movimenta somente por
+    transferência/recolhimento auditado e idempotente.
+    """
+    return balance(db, group)
 
 def adjust(db, data, actor, now, *, event_type=None, device_code=None, customer_name=None, event_note=None):
     group, delta, request = data.get("group_id"), data.get("delta"), data.get("request_id")
@@ -274,7 +283,7 @@ def adjust(db, data, actor, now, *, event_type=None, device_code=None, customer_
     return {"ok": True, "id": cur.lastrowid, "balance": after, "replayed": False}
 
 def snapshot(db, group=None):
-    wallets = [dict(row,hierarchy_label=hierarchy_label(row["parent_id"]))
+    wallets = [dict(row,hierarchy_label=hierarchy_label(row["parent_id"]),monthly_credits=row["balance"])
         for row in db.execute("""SELECT a.group_id,g.name,a.enabled,p.parent_id,
         COALESCE(NULLIF(pf.brand_name,''),g.name) AS brand_name,
         COALESCE((SELECT l.balance_after FROM reseller_credit_ledger l
@@ -322,6 +331,7 @@ def operation(db, data, actor, now, reseller_group=None):
         if previous["fingerprint"]!=fingerprint:raise ValueError("Identificador já utilizado em outra operação")
         result=json.loads(previous["result"])
         result.pop("root_balance",None)
+        result.setdefault("monthly_credits",result.get("balance"))
         if reseller_group is None:result["unlimited"]=True
         return dict(result,replayed=True)
     request_used_elsewhere(db,request,"annual_credit_operations")
@@ -332,7 +342,19 @@ def operation(db, data, actor, now, reseller_group=None):
         if reseller_group is not None:
             adjust(db,dict(group_id=reseller_group,delta=-delta,request_id=key+"-parent",reason=reason),actor,now)
         result=adjust(db,dict(group_id=group,delta=delta,request_id=key,reason=reason),actor,now)
-        if reseller_group is not None:result["own_balance"]=balance(db,reseller_group)
+        if reseller_group is not None:
+            result["own_balance"]=balance(db,reseller_group)
+            result["own_monthly_credits"]=result["own_balance"]
+        result["monthly_credits"]=result["balance"]
+        # Auditoria da movimentação mensal, uma vez por operação (replay não
+        # audita de novo: retorna antes, pelo recibo idempotente acima).
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='reseller_audit'").fetchone():
+            label="Créditos mensais "+("adicionados: +" if delta>0 else "recolhidos: ")+str(delta)+" ("+reason+")"
+            db.execute("INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)",
+                       (group,actor,label,now))
+            if reseller_group is not None:
+                db.execute("INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)",
+                           (reseller_group,actor,"Créditos mensais "+("enviados: -" if delta>0 else "recebidos: +")+str(qty)+" ("+reason+")",now))
     else:
         row=db.execute("""SELECT d.expires,d.blocked,d.name,m.archived,m.group_id,m.category FROM devices d
             JOIN client_meta m ON m.code=d.code WHERE d.code=?""",(code,)).fetchone()

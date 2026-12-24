@@ -114,7 +114,7 @@ HTML = '''<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
 <label for="qty">Quantidade</label><input id="qty" type="number" min="1" max="1000000000" step="1" required>
 <label for="reason">Justificativa</label><input id="reason" minlength="3" maxlength="250" required>
 <button id="submit">Confirmar movimentação</button></form></section>
-<section class="panel" id="license" hidden><p><a href="/admin/monthly">Ativação mensal (30 dias, sem créditos anuais)</a></p><h2>Ativação / renovação anual</h2><p>1 crédito por TV. A validade ativa será prorrogada por 365 dias.</p><label for="device">Cliente atribuído</label><select id="device"></select>''' + M3U_FIELD + '''<button id="activate">Ativar / renovar com 1 crédito</button></section>
+<section class="panel" id="license" hidden><p><a href="/admin/monthly">Ativação mensal (30 dias)</a></p><h2>Ativação / renovação anual</h2><p>1 crédito por TV. A validade ativa será prorrogada por 365 dias.</p><label for="device">Cliente atribuído</label><select id="device"></select>''' + M3U_FIELD + '''<button id="activate">Ativar / renovar com 1 crédito</button></section>
 <section class="panel" id="entryPanel"><h2>Extrato recente</h2><div id="entries"></div></section>
 </main><script>
 const $=id=>document.getElementById(id);
@@ -195,7 +195,7 @@ function renderNetwork(){
   const row=node('article','','resellerCard'+(w.enabled?'':' suspended'));if(sort==='tree'&&depth){row.classList.add('treeIndent');row.style.marginLeft=Math.min(depth,4)*8+'px'}
   row.append(node('h3',w.name),node('div',w.email),node('small',(w.hierarchy_label||(w.parent_id==null?'Master':'Revenda'))+' de '+(w.parent_id===ownGroup&&ownGroup!==null?'você':names.get(w.parent_id)||'Administrador')),node('p',w.enabled?'● Conta ativa':'● Suspensa',w.enabled?'statusActive':'statusSuspended'),node('div','Modalidades: '+(w.annual_enabled&&w.monthly_enabled?'Anual e mensal':w.annual_enabled?'Anual':w.monthly_enabled?'Mensal':'Nenhuma')));
   if(w.provider_identity)row.append(node('div','Provedor: '+(w.provider_identity.alias||'nome a definir')+' · Código: '+w.provider_identity.code));
-  const stats=node('div','','resellerStats');for(const [label,val] of [['Anuais ativos',w.annual_active],['Mensais ativos',w.monthly_active],['Em teste',w.trial_active],['Total ativo',active(w)],['Créditos anuais',w.balance]]){const m=node('div','');m.append(node('strong',String(val)),node('small',label));stats.append(m)}row.append(stats);
+  const stats=node('div','','resellerStats');for(const [label,val] of [['Legados ativos',w.annual_active],['Mensais ativos',w.monthly_active],['Em teste',w.trial_active],['Total ativo',active(w)],['Créditos mensais',w.monthly_credits??w.balance]]){const m=node('div','');m.append(node('strong',String(val)),node('small',label));stats.append(m)}row.append(stats);
   if(w.other_active)row.append(node('small',w.other_active+' ativos sem plano definido'));
   row.append(node('p',w.total_clients+' TVs cadastradas · '+(children.get(w.group_id)||[]).length+' sub-revendas diretas'));if(w.monthly_enabled||w.monthly_limit!==null)row.append(node('small','Limite mensal da rede: '+(w.monthly_limit===null?'ilimitado':w.monthly_limit)));
   const actions=node('div','','resellerActions'),url='/admin/reseller?group_id='+encodeURIComponent(w.group_id);
@@ -577,7 +577,7 @@ async function show(index,filters){
    $('walletFilter').hidden=false;walletsLoaded=true;
   }
   applied=filters;page=data.page;pages=data.pages;
-  $('balance').textContent=data.unlimited?'Saldo do administrador: créditos ilimitados':'Saldo anual: '+data.balance+' créditos · Mensal: '+(data.monthly_day_wallet?.enabled?(data.monthly_day_wallet.available_days/30).toLocaleString('pt-BR',{maximumFractionDigits:6})+' créditos ('+data.monthly_day_wallet.available_days+' dias)':'Não habilitado');
+  $('balance').textContent=data.unlimited?'Saldo do administrador: créditos ilimitados':'Créditos mensais: '+data.balance+' · Pré-pago mensal: '+(data.monthly_day_wallet?.enabled?(data.monthly_day_wallet.available_days/30).toLocaleString('pt-BR',{maximumFractionDigits:6})+' créditos ('+data.monthly_day_wallet.available_days+' dias)':'Não habilitado');
   const entries=$('entries');entries.replaceChildren();
   for(const r of data.rows){
    const item=node('article','','entry'),line=node('div',''),dayEvent=r.amount_days!=null,amount=dayEvent?r.amount_days:r.amount;
@@ -585,8 +585,8 @@ async function show(index,filters){
    line.append(node('strong',labels[r.type]||'Movimentação'),node('strong',value,amount>0?'creditIn':amount<0?'creditOut':'muted'));item.append(line);
    item.append(node('p',[date.format(new Date(r.created_at*1000)),r.reseller_name||'Administração',r.device_mac,r.customer_name].filter(Boolean).join(' · '),'muted'));
    if(r.note)item.append(node('p',r.note));
-   if(r.balance_after_days!=null)item.append(node('p','Saldo mensal após: '+(r.balance_after_days/30).toLocaleString('pt-BR',{maximumFractionDigits:6})+' créditos ('+r.balance_after_days+' dias)'));
-   else if(r.balance_after!==null)item.append(node('p','Saldo anual após: '+r.balance_after+' créditos'));
+   if(r.balance_after_days!=null)item.append(node('p','Saldo pré-pago após: '+(r.balance_after_days/30).toLocaleString('pt-BR',{maximumFractionDigits:6})+' créditos ('+r.balance_after_days+' dias)'));
+   else if(r.balance_after!==null)item.append(node('p','Saldo mensal após: '+r.balance_after+' créditos'));
    entries.append(item);
   }
   $('pager').textContent='Página '+page+' de '+pages;
