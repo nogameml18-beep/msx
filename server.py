@@ -15823,11 +15823,12 @@ class BoundedHTTPServer(ThreadingHTTPServer):
         finally:self.release_connection()
 
 
-def home_candidates(catalog, owner, revision, mode, kind, *, tokenize=True, parental_filter=False, provider_artwork=False):
+def home_candidates(catalog, owner, revision, mode, kind, *, tokenize=True, parental_filter=False, provider_artwork=False, seed_only=False):
     from home_curator import article_art, home_selection, home_title_key, noisy_category, release_category
     if kind not in ('movie','series'):return []
     store=catalog.store
     if mode=='xtream':
+        if seed_only:return [] # never add provider requests to the cold path
         source=catalog.direct_source(owner)
         if not source or source[0]!=revision:raise ValueError('Lista alterada')
         return catalog.direct.home_candidates(owner,revision,source[1],kind,tokenize=tokenize,parental_filter=parental_filter,provider_artwork=provider_artwork)
@@ -15853,6 +15854,15 @@ def home_candidates(catalog, owner, revision, mode, kind, *, tokenize=True, pare
     # Query real category memberships before the global scan. A dominant
     # category cannot consume the whole sample with encodes or episodes.
     groups.sort(key=lambda g:(not release_category(g),noisy_category(g),-g['count'],g['category']))
+    if seed_only:
+        # The existing category index provides the first real grouped VOD
+        # cards without scanning every artless episode/encode in a large
+        # playlist. Full editorial selection follows in the same flight.
+        for group in groups[:4]:
+            page(category=group['category'])
+            if len({home_title_key(r) for r in candidates.values()})>=20:break
+        if not candidates and not groups:page(after=0)
+        return home_selection(candidates.values(),kind,relay_art=proxyable,include_without_art=True)
     for group in groups[:8]:
         category=group['category']
         page(category=category,has_art=True)
@@ -15909,6 +15919,11 @@ def home_background(catalog, owner, revision, mode, kind, *, parental_filter=Fal
     # Home ranking uses only the active list. TMDB must never be fetched merely
     # for popularity ranks when the list already supplies its own artwork.
     return home_candidates(catalog,owner,revision,mode,kind,tokenize=False,parental_filter=parental_filter,provider_artwork=True), None
+
+def home_initial_slice(catalog,owner,revision,mode,kind):
+    return home_candidates(catalog,owner,revision,mode,kind,tokenize=False,
+                           parental_filter=True,provider_artwork=True,seed_only=True)
+
 
 def opening_home(catalog,device,owner,revision,mode,kind):
     rows,ttl=home_background(catalog,owner,revision,mode,kind,parental_filter=True)
@@ -21005,7 +21020,8 @@ class Handler(BaseHTTPRequestHandler):
                         catalog=CATALOG_V3
                         items,cache,refreshing=HOME_CACHE.request(
                             (owner,revision,mode+':family' if parental_filter else mode,kind),
-                            lambda:home_background(catalog,owner,revision,mode,kind,parental_filter=parental_filter),wait=.085)
+                            lambda:home_background(catalog,owner,revision,mode,kind,parental_filter=parental_filter),wait=.085,
+                            seed=(lambda:home_initial_slice(catalog,owner,revision,mode,kind)) if mode=='m3u' else None)
                         result=[]
                         for item in items:
                             item=dict(item)
@@ -21449,7 +21465,8 @@ class Handler(BaseHTTPRequestHandler):
                             catalog.warm_playlist_guide(owner,revision)
                             for kind in ('movie','series'):
                                 warm,_,_=HOME_CACHE.request((owner,revision,mode+':family',kind),
-                                    lambda kind=kind,device=r['code']:opening_home(catalog,device,owner,revision,mode,kind))
+                                    lambda kind=kind,device=r['code']:opening_home(catalog,device,owner,revision,mode,kind),
+                                    seed=(lambda kind=kind:home_initial_slice(catalog,owner,revision,mode,kind)) if mode=='m3u' else None)
                                 if warm:
                                     with suppress(Exception):warm_home_posters(catalog,r['code'],owner,revision,kind,warm)
                     elif r['playlist']=='[]' and not catalog.playlist_rows(r['code']) and not catalog.primary_removed(r['code']):

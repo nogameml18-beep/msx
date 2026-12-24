@@ -98,6 +98,17 @@ class LivePipelineTests(unittest.TestCase):
             result=unittest.TestResult();case.run(result)
             self.assertTrue(result.wasSuccessful(),str(result.errors+result.failures))
 
+    def test_home_seed_and_curated_ranking_http_regressions(self):
+        from test_premium_home_backend import PremiumHomeHttpTests
+        from test_home_snapshot import HomeSnapshotTest
+        for case in (
+            HomeSnapshotTest('test_initial_slice_is_transient_and_full_result_replaces_it'),
+            PremiumHomeHttpTests('test_cold_m3u_home_serves_authorized_seed_while_full_ranking_is_busy'),
+            PremiumHomeHttpTests('test_home_real_image_shelves_no_tmdb_or_live'),
+        ):
+            result=unittest.TestResult();case.run(result)
+            self.assertTrue(result.wasSuccessful(),str(result.errors+result.failures))
+
     def test_authorization_predicate_is_not_quoted_inside_sql(self):
         import ast
         for filename in ('server.py','movie_favorites.py'):

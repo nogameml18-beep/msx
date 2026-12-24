@@ -160,6 +160,40 @@ class PremiumHomeHttpTests(unittest.TestCase):
             if body['shelves']['hero_candidates'] or time.monotonic()>=until:return body
             time.sleep(.08)
 
+    def test_cold_m3u_home_serves_authorized_seed_while_full_ranking_is_busy(self):
+        import threading
+        import server
+        manifest=['#EXTM3U']
+        for kind,group in (('movie','Filmes Lançamentos'),('series','Séries Lançamentos')):
+            for n in range(20):
+                manifest.extend([f'#EXTINF:-1 group-title="{group}" tvg-logo="https://covers.example.org/{kind}/{n}.jpg",Fixture {kind} {n}',
+                    f'https://provider.example/{kind}/fixture/sample/{n}.mp4'])
+        manifest.extend(['#EXTINF:-1 group-title="Ao Vivo",Live fixture','https://provider.example/live/fixture/sample/100.ts',
+                         '#EXTINF:-1 group-title="Adultos",Restricted fixture','https://provider.example/movie/fixture/sample/101.mp4'])
+        params=self.activate('\n'.join(manifest)+'\n')
+        release=threading.Event()
+        original=server.home_background
+        def blocked(*args,**kwargs):
+            if not release.wait(5):raise AssertionError('full ranking did not release')
+            return original(*args,**kwargs)
+        try:
+            with patch.object(server,'home_background',side_effect=blocked):
+                for kind in ('movie','series'):
+                    start=time.monotonic()
+                    body={}
+                    while time.monotonic()-start<1.5:
+                        status,body,_=self.post('/api/device/catalog/home',dict(params,kind=kind))
+                        self.assertEqual(status,200)
+                        if body['shelves']['top']:break
+                        time.sleep(.05)
+                    self.assertEqual(len(body['shelves']['top']),10)
+                    self.assertTrue(body['refreshing'])
+                    self.assertTrue(all(item['kind']==kind and not item.get('adult') for item in body['items']))
+                    self.assertNotIn('Restricted fixture',json.dumps(body))
+                    self.assertNotIn('Live fixture',json.dumps(body))
+        finally:
+            release.set()
+
     def test_home_real_image_shelves_no_tmdb_or_live(self):
         import server
         manifest=['#EXTM3U']
