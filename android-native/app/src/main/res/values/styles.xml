@@ -1,11 +1,24 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Framework theme only; API 22 Fire OS 5 does not need AppCompat. -->
-    <style name="WVNativeTheme" parent="@android:style/Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#0D0817</item>
+    <!-- Dark launch/starting window and consistent native dialog surfaces, API22+. -->
+    <style name="WVNativeThemeBase" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#09090E</item>
+        <item name="android:colorBackground">#09090E</item>
         <item name="android:colorAccent">#BA8AFF</item>
-        <item name="android:statusBarColor">#0D0817</item>
-        <item name="android:navigationBarColor">#0D0817</item>
+        <item name="android:statusBarColor">#09090E</item>
+        <item name="android:navigationBarColor">#09090E</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
         <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:windowIsTranslucent">false</item>
+        <item name="android:alertDialogTheme">@style/WVNativeAlert</item>
+    </style>
+    <style name="WVNativeTheme" parent="@style/WVNativeThemeBase"/>
+    <style name="WVNativeAlert" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:windowBackground">@drawable/wv_dialog_panel</item>
+        <item name="android:colorBackground">#191422</item>
+        <item name="android:colorAccent">#BA8AFF</item>
+        <item name="android:textColorPrimary">#F8F5FF</item>
+        <item name="android:textColorSecondary">#C8BED8</item>
     </style>
 </resources>

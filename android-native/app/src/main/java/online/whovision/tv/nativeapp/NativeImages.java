@@ -38,6 +38,7 @@ final class NativeImages {
 
     private final File cache;
     private final ThreadPoolExecutor io,visibleIo;
+    private final java.util.concurrent.ConcurrentHashMap<String,java.util.concurrent.FutureTask<Bitmap>> flights=new java.util.concurrent.ConcurrentHashMap<>();
     private final LruCache<String, Bitmap> ram;
     private final NativeArtwork.FailureMemo failures=new NativeArtwork.FailureMemo();
     private final int decodeWidth, decodeHeight;
@@ -52,14 +53,14 @@ final class NativeImages {
             || Runtime.getRuntime().maxMemory() <= 128L * 1024L * 1024L;
         decodeWidth = lowRam ? 500 : 780;
         decodeHeight = lowRam ? 750 : 1170;
-        int workers = lowRam ? 2 : 6;diskLimit=(lowRam?96L:256L)*1024*1024;
-        int visibleWorkers=lowRam?2:5;
+        int workers = lowRam ? 2 : 3;diskLimit=(lowRam?96L:256L)*1024*1024;
+        int visibleWorkers=lowRam?2:6;
         visibleIo=new ThreadPoolExecutor(visibleWorkers,visibleWorkers,0,TimeUnit.MILLISECONDS,new ArrayBlockingQueue<>(256),new ThreadPoolExecutor.DiscardOldestPolicy());
         // Warm-up must queue every cover of the page/home, not silently
         // discard past a tiny queue: deep bounded queue, oldest scope
         // jobs are dropped on scope switch instead.
         io = new ThreadPoolExecutor(workers, workers, 0, TimeUnit.MILLISECONDS,
-            new ArrayBlockingQueue<>(2048), new ThreadPoolExecutor.DiscardOldestPolicy());
+            new ArrayBlockingQueue<>(192), new ThreadPoolExecutor.DiscardOldestPolicy());
         ram = new LruCache<String, Bitmap>((lowRam ? 12 : 36) * 1024 * 1024) {
             @Override protected int sizeOf(String key, Bitmap bitmap) { return bitmap.getByteCount(); }
         };
@@ -161,7 +162,7 @@ final class NativeImages {
                 if(scope!=active||target.get()==null)return;
                 String key=hash(scope.hash+"|"+src),failureKey=key+"|"+String.valueOf(role);
                 if(failures.isFailed(failureKey,System.currentTimeMillis()))continue;
-                Bitmap bitmap=ram.get(key);if(bitmap==null)bitmap=load(key,src,scope);
+                Bitmap bitmap=ram.get(key);if(bitmap==null)bitmap=loadShared(key,src,scope);
                 if(bitmap==null||(role!=null&&!NativeArtwork.acceptable(role,bitmap.getWidth(),bitmap.getHeight()))){
                     if(scope==active)failures.markFailed(failureKey,System.currentTimeMillis());continue;}
                 synchronized(this){if(scope!=active)return;ram.put(key,bitmap);if(!stable.isEmpty())ram.put(stable,bitmap);}
@@ -190,7 +191,7 @@ final class NativeImages {
             if (ram.get(key) != null) continue;
             io.execute(() -> {
                 if (scope != active) return;
-                Bitmap bitmap = load(key, src, scope);
+                Bitmap bitmap = loadShared(key, src, scope);
                 synchronized (this) {
                     if (bitmap != null && scope == active) ram.put(key, bitmap);
                 }
@@ -208,12 +209,19 @@ final class NativeImages {
         for(String src:urls){
             String key=hash(scope.hash+"|"+src);if(ram.get(key)!=null){success.incrementAndGet();done.countDown();continue;}
             if(BuildConfig.DEBUG&&testArtwork!=null&&src.contains("/wv_fixture_")){Bitmap b=testArtwork.draw(src);if(b!=null&&scope==active){ram.put(key,b);success.incrementAndGet();}done.countDown();continue;}
-            try{visibleIo.execute(()->{try{if(scope!=active)return;Bitmap b=load(key,src,scope);if(b!=null&&scope==active){ram.put(key,b);success.incrementAndGet();}}finally{done.countDown();}});}catch(java.util.concurrent.RejectedExecutionException ignored){done.countDown();}
+            try{visibleIo.execute(()->{try{if(scope!=active)return;Bitmap b=loadShared(key,src,scope);if(b!=null&&scope==active){ram.put(key,b);success.incrementAndGet();}}finally{done.countDown();}});}catch(java.util.concurrent.RejectedExecutionException ignored){done.countDown();}
         }
         try{done.await(Math.max(1,budgetMs),java.util.concurrent.TimeUnit.MILLISECONDS);}catch(InterruptedException interrupted){Thread.currentThread().interrupt();}
         return success.get();
     }
 
+    /** Visible and prefetch workers share one network/decode per scoped URL. */
+    private Bitmap loadShared(String key,String src,Scope scope){
+        if(scope!=active||Thread.currentThread().isInterrupted())return null;Bitmap cached=ram.get(key);if(cached!=null)return cached;
+        java.util.concurrent.FutureTask<Bitmap> mine=new java.util.concurrent.FutureTask<>(()->{Bitmap value=load(key,src,scope);if(value!=null&&scope==active)ram.put(key,value);return value;});
+        java.util.concurrent.FutureTask<Bitmap> existing=flights.putIfAbsent(key,mine);java.util.concurrent.FutureTask<Bitmap> task=existing==null?mine:existing;
+        try{if(existing==null)mine.run();return task.get();}catch(InterruptedException e){Thread.currentThread().interrupt();return null;}catch(Exception ignored){return null;}finally{if(existing==null)flights.remove(key,mine);}
+    }
     private Bitmap load(String key, String src, Scope scope) {
         File f = new File(cache, key);
         byte[] data = null;

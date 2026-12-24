@@ -108,9 +108,11 @@ public final class NativeUiSmokeTest {
             String kind=b.optString("kind");
             JSONArray groups=new JSONArray().put(NativeApi.json("id","ação|test","name","Ação","count",12,"cat_key","chave-categoria"));
             for(int i=1;i<=23;i++)groups.put(NativeApi.json("id","category"+i,"name","Categoria teste "+i,"count",12,"cat_key","chave"+i));
-            chosenCategory=b.optString("category","");
+            String category=b.optString("category","");int offset=b.optInt("offset",0);if(offset==0)chosenCategory=category;
+            if(category.isEmpty()&&offset==12)return NativeApi.json("total",16,"catalog_total",288,"categories",groups,"next",14,"items",new JSONArray().put(row(kind,13,("movie".equals(kind)?"Filme":"Série")+" de teste 13")).put(row(kind,14,("movie".equals(kind)?"Filme":"Série")+" de teste 14")));
+            if(category.isEmpty()&&offset==14)return NativeApi.json("total",16,"catalog_total",288,"categories",groups,"items",new JSONArray().put(row(kind,15,("movie".equals(kind)?"Filme":"Série")+" de teste 15")).put(row(kind,16,("movie".equals(kind)?"Filme":"Série")+" de teste 16")));
             JSONArray items=rows(kind);if("series".equals(kind)){JSONObject missing=items.optJSONObject(0);missing.remove("thumb");missing.remove("backdrop");missing.put("poster_source","none");missing.put("artwork_pending",true);}
-            return NativeApi.json("total",12,"catalog_total",288,"categories",groups,"items",items);
+            return NativeApi.json("total",category.isEmpty()?16:12,"catalog_total",288,"categories",groups,"items",items,"next",category.isEmpty()?12:null);
         }
         if(path.equals("/api/device/catalog/summary"))return NativeApi.json("groups",new JSONArray().put(NativeApi.json("kind","live","id","ação|test","name","Ação","count",12,"cat_key","chave-categoria")).put(NativeApi.json("kind","live","id","esportes","name","Futebol e esportes","count",1,"cat_key","esportes-real")));
         if(path.equals("/api/device/catalog/page")){if("esportes".equals(b.optString("category")))return NativeApi.json("count",1,"items",new JSONArray().put(row("live",42,"Canal esportivo de teste")));if(b.optInt("after",0)==12)return NativeApi.json("total",14,"count",2,"items",new JSONArray().put(row("live",101,"Canal de teste 1 HD")).put(row("live",13,"Canal de teste 13")));JSONArray first=rows("live");first.put(0,row("live",1,"Canal de teste 1 UHD"));return NativeApi.json("total",14,"count",12,"next",12,"items",first);}
@@ -230,6 +232,8 @@ public final class NativeUiSmokeTest {
 
     private NativeHeroSwipe findHero(View v){if(v instanceof NativeHeroSwipe)return (NativeHeroSwipe)v;if(v instanceof ViewGroup){ViewGroup group=(ViewGroup)v;for(int i=0;i<group.getChildCount();i++){NativeHeroSwipe h=findHero(group.getChildAt(i));if(h!=null)return h;}}return null;}
     @Test public void authorizedNativeJourney() {
+        // The opening window has a dark background before Activity content is drawn.
+        android.util.TypedValue splash=new android.util.TypedValue();instrumentation.runOnMainSync(()->{int attr=android.os.Build.VERSION.SDK_INT>=31?android.R.attr.windowSplashScreenBackground:android.R.attr.windowBackground;assertTrue(activity.getTheme().resolveAttribute(attr,splash,true));assertEquals(0xff09090e,splash.data);});
         // On startup the actual cloud profile dialog appears from fixture.
         String expectedShape=InstrumentationRegistry.getArguments().getString("wvExpectedShape","");
         boolean pickerReady=ui.wait(Until.hasObject(By.text("Quem está assistindo?")),24000);
@@ -265,6 +269,12 @@ public final class NativeUiSmokeTest {
         }else clickText("Filmes");
         assertTrue("Film grid not rendered",ui.wait(Until.hasObject(By.text("Filme de teste 1")),12000));
         assertGrid();
+        assertFalse("Movie catalog hides global header",ui.hasObject(By.desc("Configurações")));
+        assertFalse("No explicit previous/next buttons",ui.hasObject(By.text("Próxima →"))||ui.hasObject(By.text("← Anterior")));
+        final int[] continuous={0};long pageDeadline=android.os.SystemClock.elapsedRealtime()+10000;
+        do{instrumentation.runOnMainSync(()->{GridView g=findGrid(activity.getWindow().getDecorView());if(g!=null){continuous[0]=g.getCount();if(continuous[0]>=14&&continuous[0]<16)g.setSelection(continuous[0]-1);}});if(continuous[0]>=16)break;android.os.SystemClock.sleep(90);}while(android.os.SystemClock.elapsedRealtime()<pageDeadline);
+        assertEquals("Continuous catalog loads all real cursor chunks",16,continuous[0]);
+        instrumentation.runOnMainSync(()->{GridView g=findGrid(activity.getWindow().getDecorView());if(g!=null)g.setSelection(0);});
         screenshot("films");
         if(remoteDevice()){
             instrumentation.runOnMainSync(()->{
@@ -320,12 +330,12 @@ public final class NativeUiSmokeTest {
         ui.pressBack();
         activateTab("Séries");
         assertTrue("Series grid not rendered",ui.wait(Until.hasObject(By.text("Série de teste 1")),12000));
-        assertGrid();
+        assertGrid();assertFalse("Series hides global header",ui.hasObject(By.desc("Configurações")));assertFalse(ui.hasObject(By.text("Próxima →")));
         long artDeadline=android.os.SystemClock.elapsedRealtime()+7000;while(artworkRequests.get()==0&&android.os.SystemClock.elapsedRealtime()<artDeadline)android.os.SystemClock.sleep(100);
         assertTrue("A capa faltante da série usa a rota dedicada em vez de detalhes completos",artworkRequests.get()>0);
         screenshot("series");
         activateTab("Ao vivo");
-        assertTrue("Live grid not rendered",ui.wait(Until.hasObject(By.text("Canal de teste 1")),12000));
+        assertTrue("Live grid not rendered",ui.wait(Until.hasObject(By.text("Canal de teste 1")),12000));assertFalse("Live tab hides global header",ui.hasObject(By.desc("Configurações")));
         long until=android.os.SystemClock.elapsedRealtime()+10000;final int[] liveCount={0};
         do{instrumentation.runOnMainSync(()->{GridView g=findGrid(activity.getWindow().getDecorView());if(g!=null)liveCount[0]=g.getCount();});if(liveCount[0]==13)break;android.os.SystemClock.sleep(100);}while(android.os.SystemClock.elapsedRealtime()<until);
         assertEquals("All live pages, one row for both quality sources",13,liveCount[0]);

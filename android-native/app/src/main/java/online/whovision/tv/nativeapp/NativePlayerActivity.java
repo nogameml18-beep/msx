@@ -1755,41 +1755,32 @@ public final class NativePlayerActivity extends Activity {
             }).setNegativeButton("Voltar",null)
             .setOnDismissListener(d->showOsd()).show();
     }
+    private void diagnosticFact(LinearLayout parent,String key,String value){
+        if(value==null||value.trim().isEmpty())return;
+        LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);row.setGravity(Gravity.CENTER_VERTICAL);row.setPadding(dp(12),dp(9),dp(12),dp(9));row.setBackground(shape(0xff211a30,10,0xff3e3150));
+        row.addView(label(key,tv?14:13,0xffbfb3d1,false),new LinearLayout.LayoutParams(0,-2,1));
+        TextView detail=label(value,tv?16:14,Color.WHITE,true);detail.setGravity(Gravity.END);detail.setMaxLines(2);row.addView(detail,new LinearLayout.LayoutParams(0,-2,1.25f));
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(5);parent.addView(row,lp);
+    }
     private void diagnosticDialog(){
-        StringBuilder body=new StringBuilder();
-        body.append("Tipo: ").append(live?"Ao vivo":"Filme/série").append('\n');
-        body.append("Aspecto: ").append(aspectLabel()).append('\n');
+        android.app.Dialog dialog=new android.app.Dialog(this);dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+        LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);panel.setPadding(dp(18),dp(14),dp(18),dp(14));panel.setBackground(shape(0xff181320,18,0xff604582));
+        panel.addView(label("Diagnóstico",tv?24:22,Color.WHITE,true));
+        panel.addView(label("Informações reais da transmissão · WhoVision Media3",12,0xffbfb3d1,false));
+        ScrollView scroll=hiddenScroll();LinearLayout rows=new LinearLayout(this);rows.setOrientation(LinearLayout.VERTICAL);rows.setPadding(0,dp(10),0,dp(4));scroll.addView(rows);panel.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        String state=player==null?"Iniciando":player.getPlaybackState()==Player.STATE_READY?"Pronto"+(player.getPlayWhenReady()?" · reproduzindo":" · pausado"):player.getPlaybackState()==Player.STATE_BUFFERING?"Carregando":player.getPlaybackState()==Player.STATE_ENDED?"Terminado":"Iniciando";
+        TextView badge=label(state,15,player!=null&&player.getPlaybackState()==Player.STATE_READY?0xff91e7ad:0xffdbc3f7,true);badge.setPadding(dp(12),dp(9),dp(12),dp(9));badge.setBackground(shape(0xff292039,14,0xff7555a3));rows.addView(badge,new LinearLayout.LayoutParams(-1,-2));
+        diagnosticFact(rows,"Tipo",live?"Ao vivo":"Filme / série");diagnosticFact(rows,"Aspecto",aspectLabel());
         if(player!=null){
-            String state=player.getPlaybackState()==Player.STATE_READY?"Pronto"
-                :player.getPlaybackState()==Player.STATE_BUFFERING?"Carregando"
-                :player.getPlaybackState()==Player.STATE_ENDED?"Terminado":"Iniciando";
-            body.append("Estado: ").append(state)
-                .append(player.getPlayWhenReady()?" · tocando":" · pausado").append('\n');
-            VideoSize size=player.getVideoSize();
-            if(size.width>0)body.append("Vídeo: ").append(size.width).append('×')
-                .append(size.height).append('\n');
-            Format video=player.getVideoFormat();
-            if(video!=null){
-                if(video.codecs!=null)body.append("Codec: ").append(video.codecs).append('\n');
-                if(video.bitrate>0)body.append("Bitrate: ")
-                    .append(Math.round(video.bitrate/1000f)).append(" kbps\n");
-                if(video.frameRate>0)body.append("Quadros: ")
-                    .append(Math.round(video.frameRate)).append(" fps\n");
-            }
-            Format audio=player.getAudioFormat();
-            if(audio!=null&&audio.language!=null)
-                body.append("Áudio: ").append(audio.language).append('\n');
-            body.append("Buffer: ")
-                .append(Math.max(0,player.getTotalBufferedDuration()/1000))
-                .append(" s\n");
-            if(!live&&player.getDuration()>0)body.append("Posição: ")
-                .append(clock(player.getCurrentPosition())).append(" / ")
-                .append(clock(player.getDuration())).append('\n');
+            VideoSize size=player.getVideoSize();if(size.width>0&&size.height>0)diagnosticFact(rows,"Vídeo",size.width+" × "+size.height);
+            Format video=player.getVideoFormat();if(video!=null){diagnosticFact(rows,"Codec",video.codecs);if(video.bitrate>0)diagnosticFact(rows,"Bitrate",Math.round(video.bitrate/1000f)+" kbps");if(video.frameRate>0)diagnosticFact(rows,"Quadros",Math.round(video.frameRate)+" fps");}
+            Format audio=player.getAudioFormat();if(audio!=null){diagnosticFact(rows,"Áudio",audio.language);diagnosticFact(rows,"Codec de áudio",audio.codecs);}
+            diagnosticFact(rows,"Buffer",Math.max(0,player.getTotalBufferedDuration()/1000)+" s");
+            if(!live&&player.getDuration()>0)diagnosticFact(rows,"Posição",clock(player.getCurrentPosition())+" / "+clock(player.getDuration()));
         }
-        new AlertDialog.Builder(this).setTitle("Diagnóstico")
-            .setMessage(body.toString().trim())
-            .setPositiveButton("Fechar",null)
-            .setOnDismissListener(d->showOsd()).show();
+        Button close=action("Fechar",true,dialog::dismiss);panel.addView(close,new LinearLayout.LayoutParams(-1,dp(48)));dialog.setContentView(panel);dialog.setOnDismissListener(d->showOsd());dialog.show();
+        if(dialog.getWindow()!=null){dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);dialog.getWindow().setLayout(Math.min(dp(620),getResources().getDisplayMetrics().widthPixels-dp(32)),Math.min(dp(460),getResources().getDisplayMetrics().heightPixels-dp(28)));}
+        if(tv)close.requestFocus();
     }
 
     private boolean isTv() {
