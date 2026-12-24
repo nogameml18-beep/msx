@@ -211,18 +211,15 @@ final class NativeParity {
             && allowedArt != null && !allowedArt.isEmpty();
     }
 
-    // ---- Navigation: 6 destinations, all visible, never a cut label ----
-    /** Início/Ao vivo/Filmes/Séries/Minha lista/Futebol (Frente A,
-     *  layout do zero): os 6 destinos ficam SEMPRE visíveis, sem faixa
-     *  rolável que esconde Futebol/Minha lista fora da tela. Mobile:
-     *  barra inferior fixa com 6 colunas iguais (ícone sobre rótulo);
-     *  "Minha lista" quebra em duas linhas ("Minha"/"lista") em vez de
-     *  cortar, e a área do rótulo tem altura fixa para os ícones
-     *  alinharem. TV: mesma fileira no topo, ícone+rótulo numa linha,
-     *  cadeia D-pad esquerda/direita explícita. Geometria: root com
-     *  14dp de cada lado + container da nav com 2dp de cada lado, sem
-     *  margens entre itens (o pill ativo é o único fundo). */
-    static final int NAV_COUNT = 6;
+    // ---- Navigation: 5 destinations, all visible, never a cut label ----
+    /** Captura de referência: Início/Ao vivo/Filmes/Séries/Futebol sempre
+     *  visíveis na barra inferior (mobile) ou na fileira do topo
+     *  sobre o hero (TV). "Minha lista" saiu da barra: continua aba
+     *  real pelo avatar e pelas Configurações. Só o destino ativo
+     *  ganha o pill roxo. Geometria: root com 14dp de cada lado +
+     *  container da nav com 2dp de cada lado, sem margens entre
+     *  itens. */
+    static final int NAV_COUNT = 5;
     static int navItemWidthDp(int widthDp, boolean tv) {
         return Math.max(0, (widthDp - 28 - 4) / NAV_COUNT);
     }
@@ -233,25 +230,22 @@ final class NativeParity {
         if (tv) return 15;
         return widthDp >= 700 ? 12 : widthDp >= 380 ? 11 : 10;
     }
-    /** Display label: only "Minha lista" wraps (mobile), never cuts. */
+    /** Display label: single line, never cut ("Futebol" é o maior). */
     static String navDisplayLabel(String label, boolean tv) {
-        if (!tv && "Minha lista".equals(label)) return "Minha\nlista";
         return label == null ? "" : label;
     }
-    /** Conservative fit check for the longest single word on mobile
-     *  ("Futebol", 7 glyphs; "Minha"/"lista" have 5) and the longest
-     *  full label on TV ("Minha lista" + icon). 0.62em average glyph
-     *  for bold Roboto + padding. */
+    /** Conservative fit check for the longest label ("Futebol",
+     *  7 glyphs; on TV plus icon). 0.62em average glyph for bold
+     *  Roboto + padding. */
     static boolean navLabelFits(int widthDp, boolean tv) {
         int labelSp = navLabelSp(widthDp, tv);
-        double needed = (tv ? "Minha lista".length() : "Futebol".length())
-            * labelSp * 0.62 + 4;
+        double needed = "Futebol".length() * labelSp * 0.62 + 4;
         if (tv) needed += 22; // icon + gap on the same line
         return needed <= navItemWidthDp(widthDp, tv);
     }
     /** The nav never scrolls: every destination is on screen. */
     static boolean navScrollable(int widthDp, boolean tv) { return false; }
-    /** All 6 items fit the inner width with a real touch target. */
+    /** All 5 items fit the inner width with a real touch target. */
     static boolean navAllVisible(int widthDp, boolean tv) {
         return NAV_COUNT * navItemWidthDp(widthDp, tv) <= widthDp - 28
             && navItemWidthDp(widthDp, tv) >= 44;
@@ -284,33 +278,31 @@ final class NativeParity {
         return total <= widthDp - 28;
     }
 
-    // ---- Hero geometry: full-bleed, arte inteira, copy sem sobreposição ----
-    /** Hero height: portrait phone ~1.08x width (backdrop 16:9 inteiro
-     *  sobre o degradê da marca, título/ações na faixa inferior);
-     *  landscape/TV bounded by screen height so the first rail peeks
-     *  below the fold instead of the hero eating the whole screen. */
+    // ---- Hero geometry: full-bleed do topo até o Continuar ----
+    /** Hero height: no celular retrato a arte ocupa do topo até o
+     *  Continuar aparecer logo abaixo (~0.74 da altura, título/ações/
+     *  dots na faixa inferior sobre o scrim); deitado/TV limitado
+     *  pela altura para a primeira rail espiar sem comer a tela. */
     static int heroHeightDp(int widthDp, int heightDp, boolean tv) {
         if (tv) {
-            int byHeight = heightDp > 0 ? (int) Math.round(heightDp * 0.66) : 400;
-            return Math.max(300, Math.min(430, byHeight));
+            int byHeight = heightDp > 0 ? (int) Math.round(heightDp * 0.78) : 460;
+            return Math.max(340, Math.min(620, byHeight));
         }
         if (heightDp > 0 && widthDp > heightDp) { // celular deitado
-            return Math.max(290, Math.min(400, (int) Math.round(heightDp * 0.82)));
+            return Math.max(290, Math.min(400, (int) Math.round(heightDp * 0.86)));
         }
-        int byWidth = (int) Math.round(widthDp * 1.08);
-        int capped = Math.max(340, Math.min(470, byWidth));
+        int byWidth = (int) Math.round(widthDp * 1.5);
+        int capped = Math.max(400, Math.min(600, byWidth));
         if (heightDp > 0) capped = Math.min(capped,
-            Math.max(330, (int) Math.round(heightDp * 0.60)));
+            Math.max(380, (int) Math.round(heightDp * 0.74)));
         return capped;
     }
 
-    /** Hero art box: 16:9 pela largura, ancorada no topo do hero e
-     *  nunca mais alta que o hero. Backdrop 16:9 preenche a largura
-     *  inteiro (sem crop); capa 2:3 fica inteira e centrada na caixa.
-     *  No retrato sobra faixa de degrade abaixo para titulo/acoes. */
+    /** Caixa da arte do hero: full-bleed, a altura inteira do hero
+     *  (backdrop preenche; capa 2:3 de reserva fica inteira dentro
+     *  dela via FIT_CENTER no chamador, sem recorte). */
     static int heroArtHeightDp(int widthDp, int heightDp, boolean tv) {
-        int byWidth = (int) Math.round(Math.max(widthDp, 280) * 9.0 / 16.0);
-        return Math.min(byWidth, heroHeightDp(widthDp, heightDp, tv));
+        return heroHeightDp(widthDp, heightDp, tv);
     }
 
     // ---- Details synopsis: never an infinite "carregando" ----
@@ -450,18 +442,24 @@ final class NativeParity {
     }
 
     // ---- Hero carousel (real Top 10 / hero_candidates only) ----
-    /** Badge from the real rank; rank 0 = hero candidate outside the
-     *  Top 10, labelled only by kind. Never "da semana": the backend
-     *  ranking is editorial/recency, not a weekly views count. */
+    /** Badge da captura a partir do rank real do Top 10 ("TOP 1 DA
+     *  SEMANA"); rank 0 = candidato fora do Top 10, sem badge — o
+     *  chip Filme/Série ao lado é quem rotula o tipo. */
     static String heroBadge(int rank, boolean series) {
-        String kind = series ? "Série" : "Filme";
-        return rank >= 1 && rank <= 10 ? "TOP " + rank + " · " + kind : kind;
+        return rank >= 1 && rank <= 10 ? "TOP " + rank + " DA SEMANA" : "";
     }
     /** Next carousel index with wrap-around; -1 when empty. */
     static int heroNext(int current, int count, int delta) {
         if (count <= 0) return -1;
         int next = (current + delta) % count;
         return next < 0 ? next + count : next;
+    }
+    /** Swipe horizontal no hero: esquerda avança (+1), direita volta
+     *  (-1); gesto curto ou predominantemente vertical não troca
+     *  (a rolagem da página continua dona do gesto). */
+    static int heroSwipeDelta(double dxDp, double dyDp) {
+        if (Math.abs(dxDp) < 56 || Math.abs(dxDp) <= Math.abs(dyDp)) return 0;
+        return dxDp < 0 ? 1 : -1;
     }
 
     // ---- Continue watching labels (real progress only) ----

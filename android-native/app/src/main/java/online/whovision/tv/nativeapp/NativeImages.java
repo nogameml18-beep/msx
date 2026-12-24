@@ -32,7 +32,8 @@ final class NativeImages {
     private final File cache;
     private final ThreadPoolExecutor io;
     private final LruCache<String, Bitmap> ram;
-    private final int decodeWidth, decodeHeight;
+    private final boolean lowRam;
+    private final NativeArtwork.FailureMemo failures = new NativeArtwork.FailureMemo();
     private volatile Scope active;
     private boolean closed;
 
@@ -40,10 +41,8 @@ final class NativeImages {
         cache = new File(context.getCacheDir(), "wv-native-art");
         cache.mkdirs();
         ActivityManager manager = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
-        boolean lowRam = (manager != null && manager.isLowRamDevice())
+        lowRam = (manager != null && manager.isLowRamDevice())
             || Runtime.getRuntime().maxMemory() <= 128L * 1024L * 1024L;
-        decodeWidth = lowRam ? 500 : 780;
-        decodeHeight = lowRam ? 750 : 1170;
         int workers = lowRam ? 2 : 4;
         // Warm-up must queue every cover of the page/home, not silently
         // discard past a tiny queue: deep bounded queue, oldest scope
@@ -63,6 +62,7 @@ final class NativeImages {
         // Each scope switch gets a unique object even if A -> B -> A, so
         // a stale in-flight request cannot paint or repopulate the new cache.
         active = new Scope(marker);
+        failures.clear();
         ram.evictAll();
         io.getQueue().clear();
         synchronized (FILE_LOCK) {
@@ -78,6 +78,7 @@ final class NativeImages {
 
     synchronized void clear() {
         active = null;
+        failures.clear();
         ram.evictAll();
         io.getQueue().clear();
         synchronized (FILE_LOCK) { eraseDisk(); }
@@ -94,9 +95,16 @@ final class NativeImages {
         io.shutdownNow();
     }
 
-    static String allowed(String candidate) {
+    static String allowed(String candidate) { return allowed(candidate, false); }
+
+    /** Allowlist unchanged (scoped artwork ticket or TMDB CDN); the
+     *  TMDB size segment is normalized to the slot so a w185 poster /
+     *  w780 backdrop is not shown blurry and an "original" does not
+     *  blow the byte cap and vanish. Same real file, right size. */
+    static String allowed(String candidate, boolean wide) {
         try {
-            if (candidate == null || candidate.length() > 2048) return "";
+            if (candidate == null || candidate.length() > 2048
+                || NativeArtwork.isPlaceholder(candidate)) return "";
             if (candidate.startsWith("/api/device/artwork-thumb/")) candidate = NativeApi.ORIGIN + candidate;
             URI uri = new URI(candidate);
             if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getRawUserInfo() != null
@@ -107,59 +115,120 @@ final class NativeImages {
             if ("tv.whovision.online".equalsIgnoreCase(uri.getHost())
                 && path.matches("/api/device/artwork-thumb/[A-Za-z0-9_-]{32}")) return uri.toString();
             if ("image.tmdb.org".equalsIgnoreCase(uri.getHost())
-                && path.matches("/t/p/(?:w[0-9]{2,4}|original)/[A-Za-z0-9_.-]{3,150}")) return uri.toString();
+                && path.matches("/t/p/(?:w[0-9]{2,4}|original)/[A-Za-z0-9_.-]{3,150}"))
+                return NativeArtwork.tmdbSized(uri.toString(), wide);
         } catch (Exception ignored) {}
         return "";
     }
 
     void show(ImageView image, String candidate) {
-        String src = allowed(candidate);
+        show(image, java.util.Collections.singletonList(candidate),
+            NativeArtwork.Role.POSTER);
+    }
+
+    /**
+     * Show the first real candidate that actually loads and fits the
+     * role. A broken URL, a placeholder, a tiny image or an episode
+     * still in a poster slot falls through to the next real source
+     * (backdrop -> poster whole, poster -> next alias/TMDB complement)
+     * instead of leaving a blank/displaced card. A RAM hit anywhere in
+     * the chain paints instantly, so a known-broken first source never
+     * delays the working fallback on hero/rail rebuilds.
+     */
+    void show(ImageView image, java.util.List<String> chain, NativeArtwork.Role role) {
         Scope scope = active;
-        String key = scope == null ? "" : hash(scope.hash + "|" + src);
-        image.setTag(key);
+        java.util.List<String> sources = sources(chain, role);
+        String tag = scope == null ? "" : hash(scope.hash + "|" + role + "|" + sources);
+        image.setTag(tag);
         image.setImageDrawable(null);
-        if (scope == null || src.isEmpty()) return;
-        Bitmap known = ram.get(key);
-        if (known != null && scope == active) {
-            image.setImageBitmap(known);
-            return;
+        if (scope == null || sources.isEmpty()) return;
+        for (String src : sources) {
+            Bitmap known = ram.get(ramKey(scope, role, src));
+            if (known != null && scope == active) {
+                image.setImageBitmap(known);
+                return;
+            }
         }
         WeakReference<ImageView> target = new WeakReference<>(image);
         io.execute(() -> {
             if (scope != active || target.get() == null) return;
-            Bitmap bitmap = load(key, src, scope);
-            synchronized (this) {
-                if (bitmap == null || scope != active) return;
-                ram.put(key, bitmap);
-            }
+            Bitmap bitmap = resolve(sources, role, scope);
+            if (bitmap == null || scope != active) return;
             ImageView current = target.get();
             if (current != null) current.post(() -> {
                 ImageView view = target.get();
-                if (view != null && key.equals(view.getTag()) && scope == active) view.setImageBitmap(bitmap);
+                if (view != null && tag.equals(view.getTag()) && scope == active)
+                    view.setImageBitmap(bitmap);
             });
         });
     }
 
-    /** Queue every cover (deduped) so the next open is instant. */
-    void warm(java.util.List<String> candidates) {
+    /** Queue every cover chain (deduped) so the next open is instant.
+     *  One job per title walks its chain until a real source loads,
+     *  warming the fallback too when the first source is broken. */
+    void warmChains(java.util.List<java.util.List<String>> chains, NativeArtwork.Role role) {
         Scope scope = active;
-        if (scope == null || candidates == null) return;
-        for (String candidate : NativeParity.warmupOrder(candidates)) {
-            String src = allowed(candidate);
-            if (src.isEmpty()) continue;
-            String key = hash(scope.hash + "|" + src);
-            if (ram.get(key) != null) continue;
+        if (scope == null || chains == null) return;
+        java.util.Set<String> seen = new java.util.LinkedHashSet<>();
+        for (java.util.List<String> chain : chains) {
+            java.util.List<String> sources = sources(chain, role);
+            if (sources.isEmpty() || !seen.add(sources.toString())) continue;
+            boolean warm = false;
+            for (String src : sources)
+                if (ram.get(ramKey(scope, role, src)) != null) { warm = true; break; }
+            if (warm) continue;
             io.execute(() -> {
-                if (scope != active) return;
-                Bitmap bitmap = load(key, src, scope);
-                synchronized (this) {
-                    if (bitmap != null && scope == active) ram.put(key, bitmap);
-                }
+                if (scope == active) resolve(sources, role, scope);
             });
         }
     }
 
-    private Bitmap load(String key, String src, Scope scope) {
+    void warm(java.util.List<String> candidates) {
+        if (candidates == null) return;
+        java.util.List<java.util.List<String>> chains = new java.util.ArrayList<>();
+        for (String candidate : NativeParity.warmupOrder(candidates))
+            chains.add(java.util.Collections.singletonList(candidate));
+        warmChains(chains, NativeArtwork.Role.POSTER);
+    }
+
+    private java.util.List<String> sources(java.util.List<String> chain,
+                                           NativeArtwork.Role role) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        if (chain != null) for (String candidate : chain) {
+            String src = allowed(candidate, role == NativeArtwork.Role.BACKDROP);
+            if (!src.isEmpty() && !out.contains(src)) out.add(src);
+        }
+        return out;
+    }
+
+    private String ramKey(Scope scope, NativeArtwork.Role role, String src) {
+        return hash(scope.hash + "|" + role + "|" + src);
+    }
+
+    private Bitmap resolve(java.util.List<String> sources, NativeArtwork.Role role,
+                           Scope scope) {
+        long now = System.currentTimeMillis();
+        for (String src : sources) {
+            if (scope != active || Thread.currentThread().isInterrupted()) return null;
+            String key = ramKey(scope, role, src);
+            Bitmap known = ram.get(key);
+            if (known != null) return known;
+            if (failures.isFailed(key, now)) continue;
+            Bitmap bitmap = load(hash(scope.hash + "|" + src), src, scope, role);
+            if (bitmap != null) {
+                synchronized (this) {
+                    if (scope == active) ram.put(key, bitmap);
+                }
+                return scope == active ? bitmap : null;
+            }
+            // Broken/rejected source: remember briefly and try the
+            // next real candidate in this same pass.
+            failures.markFailed(key, System.currentTimeMillis());
+        }
+        return null;
+    }
+
+    private Bitmap load(String key, String src, Scope scope, NativeArtwork.Role role) {
         File f = new File(cache, key);
         byte[] data = null;
         synchronized (FILE_LOCK) {
@@ -172,8 +241,13 @@ final class NativeImages {
             }
         }
         if (data != null) {
-            Bitmap cached = decode(data);
+            boolean[] rejected = {false};
+            Bitmap cached = decode(data, role, rejected);
             if (cached != null) return cached;
+            // Valid image, wrong shape/size for this role: the same
+            // bytes may serve another role, and re-downloading them
+            // changes nothing. Only undecodable bytes are evicted.
+            if (rejected[0]) return null;
             synchronized (FILE_LOCK) {
                 if (scope == active && scope.hash.equals(readMarker())) f.delete();
             }
@@ -191,7 +265,7 @@ final class NativeImages {
                 data = read(connection.getInputStream());
             } finally { connection.disconnect(); }
             if (scope != active) return null;
-            Bitmap bitmap = decode(data);
+            Bitmap bitmap = decode(data, role, new boolean[1]);
             if (bitmap != null) {
                 synchronized (FILE_LOCK) {
                     if (scope == active && scope.hash.equals(readMarker()) && !f.exists()) {
@@ -205,19 +279,20 @@ final class NativeImages {
         } catch (Exception ignored) { return null; }
     }
 
-    private Bitmap decode(byte[] data) {
+    private Bitmap decode(byte[] data, NativeArtwork.Role role, boolean[] rejected) {
         try {
             BitmapFactory.Options options = new BitmapFactory.Options();
             options.inJustDecodeBounds = true;
             BitmapFactory.decodeByteArray(data, 0, data.length, options);
             if (options.outWidth <= 0 || options.outHeight <= 0
                 || (long) options.outWidth * options.outHeight > MAX_PIXELS) return null;
-            options.inSampleSize = 1;
-            // Halve only while the result still meets the target size, so
-            // a cover is never decoded below display quality.
-            while (options.outWidth / (options.inSampleSize * 2) >= decodeWidth
-                && options.outHeight / (options.inSampleSize * 2) >= decodeHeight)
-                options.inSampleSize *= 2;
+            if (!NativeArtwork.acceptable(role, options.outWidth, options.outHeight)) {
+                rejected[0] = true;
+                return null;
+            }
+            int[] target = NativeArtwork.decodeTarget(role, lowRam);
+            options.inSampleSize = NativeArtwork.sampleSize(
+                options.outWidth, options.outHeight, target[0], target[1]);
             options.inJustDecodeBounds = false;
             return BitmapFactory.decodeByteArray(data, 0, data.length, options);
         } catch (RuntimeException | OutOfMemoryError ignored) { return null; }

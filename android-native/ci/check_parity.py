@@ -71,7 +71,7 @@ check("continueCardVisible" in main and "enrichContinue" in main,
       "Continuar so com capa/titulo reais (nunca card preto vazio)")
 check("navStacked" in main and "navLabelFits" in parity
       and "navAllVisible" in parity and "navDisplayLabel" in main,
-      "nav 6 destinos sempre visiveis sem rolagem, Minha lista em 2 linhas")
+      "nav 5 destinos sempre visiveis sem rolagem (Minha lista via avatar)")
 check("DETAILS_TIMEOUT_MS" in main and "Tentar carregar a sinopse" in main
       and "detailsIo" in main,
       "detalhes premium com timeout+retry, sem carregando infinito")
@@ -87,7 +87,8 @@ check("clipRect" in rank and "rankColumnDp" in main
       "numero vazado em coluna reservada e clipada, sem invadir capa/titulo")
 
 # Capas inteiras 2:3 sem crop, aquecidas, cache/qualidade
-check("CENTER_CROP" not in main + poster + player, "nenhuma capa com crop")
+check(main.count("CENTER_CROP") == 1 and "CENTER_CROP" not in poster + player,
+      "so o backdrop do hero preenche full-bleed; capa nunca recorta")
 check("FIT_CENTER" in poster, "capa inteira FIT_CENTER")
 check("posterHeight" in poster, "capa 2:3")
 check("void warm(" in images and "warmArt" in main, "aquecimento de capas")
@@ -123,12 +124,14 @@ check("liveSecondaryLabel" in main and "liveGuideDialog" in main
       and "addGuideSections" in main and "epgDayLabel" in parity
       and "Hoje" in parity and "Amanhã" in parity,
       "Ao Vivo titulo uma vez e programacao agrupada por dia da lista")
-# Frente A: nav 6 destinos sempre visiveis (sem faixa rolavel),
-# barra inferior fixa mobile / topo D-pad TV, header sem corte
-check('"mylist"' in main and '"Minha lista"' in main and "NAV_COUNT = 6" in parity
+# Home captura MaxPro: nav 5 destinos (Minha lista via avatar/
+# config), barra inferior mobile / topo D-pad TV sobre o hero,
+# header logo/busca/avatar SOBRE a arte (sem faixa empurrando)
+check('"mylist"' in main and '"Minha lista"' in main and "NAV_COUNT = 5" in parity
       and "navAllVisible" in parity and "headerFits" in parity
-      and "heroHeightDp" in main,
-      "nav 6 destinos visiveis, header logo/relogio/busca/config/avatar sem corte")
+      and "heroArtHeightDp" in main and "overlay" in main
+      and '"home","live","movie","series","sport"' in main,
+      "nav 5 destinos, header sobre o hero, Minha lista via avatar")
 check("globalSearchDialog" in main and "Configurações" in main
       and "Trocar perfil" in main and "clockTick" in main and "clockLabel" in main
       and "avatarMenu" in main and "headerClockWidthDp" in parity,
@@ -137,8 +140,10 @@ check("⧉ Copiar" in main and "haveAccess.setNextFocusRightId" in main
       and "IME_ACTION_DONE" in main,
       "login MAC chip com copiar visivel, rodape no D-pad, IME proximo/pronto")
 check("heroArtHeightDp" in main and "heroArtHeightDp" in parity
-      and '"▶  Assistir"' in main and "Ver temporadas\"" not in main,
-      "hero arte inteira ancorada no topo, Assistir destaque filme e serie")
+      and '"▶  Assistir"' in main and "Ver temporadas\"" not in main
+      and "DA SEMANA" in parity and "heroSwipeDelta" in main
+      and "heroSwipeDelta" in parity,
+      "hero full-bleed topo-Continuar, badge TOP N DA SEMANA, swipe, Assistir")
 check('"_season"' in main and '"season",season' in main
       and '"episode".equals(item.optString("kind"))' in main,
       "continuar episodio com T:E real do progresso, identidade preservada")

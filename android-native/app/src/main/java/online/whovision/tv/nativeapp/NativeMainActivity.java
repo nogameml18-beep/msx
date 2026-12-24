@@ -99,11 +99,16 @@ public final class NativeMainActivity extends Activity {
     // panel linking + activation opens the app by itself, fields intact.
     private final Runnable activationPoll=new Runnable(){public void run(){if(session==null&&activationVisible&&!busy&&!isFinishing())connect(false,true);}};private GridView grid;private JSONArray data=new JSONArray();
     private boolean collectionOpen=false;private JSONObject livePreviewItem;private TextView livePreviewGuide,livePreviewNext,livePreviewTitle,livePreviewCategory;private ImageView livePreviewArt;private android.widget.ProgressBar livePreviewBar;private Button livePreviewWatch;private JSONArray liveGuideRows=new JSONArray();private JSONArray liveGuideDays=new JSONArray();
-    // Nav: reference 5 destinations in order + Minha
-    // lista as a real tab; mobile strip scrolls horizontally with
-    // fixed-width icon+label items, TV row on top with D-pad chain.
-    private final String[] tabs={"home","live","movie","series","mylist","sport"};private final String[] labels={"Início","Ao vivo","Filmes","Séries","Minha lista","Futebol"};
-    private final String[] tabIcons={"⌂","▶","▣","☰","♥","⚽"};
+    // Nav inferior (captura de referência): 5 destinos fixos
+    // Início/Ao vivo/Filmes/Séries/Futebol, ativo em pill roxo.
+    // "Minha lista" continua aba real, acessível pelo avatar e
+    // pelas Configurações — não ocupa a barra.
+    private final String[] tabs={"home","live","movie","series","sport"};private final String[] labels={"Início","Ao vivo","Filmes","Séries","Futebol"};
+    private final String[] tabIcons={"⌂","▶","▣","☰","⚽"};
+    // IDs estáveis p/ cadeia D-pad header/nav <-> hero (TV).
+    private final int heroWatchId=View.generateViewId(),heroInfoId=View.generateViewId(),heroHeartId=View.generateViewId();
+    private final int[] heroDotIds=new int[8];private int activeNavId=View.NO_ID;
+    {for(int i=0;i<heroDotIds.length;i++)heroDotIds[i]=View.generateViewId();}
     private TextView clockView,titleClockView;
     private final Runnable clockTick=new Runnable(){public void run(){
         if(session!=null){String label=clockLabel();
@@ -170,7 +175,14 @@ public final class NativeMainActivity extends Activity {
     private LinearLayout linear(int direction){LinearLayout l=new LinearLayout(this);l.setOrientation(direction);return l;}
     private void gap(LinearLayout l,int height){View g=new View(this);l.addView(g,new LinearLayout.LayoutParams(1,dp(height)));}
     private void padding(View v,int n){v.setPadding(dp(n),dp(n),dp(n),dp(n));}
-    private void buildRoot(){root=linear(LinearLayout.VERTICAL);root.setBackgroundColor(BG);root.setPadding(dp(14),dp(12),dp(14),dp(10));root.setOnApplyWindowInsetsListener((v,insets)->{v.setPadding(dp(14)+insets.getSystemWindowInsetLeft(),dp(12)+insets.getSystemWindowInsetTop(),dp(14)+insets.getSystemWindowInsetRight(),dp(10)+insets.getSystemWindowInsetBottom());return insets;});setContentView(root);root.requestApplyInsets();}
+    private void buildRoot(){root=linear(LinearLayout.VERTICAL);root.setBackgroundColor(BG);
+        // Home: arte do hero encosta no topo (só o inset da status
+        // bar); o header flutua SOBRE a arte, sem empurrá-la.
+        boolean homeHero=session!=null&&"home".equals(tab)&&!profilePickerVisible;
+        int topPad=homeHero?0:12;
+        root.setPadding(dp(14),dp(topPad),dp(14),dp(10));
+        root.setOnApplyWindowInsetsListener((v,insets)->{v.setPadding(dp(14)+insets.getSystemWindowInsetLeft(),dp(topPad)+insets.getSystemWindowInsetTop(),dp(14)+insets.getSystemWindowInsetRight(),dp(10)+insets.getSystemWindowInsetBottom());return insets;});
+        setContentView(root);root.requestApplyInsets();}
     private void brand(LinearLayout where){
         TextView name=text("WhoVision",NativeParity.headerLogoSp(widthDp(),tv),WHITE,true);
         SpannableString logo=new SpannableString("WhoVision");logo.setSpan(new ForegroundColorSpan(WHITE),0,3,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);logo.setSpan(new ForegroundColorSpan(PURPLE),3,9,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
@@ -402,10 +414,12 @@ public final class NativeMainActivity extends Activity {
         return "Não foi possível confirmar o acesso ou a lista. Verificando novamente sozinho…";}
     private void showShell(){
         activationVisible=false;profilePickerVisible=false;main.removeCallbacks(activationPoll);buildRoot();
-        // Header da referencia (Frente A): logomarca a esquerda,
-        // busca e avatar a direita. Relogio+data so na TV (no celular
-        // apertava a logo em 320dp); Configuracoes vive no menu do
-        // avatar, sem um terceiro botao competindo no topo.
+        boolean home="home".equals(tab)&&!collectionOpen;
+        // Header da captura: logomarca à esquerda, busca e avatar à
+        // direita. Na Home ele flutua SOBRE a arte do hero (sem faixa
+        // separada empurrando o conteúdo); nas demais abas é a faixa
+        // do topo. Relógio+data só na TV; Configurações e Minha lista
+        // vivem no menu do avatar.
         LinearLayout header=linear(LinearLayout.HORIZONTAL);header.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout name=linear(LinearLayout.VERTICAL);brand(name);
         header.addView(name,new LinearLayout.LayoutParams(0,-2,1));
@@ -431,18 +445,17 @@ public final class NativeMainActivity extends Activity {
         String initial=profileLabel.trim().isEmpty()?"P":profileLabel.trim().substring(0,1).toUpperCase(java.util.Locale.forLanguageTag("pt-BR"));
         final String avatarLabel=profileLabel;
         Button avatar=button(initial,true,()->avatarMenu(avatarLabel));
-        avatar.setContentDescription("Perfil · "+profileLabel+". Trocar perfil e configurações");
+        avatar.setContentDescription("Perfil · "+profileLabel+". Minha lista, trocar perfil e configurações");
         avatar.setTextSize(tv?18:16);avatar.setPadding(0,0,0,0);
         header.addView(avatar,new LinearLayout.LayoutParams(dp(headerButton),dp(48)));
-        root.addView(header);gap(root,8);
-        // Nav completa (Frente A): 6 destinos SEMPRE visíveis, sem
-        // faixa rolável escondendo Minha lista/Futebol. Mobile: barra
-        // inferior fixa de 6 colunas iguais, ícone sobre rótulo
-        // ("Minha lista" em duas linhas, nunca cortado). TV: mesma
-        // fileira no topo. Só o destino ativo ganha o pill roxo.
+        // Nav: 5 destinos SEMPRE visíveis. Mobile: barra inferior
+        // fixa, ícone sobre rótulo. TV: fileira no topo (sobre o hero
+        // na Home) com cadeia D-pad. Só o ativo ganha o pill roxo;
+        // Minha lista (via avatar) não acende destino nenhum.
         nav=linear(LinearLayout.HORIZONTAL);nav.setClipChildren(true);
-        nav.setBackground(bg(PANEL,EDGE,18));nav.setPadding(dp(2),dp(4),dp(2),dp(4));
-        int activeNav=0;
+        nav.setBackground(home&&tv?bg(0xcc181424,EDGE,18):bg(PANEL,EDGE,18));
+        nav.setPadding(dp(2),dp(4),dp(2),dp(4));
+        int activeNav=-1;
         for(int i=0;i<tabs.length;i++){final String t=tabs[i];if(tab.equals(t))activeNav=i;
             boolean active=tab.equals(t);
             LinearLayout item=linear(NativeParity.navStacked(widthDp(),tv)?LinearLayout.VERTICAL:LinearLayout.HORIZONTAL);
@@ -455,22 +468,47 @@ public final class NativeMainActivity extends Activity {
             TextView label=text(NativeParity.navDisplayLabel(labels[i],tv),
                 NativeParity.navLabelSp(widthDp(),tv),active?WHITE:MUTED,active);
             label.setGravity(Gravity.CENTER);label.setIncludeFontPadding(false);
-            label.setMaxLines(tv?1:2);
+            label.setMaxLines(1);label.setSingleLine(true);
             if(!tv){item.addView(icon);
-                // Altura fixa do rótulo: "Minha/lista" (2 linhas) não
-                // desalinha os ícones dos demais destinos.
-                item.addView(label,new LinearLayout.LayoutParams(-1,dp(27)));}
+                item.addView(label,new LinearLayout.LayoutParams(-1,dp(20)));}
             else{LinearLayout.LayoutParams ip=new LinearLayout.LayoutParams(-2,-2);ip.rightMargin=dp(7);item.addView(icon,ip);item.addView(label);}
             item.setOnClickListener(v->switchTab(t));
-            nav.addView(item,new LinearLayout.LayoutParams(0,dp(tv?52:60),1));}
+            nav.addView(item,new LinearLayout.LayoutParams(0,dp(tv?52:58),1));}
         for(int i=0;i<nav.getChildCount();i++){View child=nav.getChildAt(i);
             child.setNextFocusLeftId(nav.getChildAt(Math.max(0,i-1)).getId());
-            child.setNextFocusRightId(nav.getChildAt(Math.min(nav.getChildCount()-1,i+1)).getId());}
-        if(tv){root.addView(nav);gap(root,8);}
+            child.setNextFocusRightId(nav.getChildAt(Math.min(nav.getChildCount()-1,i+1)).getId());
+            if(tv&&home)child.setNextFocusDownId(heroWatchId);}
+        activeNavId=activeNav>=0?nav.getChildAt(activeNav).getId():View.NO_ID;
+        if(tv){global.setNextFocusDownId(activeNavId);avatar.setNextFocusDownId(activeNavId);}
         mainArea=linear(LinearLayout.VERTICAL);
-        root.addView(mainArea,new LinearLayout.LayoutParams(-1,0,1));
+        if(home){
+            // Palco full-bleed: conteúdo rolável embaixo, header (e a
+            // nav, na TV) flutuando sobre a arte com scrim de leitura.
+            // O overlay não bloqueia toque fora dos botões.
+            android.widget.FrameLayout stage=new android.widget.FrameLayout(this);
+            stage.addView(mainArea,new android.widget.FrameLayout.LayoutParams(-1,-1));
+            LinearLayout overlay=linear(LinearLayout.VERTICAL);
+            overlay.setPadding(dp(2),dp(8),dp(2),dp(tv?10:14));
+            overlay.setBackground(new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0xb3090510,0x59090510,0x00090510}));
+            overlay.addView(header);
+            if(tv){gap(overlay,8);overlay.addView(nav);}
+            android.widget.FrameLayout.LayoutParams overlayParams=
+                new android.widget.FrameLayout.LayoutParams(-1,-2);
+            overlayParams.gravity=Gravity.TOP;
+            // Sangra até as bordas, alinhando logo/avatar com as rails.
+            overlayParams.leftMargin=-dp(12);overlayParams.rightMargin=-dp(12);
+            overlay.setPadding(dp(14),dp(8),dp(14),dp(tv?10:14));
+            stage.addView(overlay,overlayParams);
+            root.addView(stage,new LinearLayout.LayoutParams(-1,0,1));
+        }else{
+            root.addView(header);gap(root,8);
+            if(tv){root.addView(nav);gap(root,8);}
+            root.addView(mainArea,new LinearLayout.LayoutParams(-1,0,1));
+        }
         if(!tv){gap(root,8);root.addView(nav);}
-        if(tv)nav.getChildAt(activeNav).requestFocus();
+        if(tv&&activeNav>=0)nav.getChildAt(activeNav).requestFocus();
     }
     private void switchTab(String next){if(session==null)return;collectionOpen=false;generation++;busy=false;if(!"home".equals(next))main.removeCallbacks(heroTick);if(!tab.equals(next)){tab=next;category="";categoryKey="";categoryName="Todos";query="";after=0;pageStack.clear();categories=new JSONArray();}showShell();load();}
     // ---- "Quem vai assistir?" (tela cheia pos-login, modelo da referencia) ----
@@ -514,11 +552,12 @@ public final class NativeMainActivity extends Activity {
     /** Menu do avatar (header so busca+avatar): trocar/gerenciar
      *  perfis e Configuracoes continuam a um toque, sem botao extra. */
     private void avatarMenu(String profileLabel){
-        String[] options={"Trocar perfil","Gerenciar perfis","Configurações"};
+        String[] options={"Minha lista","Trocar perfil","Gerenciar perfis","Configurações"};
         new AlertDialog.Builder(this).setTitle("Perfil · "+profileLabel)
             .setItems(options,(d,w)->{
-                if(w==0)profileDialog();
-                else if(w==1)manageProfiles();
+                if(w==0)switchTab("mylist");
+                else if(w==1)profileDialog();
+                else if(w==2)manageProfiles();
                 else settings();})
             .setNegativeButton("Voltar",null).show();}
     private GradientDrawable avatarBg(int avatar,boolean focused,boolean last){
@@ -1037,8 +1076,8 @@ public final class NativeMainActivity extends Activity {
             for(JSONObject item:missing){
                 try{JSONObject info=api.metadata(s,item);
                     String name=info.optString("title",info.optString("name"));
-                    String poster=info.optString("poster",info.optString("backdrop"));
-                    String backdrop=info.optString("backdrop");
+                    String poster=art(info,false);
+                    String backdrop=art(info,true);
                     if(!name.trim().isEmpty()||!NativeImages.allowed(poster).isEmpty()){
                         collectionEnriched.put(collectionKey(item),NativeApi.json(
                             "name",name,"poster_url",poster,"backdrop_url",backdrop));
@@ -1096,7 +1135,7 @@ public final class NativeMainActivity extends Activity {
         heading.addView(text(NativeReplicaB.sectionLabel(title.toUpperCase(java.util.Locale.forLanguageTag("pt-BR")),rows.length()),tv?21:17,WHITE,true));
         sections.addView(heading);gap(sections,8);
         if(rows.length()==0){sections.addView(text(emptyText,14,MUTED,false));return;}
-        warmArt(rows);
+        warmArt(rows,"progress".equals(kind));
         if("progress".equals(kind)){
             HorizontalScrollView rail=new HorizontalScrollView(this);
             rail.setHorizontalScrollBarEnabled(false);rail.setClipChildren(true);
@@ -1209,7 +1248,7 @@ public final class NativeMainActivity extends Activity {
         });
     }
     private void showCatalogError(String family,String cause){
-        mainArea.removeAllViews();gap(mainArea,9);
+        mainArea.removeAllViews();gap(mainArea,"home".equals(family)?(tv?140:80):9);
         mainArea.addView(text(tabLabel(family),tv?28:25,WHITE,true));gap(mainArea,8);
         message=text(cause,15,MUTED,false);message.setLineSpacing(0,1.3f);mainArea.addView(message);gap(mainArea,14);
         Button retry=button("Tentar novamente",true,this::load);
@@ -1238,7 +1277,7 @@ public final class NativeMainActivity extends Activity {
             if(NativeParity.catalogStale(at==null?0:at,System.currentTimeMillis()))
                 refreshCatalog(s,family,selected,key,search,page,cacheKey,true,order);
             return;}
-        mainArea.removeAllViews();gap(mainArea,9);
+        mainArea.removeAllViews();gap(mainArea,family.equals("home")?(tv?140:80):9);
         mainArea.addView(text(tabLabel(family),tv?28:25,WHITE,true));
         message=text("Carregando catálogo autorizado…",14,MUTED,false);mainArea.addView(message);
         refreshCatalog(s,family,selected,key,search,page,cacheKey,false,order);
@@ -1360,14 +1399,15 @@ public final class NativeMainActivity extends Activity {
         // Sem canais ao vivo, sem prateleiras extras, nada fictício.
         buildHeroItems(payload,movies,series);
         if(!heroItems.isEmpty()&&NativeParity.homeSectionAllowed("hero",false))addHero(sections);
-        warmArt(movies);warmArt(series);
+        else gap(sections,tv?140:80); // sem hero: nada sob o overlay
+        warmArt(movies);warmArt(series);warmHeroArt();
         if(profiles!=null&&session!=null){
             JSONArray cont=enrichContinue(profiles.items("progress",profile,session.parentalUnlocked()),payload);
             JSONArray visible=new JSONArray();
             for(int i=0;i<cont.length();i++){JSONObject item=cont.optJSONObject(i);
                 if(item!=null&&NativeParity.continueCardVisible(item.optString("name"),NativeImages.allowed(art(item,true))))visible.put(item);}
             if(NativeParity.homeSectionAllowed("continue",visible.length()>0)){
-                warmArt(visible);addContinueRail(sections,visible);
+                warmArt(visible,true);addContinueRail(sections,visible);
             }
             enrichContinueAsync(cont);
         }
@@ -1423,7 +1463,7 @@ public final class NativeMainActivity extends Activity {
         heroHolder=new android.widget.FrameLayout(this);
         LinearLayout.LayoutParams bleed=new LinearLayout.LayoutParams(-1,-2);
         bleed.leftMargin=-dp(14);bleed.rightMargin=-dp(14);
-        sections.addView(heroHolder,bleed);gap(sections,18);
+        sections.addView(heroHolder,bleed);gap(sections,14);
         renderHero();
         main.removeCallbacks(heroTick);
         if(heroItems.size()>1)main.postDelayed(heroTick,6000);
@@ -1436,13 +1476,14 @@ public final class NativeMainActivity extends Activity {
         View target=heroHolder.findViewWithTag(tag);
         if(target!=null)target.requestFocus();
     }
-    /** Hero full-bleed limpo (Frente A): arte real INTEIRA
-     *  (FIT_CENTER, sem crop) de ponta a ponta sobre o degradê roxo
-     *  da marca, fundindo no fundo da página embaixo (sem card, sem
-     *  letterbox preto, sem borda dura). Badge Top N + dots na linha
-     *  do topo; título, metadados reais e Assistir/Detalhes/favorito
-     *  na faixa inferior sobre o scrim — nada sobreposto à arte além
-     *  do degradê, nada cortado em 320dp. */
+    /** Hero full-bleed da captura: a arte real ocupa do topo até o
+     *  Continuar (backdrop preenche a caixa; capa 2:3 de reserva fica
+     *  INTEIRA, FIT_CENTER, sem recorte), logo/busca/avatar flutuam
+     *  sobre ela (overlay do shell) e a cópia vive na faixa inferior
+     *  sobre o scrim: badge TOP N DA SEMANA + chip Filme/Série,
+     *  título grande, ano · categoria, Assistir roxo/Detalhes/
+     *  coração e dots embaixo. Swipe horizontal troca o destaque
+     *  (mobile); na TV os dots e as ações formam a cadeia D-pad. */
     private void renderHero(){
         if(heroHolder==null||heroItems.isEmpty())return;
         final JSONObject item=heroItems.get(Math.min(heroIndex,heroItems.size()-1));
@@ -1452,79 +1493,66 @@ public final class NativeMainActivity extends Activity {
         GradientDrawable cinema=new GradientDrawable(GradientDrawable.Orientation.TL_BR,
             new int[]{0xff2a1745,0xff120a20,BG});
         hero.setBackground(cinema);hero.setClipChildren(true);
+        int heroHeight=dp(NativeParity.heroArtHeightDp(widthDp(),
+            getResources().getConfiguration().screenHeightDp,tv));
+        // Backdrop real preenche o hero inteiro; sem backdrop, a capa
+        // 2:3 entra inteira ancorada no topo (nunca recortada).
+        java.util.List<String> heroChain=artChain(item,true);
+        boolean hasBackdrop=false;
+        for(String key:new String[]{"backdrop_thumb","backdrop_url","backdrop"})
+            if(!NativeImages.allowed(item.optString(key)).isEmpty())hasBackdrop=true;
         ImageView backdrop=new ImageView(this);
-        backdrop.setScaleType(ImageView.ScaleType.FIT_CENTER);
         backdrop.setContentDescription(null);
-        // Arte inteira ancorada no topo (caixa 16:9 pela largura):
-        // badge/dots sobre a arte, titulo/acoes abaixo dela no
-        // degrade — sem a arte flutuar no meio nem o texto invadi-la
-        // no celular retrato. Sem crop: capa inteira sempre.
-        android.widget.FrameLayout.LayoutParams artParams=
-            new android.widget.FrameLayout.LayoutParams(-1,
-                dp(NativeParity.heroArtHeightDp(widthDp(),
-                    getResources().getConfiguration().screenHeightDp,tv)));
+        android.widget.FrameLayout.LayoutParams artParams;
+        if(hasBackdrop){
+            backdrop.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            artParams=new android.widget.FrameLayout.LayoutParams(-1,heroHeight);
+        }else{
+            backdrop.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            artParams=new android.widget.FrameLayout.LayoutParams(-1,
+                dp(Math.round(Math.max(widthDp(),280)*9.0/16.0)));
+        }
         artParams.gravity=Gravity.TOP|Gravity.CENTER_HORIZONTAL;
         hero.addView(backdrop,artParams);
-        images.show(backdrop,art(item,true));
+        images.show(backdrop,heroChain,NativeArtwork.Role.BACKDROP);
         View scrim=new View(this);
         scrim.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-            new int[]{0x59090510,0x00090510,0x00090510,0xb3090510,0xff090910}));
+            new int[]{0x73090510,0x00090510,0x00090510,0x8c090510,0xff090910}));
         hero.addView(scrim,new android.widget.FrameLayout.LayoutParams(-1,-1));
         LinearLayout copy=linear(LinearLayout.VERTICAL);
         int sidePad=tv?42:18;
-        copy.setPadding(dp(sidePad),dp(14),dp(sidePad),dp(16));
-        // Linha do topo: badge do rank real à esquerda, dots à direita.
-        LinearLayout topRow=linear(LinearLayout.HORIZONTAL);
-        topRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView badge=text(heroBadges.get(Math.min(heroIndex,heroBadges.size()-1)),tv?12:11,WHITE,true);
-        badge.setPadding(dp(11),dp(5),dp(11),dp(5));badge.setSingleLine(true);
-        GradientDrawable badgeBg=new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
-            new int[]{0xff6338a7,0xff8851ce});
-        badgeBg.setCornerRadius(dp(999));badge.setBackground(badgeBg);
-        topRow.addView(badge);
-        topRow.addView(new View(this),new LinearLayout.LayoutParams(0,1,1));
-        if(heroItems.size()>1){
-            for(int i=0;i<heroItems.size();i++){final int index=i;
-                TextView dot=text(i==heroIndex?"●":"○",i==heroIndex?14:11,
-                    i==heroIndex?PURPLE:0xffcfc4e8,true);
-                dot.setGravity(Gravity.CENTER);dot.setFocusable(true);dot.setClickable(true);
-                if(tv)dot.setFocusableInTouchMode(true);
-                dot.setTag("heroDot"+i);
-                dot.setContentDescription("Destaque "+(i+1)+" de "+heroItems.size()
-                    +": "+heroItems.get(i).optString("name"));
-                dot.setPadding(dp(3),dp(10),dp(3),dp(10));
-                StateListDrawable dotBg=new StateListDrawable();
-                dotBg.addState(new int[]{android.R.attr.state_focused},bg(0x66422668,WHITE,999));
-                dotBg.addState(new int[]{},bg(0x00000000,0,999));
-                dot.setBackground(dotBg);
-                dot.setOnClickListener(v->{heroIndex=index;
-                    heroPausedUntil=System.currentTimeMillis()+15000;
-                    renderHeroKeepingFocus("heroDot"+index);});
-                topRow.addView(dot);}
+        // Topo livre para o overlay logo/busca/avatar (+nav na TV).
+        copy.setPadding(dp(sidePad),dp(tv?132:72),dp(sidePad),dp(14));
+        copy.addView(new View(this),new LinearLayout.LayoutParams(1,0,1));
+        // Badge do rank real + chip Filme/Série, logo acima do título.
+        LinearLayout badgeRow=linear(LinearLayout.HORIZONTAL);
+        badgeRow.setGravity(Gravity.CENTER_VERTICAL);
+        String badgeText=heroBadges.get(Math.min(heroIndex,heroBadges.size()-1));
+        if(!badgeText.isEmpty()){
+            TextView badge=text(badgeText,tv?12:11,WHITE,true);
+            badge.setPadding(dp(11),dp(5),dp(11),dp(5));badge.setSingleLine(true);
+            GradientDrawable badgeBg=new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[]{0xff6338a7,0xff8851ce});
+            badgeBg.setCornerRadius(dp(999));badge.setBackground(badgeBg);
+            badgeRow.addView(badge);
         }
-        copy.addView(topRow);
-        View spacer=new View(this);
-        copy.addView(spacer,new LinearLayout.LayoutParams(1,0,1));
-        TextView title=text(item.optString("name"),tv?42:30,WHITE,true);
+        TextView kindChip=text(series?"Série":"Filme",tv?12:11,0xffd8cff0,true);
+        kindChip.setPadding(dp(11),dp(5),dp(11),dp(5));kindChip.setSingleLine(true);
+        kindChip.setBackground(bg(0x80241a3d,0x66504063,999));
+        LinearLayout.LayoutParams chipParams=new LinearLayout.LayoutParams(-2,-2);
+        if(!badgeText.isEmpty())chipParams.leftMargin=dp(8);
+        badgeRow.addView(kindChip,chipParams);
+        copy.addView(badgeRow);
+        gap(copy,10);
+        TextView title=text(item.optString("name"),tv?48:34,WHITE,true);
         title.setMaxLines(2);title.setEllipsize(TextUtils.TruncateAt.END);
         title.setIncludeFontPadding(false);copy.addView(title);
         String category=item.optString("category_name",item.optString("group","")).trim();
+        if(category.isEmpty())category=item.optString("genre").trim();
         String year=item.optString("year").trim();
-        StringBuilder metaBuilder=new StringBuilder();
-        if(!year.isEmpty())metaBuilder.append(year);
-        if(!category.isEmpty()&&!category.equals(year)){
-            if(metaBuilder.length()>0)metaBuilder.append("  ·  ");
-            metaBuilder.append(category);}
-        String rest=metaLine(item);
-        if(!rest.isEmpty()){
-            // metaLine repete o ano: tira a duplicacao, mantem o resto.
-            if(!year.isEmpty()&&rest.startsWith(year))
-                rest=rest.substring(year.length()).replaceFirst("^\\s+·\\s+","");
-            if(!rest.isEmpty()){
-                if(metaBuilder.length()>0)metaBuilder.append("  ·  ");
-                metaBuilder.append(rest);}}
-        String meta=metaBuilder.toString();
-        if(!meta.isEmpty()){gap(copy,5);
+        String meta=year.isEmpty()?category
+            :(category.isEmpty()||category.equals(year)?year:year+"  ·  "+category);
+        if(!meta.isEmpty()){gap(copy,6);
             TextView metaView=text(meta,tv?16:13,0xffd8cff0,false);
             metaView.setSingleLine(true);metaView.setEllipsize(TextUtils.TruncateAt.END);
             copy.addView(metaView);}
@@ -1536,14 +1564,14 @@ public final class NativeMainActivity extends Activity {
         watch.setContentDescription(series
             ?"Assistir · ver temporadas de "+item.optString("name")
             :"Assistir "+item.optString("name"));
-        watch.setTag("heroWatch");watch.setSingleLine(true);
+        watch.setTag("heroWatch");watch.setId(heroWatchId);watch.setSingleLine(true);
         watch.setEllipsize(TextUtils.TruncateAt.END);
         watch.setTextSize(tv?18:15);
         actions.addView(watch,new LinearLayout.LayoutParams(0,dp(54),3));
         LinearLayout.LayoutParams infoParams=new LinearLayout.LayoutParams(0,dp(54),2);
         infoParams.leftMargin=dp(9);
         Button info=button("Detalhes",false,()->details(item));
-        info.setTag("heroInfo");
+        info.setTag("heroInfo");info.setId(heroInfoId);
         info.setContentDescription("Mais informações sobre "+item.optString("name"));
         info.setTextSize(tv?17:14);info.setSingleLine(true);
         actions.addView(info,infoParams);
@@ -1554,18 +1582,93 @@ public final class NativeMainActivity extends Activity {
                 "Perfis na nuvem indisponíveis agora; favorito não sincronizado.",
                 Toast.LENGTH_LONG).show();return;}
             toggleFavorite(item,()->renderHeroKeepingFocus("heroHeart"));});
-        heart.setTag("heroHeart");
+        heart.setTag("heroHeart");heart.setId(heroHeartId);
         heart.setTextSize(20);heart.setPadding(0,0,0,0);
+        StateListDrawable heartBg=new StateListDrawable();
+        GradientDrawable heartFocus=bg(0xff422668,WHITE,999);heartFocus.setStroke(dp(tv?3:2),WHITE);
+        heartBg.addState(new int[]{android.R.attr.state_focused},heartFocus);
+        heartBg.addState(new int[]{android.R.attr.state_pressed},bg(0xff503080,PURPLE,999));
+        heartBg.addState(new int[]{},favorite
+            ?bg(0xff6338a7,PURPLE,999):bg(0x80241a3d,0x66504063,999));
+        heart.setBackground(heartBg);
         heart.setContentDescription(favorite
             ?"Remover dos favoritos · Minha lista":"Favoritar · adicionar à Minha lista");
         LinearLayout.LayoutParams heartParams=new LinearLayout.LayoutParams(dp(54),dp(54));
         heartParams.leftMargin=dp(9);actions.addView(heart,heartParams);
         copy.addView(actions);
+        if(heroItems.size()>1){
+            gap(copy,8);
+            LinearLayout dots=linear(LinearLayout.HORIZONTAL);
+            dots.setGravity(Gravity.CENTER);
+            for(int i=0;i<heroItems.size();i++){final int index=i;
+                TextView dot=text(i==heroIndex?"●":"○",i==heroIndex?14:11,
+                    i==heroIndex?PURPLE:0xffcfc4e8,true);
+                dot.setGravity(Gravity.CENTER);dot.setFocusable(true);dot.setClickable(true);
+                if(tv)dot.setFocusableInTouchMode(true);
+                dot.setTag("heroDot"+i);dot.setId(heroDotIds[i]);
+                dot.setContentDescription("Destaque "+(i+1)+" de "+heroItems.size()
+                    +": "+heroItems.get(i).optString("name"));
+                dot.setPadding(dp(4),dp(8),dp(4),dp(8));
+                StateListDrawable dotBg=new StateListDrawable();
+                dotBg.addState(new int[]{android.R.attr.state_focused},bg(0x66422668,WHITE,999));
+                dotBg.addState(new int[]{},bg(0x00000000,0,999));
+                dot.setBackground(dotBg);
+                dot.setOnClickListener(v->{heroIndex=index;
+                    heroPausedUntil=System.currentTimeMillis()+15000;
+                    renderHeroKeepingFocus("heroDot"+index);});
+                dots.addView(dot);}
+            copy.addView(dots);
+        }
         hero.addView(copy,new android.widget.FrameLayout.LayoutParams(-1,-1));
         hero.setContentDescription("Destaque: "+item.optString("name"));
-        int height=dp(NativeParity.heroHeightDp(widthDp(),
-            getResources().getConfiguration().screenHeightDp,tv));
-        heroHolder.addView(hero,new android.widget.FrameLayout.LayoutParams(-1,height));
+        // Swipe horizontal (mobile): troca o destaque sem roubar a
+        // rolagem vertical nem os toques nos botões/dots.
+        hero.setOnTouchListener(new View.OnTouchListener(){
+            private float downX,downY;private boolean horizontal;
+            public boolean onTouch(View v,android.view.MotionEvent event){
+                if(tv||heroItems.size()<2)return false;
+                float density=getResources().getDisplayMetrics().density;
+                switch(event.getActionMasked()){
+                    case android.view.MotionEvent.ACTION_DOWN:
+                        downX=event.getX();downY=event.getY();horizontal=false;return false;
+                    case android.view.MotionEvent.ACTION_MOVE:
+                        if(!horizontal&&Math.abs(event.getX()-downX)>24*density
+                                &&Math.abs(event.getX()-downX)>Math.abs(event.getY()-downY)){
+                            horizontal=true;
+                            v.getParent().requestDisallowInterceptTouchEvent(true);}
+                        return horizontal;
+                    case android.view.MotionEvent.ACTION_UP:
+                        int delta=NativeParity.heroSwipeDelta(
+                            (event.getX()-downX)/density,(event.getY()-downY)/density);
+                        if(horizontal&&delta!=0){
+                            heroIndex=NativeParity.heroNext(heroIndex,heroItems.size(),delta);
+                            heroPausedUntil=System.currentTimeMillis()+15000;
+                            renderHero();return true;}
+                        return horizontal;
+                    case android.view.MotionEvent.ACTION_CANCEL:
+                        return horizontal;
+                    default:return false;}}});
+        // Cadeia D-pad (TV): nav -> Assistir/Detalhes/coração -> dots.
+        if(tv){
+            watch.setNextFocusUpId(activeNavId);
+            info.setNextFocusUpId(activeNavId);
+            heart.setNextFocusUpId(activeNavId);
+            int activeDot=heroDotIds[Math.min(heroIndex,heroDotIds.length-1)];
+            if(heroItems.size()>1){
+                watch.setNextFocusDownId(activeDot);
+                info.setNextFocusDownId(activeDot);
+                heart.setNextFocusDownId(activeDot);
+            }
+        }
+        heroHolder.addView(hero,new android.widget.FrameLayout.LayoutParams(-1,heroHeight));
+        if(tv&&heroItems.size()>1){
+            for(int i=0;i<heroItems.size()&&i<heroDotIds.length;i++){
+                View dot=heroHolder.findViewWithTag("heroDot"+i);
+                if(dot==null)continue;
+                dot.setNextFocusUpId(heroWatchId);
+                dot.setNextFocusLeftId(heroDotIds[Math.max(0,i-1)]);
+                dot.setNextFocusRightId(heroDotIds[Math.min(heroItems.size()-1,i+1)]);}
+        }
     }
     private String metaLine(JSONObject item){
         StringBuilder meta=new StringBuilder();
@@ -1584,7 +1687,7 @@ public final class NativeMainActivity extends Activity {
         JSONArray out=new JSONArray();
         for(int i=0;i<rows.length();i++){
             JSONObject item=rows.optJSONObject(i);if(item==null)continue;
-            if(NativeParity.continueCardVisible(item.optString("name"),NativeImages.allowed(art(item,false)))){out.put(item);continue;}
+            if(NativeParity.continueCardVisible(item.optString("name"),NativeImages.allowed(art(item,true),true))){out.put(item);continue;}
             JSONObject found=null;
             for(JSONObject p:payload){JSONArray items=NativeApi.array(p,"items");
                 for(int j=0;j<items.length()&&found==null;j++){JSONObject candidate=items.optJSONObject(j);
@@ -1592,7 +1695,7 @@ public final class NativeMainActivity extends Activity {
             if(found==null){
                 JSONObject known=continueEnriched.get(item.optString("kind")+":"+NativeApi.homeIdentity(item)+":"+item.optInt("seq",0));
                 if(known!=null)try{JSONObject merged=new JSONObject(item.toString());
-                    merged.put("name",known.optString("name"));merged.put("poster_url",known.optString("poster_url"));
+                    merged.put("name",known.optString("name"));merged.put("poster_url",known.optString("poster_url"));merged.put("backdrop_url",known.optString("backdrop_url"));
                     if(known.optInt("_season",0)>0)merged.put("_season",known.optInt("_season"));
                     if(known.optInt("_episode",0)>0)merged.put("_episode",known.optInt("_episode"));
                     out.put(merged);continue;}catch(JSONException ignored){}
@@ -1630,7 +1733,7 @@ public final class NativeMainActivity extends Activity {
         java.util.List<JSONObject> missing=new java.util.ArrayList<>();
         for(int i=0;i<rows.length()&&missing.size()<8;i++){
             JSONObject item=rows.optJSONObject(i);if(item==null)continue;
-            if(NativeParity.continueCardVisible(item.optString("name"),NativeImages.allowed(art(item,false))))continue;
+            if(NativeParity.continueCardVisible(item.optString("name"),NativeImages.allowed(art(item,true),true)))continue;
             String kind=item.optString("kind");
             if(!"movie".equals(kind)&&!"series".equals(kind)
                     &&!"episode".equals(kind))continue;
@@ -1642,7 +1745,7 @@ public final class NativeMainActivity extends Activity {
             boolean changed=false;
             for(JSONObject item:missing){
                 try{
-                    String name="",poster="";int season=0,episode=0;
+                    String name="",poster="",backdrop="";int season=0,episode=0;
                     if("episode".equals(item.optString("kind"))){
                         // Episodio: nome/capa da serie real (Xtream pelo
                         // series_id; M3U pela lista de episodios do seq)
@@ -1653,14 +1756,12 @@ public final class NativeMainActivity extends Activity {
                                 "kind","series","category",item.optString("category"),
                                 "id",item.optString("series_id")));
                             name=info.optString("title",info.optString("name"));
-                            poster=info.optString("poster",info.optString("backdrop"));
+                            poster=art(info,false);backdrop=art(info,true);
                         }else{
                             JSONObject payload=api.episodes(s,item);
                             name=payload.optString("series_name",
                                 payload.optString("name",payload.optString("title")));
-                            poster=payload.optString("poster",
-                                payload.optString("backdrop",
-                                payload.optString("poster_url")));
+                            poster=art(payload,false);backdrop=art(payload,true);
                             JSONArray episodeRows=NativeApi.array(payload,"episodes","items");
                             for(int j=0;j<episodeRows.length();j++){
                                 JSONObject row=episodeRows.optJSONObject(j);
@@ -1672,17 +1773,22 @@ public final class NativeMainActivity extends Activity {
                                     episode=row.optInt("episode",row.optInt("episode_num",0));
                                     if(name.trim().isEmpty())
                                         name=row.optString("series_name",row.optString("name"));
-                                    if(NativeImages.allowed(poster).isEmpty())
-                                        poster=art(row,true);
+                                    // Still do episodio so como paisagem
+                                    // do Continuar, nunca como capa 2:3.
+                                    if(NativeImages.allowed(backdrop,true).isEmpty())
+                                        backdrop=art(row,true);
                                     break;}}
                         }
                     }else{
                         JSONObject info=api.metadata(s,item);
                         name=info.optString("title",info.optString("name"));
-                        poster=info.optString("poster",info.optString("backdrop"));
+                        poster=art(info,false);backdrop=art(info,true);
                     }
-                    if(!name.trim().isEmpty()&&!NativeImages.allowed(poster).isEmpty()){
-                        JSONObject enriched=NativeApi.json("name",name,"poster_url",poster);
+                    if(!name.trim().isEmpty()
+                            &&(!NativeImages.allowed(poster).isEmpty()
+                                ||!NativeImages.allowed(backdrop,true).isEmpty())){
+                        JSONObject enriched=NativeApi.json("name",name,
+                            "poster_url",poster,"backdrop_url",backdrop);
                         if(season>0)enriched.put("_season",season);
                         if(episode>0)enriched.put("_episode",episode);
                         continueEnriched.put(item.optString("kind")+":"+NativeApi.homeIdentity(item)+":"+item.optInt("seq",0),
@@ -1721,7 +1827,7 @@ public final class NativeMainActivity extends Activity {
         image.setScaleType(ImageView.ScaleType.FIT_CENTER);
         image.setContentDescription(null);
         artFrame.addView(image,new android.widget.FrameLayout.LayoutParams(-1,-1));
-        images.show(image,art(item,true));
+        images.show(image,artChain(item,true),NativeArtwork.Role.BACKDROP);
         TextView playMark=text("▶",18,WHITE,true);playMark.setGravity(Gravity.CENTER);
         playMark.setPadding(dp(11),dp(7),dp(11),dp(7));
         playMark.setBackground(bg(0xaa241a3d,PURPLE,999));
@@ -1820,12 +1926,63 @@ public final class NativeMainActivity extends Activity {
         }
         gap(sections,18);
     }
-    private void warmArt(JSONArray rows){
-        if(rows==null)return;java.util.List<String> urls=new java.util.ArrayList<>();
-        for(int i=0;i<rows.length();i++){JSONObject item=rows.optJSONObject(i);if(item!=null)urls.add(art(item,false));}
-        images.warm(urls);
+    private void warmArt(JSONArray rows){warmArt(rows,false);}
+    /** Warm the whole real chain per title (not just the first URL):
+     *  if the first source is broken the fallback is already cached
+     *  when the rail/hero paints. Wide warms hero/continuar backdrops. */
+    private void warmArt(JSONArray rows,boolean wide){
+        if(rows==null)return;
+        java.util.List<java.util.List<String>> chains=new java.util.ArrayList<>();
+        java.util.List<java.util.List<String>> logos=new java.util.ArrayList<>();
+        for(int i=0;i<rows.length();i++){JSONObject item=rows.optJSONObject(i);
+            if(item==null)continue;
+            // Canal ao vivo aquece como logo: logo paisagem nao pode
+            // ser rejeitada pela regra de capa 2:3 no aquecimento.
+            if(!wide&&"live".equals(item.optString("kind")))logos.add(logoChain(item));
+            else chains.add(artChain(item,wide));}
+        images.warmChains(chains,wide?NativeArtwork.Role.BACKDROP:NativeArtwork.Role.POSTER);
+        images.warmChains(logos,NativeArtwork.Role.LOGO);
     }
-    private String art(JSONObject item,boolean wide){String[] keys=wide?new String[]{"backdrop_thumb","backdrop_url","backdrop","thumb","poster_url","logo","poster","tmdb_poster"}:new String[]{"thumb","poster_url","poster","logo","cover","tmdb_poster"};for(String k:keys){String src=item.optString(k);if(!NativeImages.allowed(src).isEmpty())return src;}return "";}
+    private void warmHeroArt(){
+        java.util.List<java.util.List<String>> chains=new java.util.ArrayList<>();
+        for(JSONObject item:heroItems)chains.add(artChain(item,true));
+        images.warmChains(chains,NativeArtwork.Role.BACKDROP);
+    }
+    /** Payload aliases for NativeArtwork.chain: dedicated poster and
+     *  backdrop fields, home snapshot art and the server verdicts.
+     *  Raw provider aliases the server stripped never reappear here. */
+    private java.util.Map<String,String> artFields(JSONObject item){
+        java.util.Map<String,String> fields=new java.util.HashMap<>();
+        if(item==null)return fields;
+        for(String key:new String[]{"thumb","poster_url","poster","cover","logo",
+                "tmdb_poster","backdrop_thumb","backdrop_url","backdrop",
+                "tmdb_backdrop","snapshot_logo","snapshot_backdrop",
+                "poster_source","backdrop_source"}){
+            String value=item.optString(key);
+            if(!value.isEmpty())fields.put(key,value);}
+        JSONObject snapshot=item.optJSONObject("snapshot");
+        if(snapshot!=null){
+            if(!fields.containsKey("snapshot_logo")&&!snapshot.optString("logo").isEmpty())
+                fields.put("snapshot_logo",snapshot.optString("logo"));
+            if(!fields.containsKey("snapshot_backdrop")&&!snapshot.optString("backdrop").isEmpty())
+                fields.put("snapshot_backdrop",snapshot.optString("backdrop"));}
+        return fields;
+    }
+    private java.util.List<String> artChain(JSONObject item,boolean wide){
+        java.util.List<String> chain=new java.util.ArrayList<>();
+        for(String src:NativeArtwork.chain(wide,artFields(item)))
+            if(!NativeImages.allowed(src,wide).isEmpty())chain.add(src);
+        return chain;
+    }
+    private java.util.List<String> logoChain(JSONObject item){
+        java.util.List<String> chain=new java.util.ArrayList<>();
+        for(String src:NativeArtwork.logoChain(artFields(item)))
+            if(!NativeImages.allowed(src).isEmpty())chain.add(src);
+        return chain;
+    }
+    private String art(JSONObject item,boolean wide){
+        java.util.List<String> chain=artChain(item,wide);
+        return chain.isEmpty()?"":chain.get(0);}
     private LinearLayout posterCard(JSONObject item,int w,boolean live){
         return posterCard(item,w,live,-1);
     }
@@ -1845,10 +2002,10 @@ public final class NativeMainActivity extends Activity {
         ImageView image=live?new ImageView(this):new NativePosterImageView(this);
         image.setScaleType(ImageView.ScaleType.FIT_CENTER);
         image.setBackground(bg(0xff20182f,0,9));image.setClipToOutline(true);image.setContentDescription(null);
-        String artwork=art(item,false);
-        if(live||!NativeImages.allowed(artwork).isEmpty()){
+        java.util.List<String> artwork=live?logoChain(item):artChain(item,false);
+        if(live||!artwork.isEmpty()){
             card.addView(image,new LinearLayout.LayoutParams(live?dp(tv?76:60):-1,live?dp(tv?48:38):-2));
-            images.show(image,artwork);
+            images.show(image,artwork,live?NativeArtwork.Role.LOGO:NativeArtwork.Role.POSTER);
         }else{
             android.widget.FrameLayout frame=new android.widget.FrameLayout(this);
             frame.setBackground(bg(0xff241a3d,EDGE,9));frame.setClipChildren(true);
@@ -2265,7 +2422,7 @@ public final class NativeMainActivity extends Activity {
         LinearLayout head=linear(LinearLayout.HORIZONTAL);head.setGravity(Gravity.CENTER_VERTICAL);
         ImageView logo=new ImageView(this);logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
         logo.setBackground(bg(0xff20182f,0,10));logo.setClipToOutline(true);
-        images.show(logo,art(livePreviewItem,false));
+        images.show(logo,logoChain(livePreviewItem),NativeArtwork.Role.LOGO);
         head.addView(logo,new LinearLayout.LayoutParams(dp(tv?92:68),dp(tv?58:44)));
         LinearLayout headCopy=linear(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams hcp=new LinearLayout.LayoutParams(0,-2,1);hcp.leftMargin=dp(12);
@@ -2302,7 +2459,7 @@ public final class NativeMainActivity extends Activity {
             livePreviewCategory.setText(secondary);
             livePreviewCategory.setVisibility(secondary.isEmpty()?View.GONE:View.VISIBLE);
         }
-        if(livePreviewArt!=null)images.show(livePreviewArt,art(item,false));
+        if(livePreviewArt!=null)images.show(livePreviewArt,logoChain(item),NativeArtwork.Role.LOGO);
         if(livePreviewGuide!=null)livePreviewGuide.setText("Consultando programação…");
         if(livePreviewNext!=null)livePreviewNext.setText("");
         if(livePreviewBar!=null)livePreviewBar.setProgress(0);
@@ -2495,10 +2652,10 @@ public final class NativeMainActivity extends Activity {
         ImageView backdrop=new ImageView(this);backdrop.setScaleType(ImageView.ScaleType.FIT_CENTER);
         backdrop.setBackgroundColor(0xff05050a);backdrop.setClipToOutline(true);
         backdrop.setContentDescription(null);
-        String wide=art(item,true);
+        java.util.List<String> wide=artChain(item,true);
         int heroHeight=dp(NativeFrenteC.detailsHeroHeightDp(dialogWidthDp,tv));
-        if(NativeImages.allowed(wide).isEmpty())backdrop.setVisibility(View.GONE);
-        else images.show(backdrop,wide);
+        if(wide.isEmpty())backdrop.setVisibility(View.GONE);
+        else images.show(backdrop,wide,NativeArtwork.Role.BACKDROP);
         content.addView(backdrop,new LinearLayout.LayoutParams(-1,heroHeight));
         LinearLayout body=linear(LinearLayout.VERTICAL);
         body.setPadding(dp(tv?26:18),dp(18),dp(tv?26:18),dp(22));
@@ -2506,10 +2663,10 @@ public final class NativeMainActivity extends Activity {
         LinearLayout head=linear(LinearLayout.HORIZONTAL);head.setGravity(Gravity.TOP);
         ImageView poster=new NativePosterImageView(this);poster.setScaleType(ImageView.ScaleType.FIT_CENTER);
         poster.setBackground(bg(0xff05050a,EDGE,14));poster.setClipToOutline(true);
-        String cover=art(item,false);
+        java.util.List<String> cover=artChain(item,false);
         int posterWidth=dp(NativeFrenteC.detailsPosterWidthDp(widthDp(),tv));
-        if(posterWidth==0||NativeImages.allowed(cover).isEmpty())poster.setVisibility(View.GONE);
-        else images.show(poster,cover);
+        if(posterWidth==0||cover.isEmpty())poster.setVisibility(View.GONE);
+        else images.show(poster,cover,NativeArtwork.Role.POSTER);
         head.addView(poster,new LinearLayout.LayoutParams(posterWidth,
             NativeDisplay.posterHeight(Math.max(posterWidth,1))));
         LinearLayout copy=linear(LinearLayout.VERTICAL);
@@ -2620,12 +2777,19 @@ public final class NativeMainActivity extends Activity {
                         if(!realTitle.trim().isEmpty())title.setText(realTitle.trim());
                         fillMetaChips(chipsRow,info,item);
                         addCastRail(castBox,info);
-                        String realBackdrop=info.optString("backdrop");
-                        if(!NativeImages.allowed(realBackdrop).isEmpty()){
-                            backdrop.setVisibility(View.VISIBLE);images.show(backdrop,realBackdrop);}
-                        String realPoster=info.optString("poster");
-                        if(!NativeImages.allowed(realPoster).isEmpty()&&posterWidth>0){
-                            poster.setVisibility(View.VISIBLE);images.show(poster,realPoster);}
+                        // Lista primeiro, detalhes como próxima fonte
+                        // real: se o backdrop da lista quebrar, o do
+                        // detalhe entra sem trocar uma capa boa.
+                        java.util.List<String> wideChain=NativeArtwork.merge(
+                            artChain(item,true),artChain(info,true));
+                        if(!wideChain.isEmpty()){
+                            backdrop.setVisibility(View.VISIBLE);
+                            images.show(backdrop,wideChain,NativeArtwork.Role.BACKDROP);}
+                        java.util.List<String> coverChain=NativeArtwork.merge(
+                            artChain(item,false),artChain(info,false));
+                        if(!coverChain.isEmpty()&&posterWidth>0){
+                            poster.setVisibility(View.VISIBLE);
+                            images.show(poster,coverChain,NativeArtwork.Role.POSTER);}
                         if(trailerBox.getChildCount()==0)addTrailerButton(trailerBox,info);
                         addRelatedRails(relatedBox,item,info,dialog);
                     });
@@ -2707,7 +2871,7 @@ public final class NativeMainActivity extends Activity {
                     photo.setScaleType(ImageView.ScaleType.FIT_CENTER);
                     photo.setBackground(bg(0xff241a3d,EDGE,18));
                     photo.setClipToOutline(true);photo.setContentDescription(null);
-                    images.show(photo,person[2]);
+                    images.show(photo,java.util.Collections.singletonList(person[2]),NativeArtwork.Role.LOGO);
                     card.addView(photo,new LinearLayout.LayoutParams(photoSize,photoSize));
                 }else{
                     TextView initial=text(NativeFrenteC.initialOf(person[0]),
@@ -2840,9 +3004,8 @@ public final class NativeMainActivity extends Activity {
         row.setBackground(selectable(false));padding(row,8);
         ImageView thumb=new ImageView(this);thumb.setScaleType(ImageView.ScaleType.FIT_CENTER);
         thumb.setBackground(bg(BG,0,8));thumb.setContentDescription(null);
-        String episodeArt=art(e,true);
-        images.show(thumb,NativeImages.allowed(episodeArt).isEmpty()
-            ?art(item,false):episodeArt);
+        images.show(thumb,NativeArtwork.merge(artChain(e,true),artChain(item,false)),
+            NativeArtwork.Role.BACKDROP);
         row.addView(thumb,new LinearLayout.LayoutParams(dp(tv?128:96),dp(tv?72:54)));
         LinearLayout copy=linear(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(0,-2,1);
@@ -2941,7 +3104,7 @@ public final class NativeMainActivity extends Activity {
             sc.addView(content);
             LinearLayout head=linear(LinearLayout.HORIZONTAL);head.setGravity(Gravity.CENTER_VERTICAL);
             ImageView cover=new ImageView(this);cover.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            cover.setBackground(bg(BG,0,10));images.show(cover,art(item,false));
+            cover.setBackground(bg(BG,0,10));images.show(cover,artChain(item,false),NativeArtwork.Role.POSTER);
             head.addView(cover,new LinearLayout.LayoutParams(dp(tv?110:84),NativeDisplay.posterHeight(dp(tv?110:84))));
             LinearLayout headCopy=linear(LinearLayout.VERTICAL);
             LinearLayout.LayoutParams hcp=new LinearLayout.LayoutParams(0,-2,1);hcp.leftMargin=dp(14);
@@ -2969,7 +3132,7 @@ public final class NativeMainActivity extends Activity {
         LinearLayout head=linear(LinearLayout.HORIZONTAL);head.setGravity(Gravity.CENTER_VERTICAL);
         ImageView logo=new ImageView(this);logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
         logo.setBackground(bg(0xff20182f,0,10));logo.setClipToOutline(true);
-        images.show(logo,art(item,false));
+        images.show(logo,logoChain(item),NativeArtwork.Role.LOGO);
         head.addView(logo,new LinearLayout.LayoutParams(dp(tv?92:68),dp(tv?58:44)));
         LinearLayout headCopy=linear(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams hcp=new LinearLayout.LayoutParams(0,-2,1);hcp.leftMargin=dp(12);
