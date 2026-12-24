@@ -20060,15 +20060,34 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     version=str(d.get('version',''))
                     media=None
+                    def current_play_revision():
+                        with store.connect() as catalog_db:
+                            current=CATALOG_V3._active(catalog_db,owner)
+                            known=catalog_db.execute(
+                                'SELECT 1 FROM catalog_versions WHERE owner=? AND id=? LIMIT 1',
+                                (owner,version)).fetchone() is not None
+                        return (CATALOG_V3.selected_owner(device['code'])==owner and
+                                current is not None and current['mode']=='m3u' and current['id']==version),known
+                    # A retired revision of this selected list is a conflict, not an
+                    # absent title. Unknown/foreign references and other playlists
+                    # remain 404 (including history already removed by cleanup).
+                    same,known=current_play_revision()
+                    if not same:
+                        return self.send(409,{'error':'Lista alterada; atualize o catálogo'}) if known else self.send(404,{'error':'Conteúdo não encontrado'})
                     if policy.configured:
-                        protected_adult=store.parental_item(owner,version,d.get('seq',0))
+                        try:protected_adult=store.parental_item(owner,version,d.get('seq',0))
+                        except ValueError:
+                            if not current_play_revision()[0]:return self.send(409,{'error':'Lista alterada; atualize o catálogo'})
+                            raise
                         self.parental_require(policy,protected_adult)
                     if d.get('msx_native') is True:
                         media=store.playback_item(owner,version,d.get('seq',0))
                         url=media['url'] if media else None
                     else:
                         url=store.playback_url(owner,version,d.get('seq',0))
-                    if not url:return self.send(404,{'error':'Conteúdo não encontrado'})
+                    if not url:
+                        if not current_play_revision()[0]:return self.send(409,{'error':'Lista alterada; atualize o catálogo'})
+                        return self.send(404,{'error':'Conteúdo não encontrado'})
                     result={'url':url}
                 with store.connect() as catalog_db:
                     current=CATALOG_V3._active(catalog_db,owner)

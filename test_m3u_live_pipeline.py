@@ -64,4 +64,12 @@ class LivePipelineTests(unittest.TestCase):
             self.assertTrue(finished.wait(2));self.assertEqual(published,[])
             with self.assertRaises(PermissionError):manager.status(t,'sid')
 
+    def test_catalog_play_revision_http(self):
+        # This focused CI suite also exercises the actual HTTP regression
+        # from the larger catalogue suite without running unrelated cases.
+        from test_catalog_api import ApiTests
+        case=ApiTests('test_changed_m3u_revision_is_not_a_missing_title_or_a_reused_seq')
+        result=unittest.TestResult();case.run(result)
+        self.assertTrue(result.wasSuccessful(),str(result.errors+result.failures))
+
 if __name__=='__main__':unittest.main()
