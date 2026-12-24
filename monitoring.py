@@ -280,6 +280,8 @@ def migrate(db):
     if 'sub_id' not in columns:
         # Principal e cada sub-dispositivo têm presença própria:
         # reconstrói com PK (device, sub_id), sub_id='' é o principal.
+        # Idempotente: tentativa anterior interrompida não trava o boot.
+        db.execute('DROP TABLE IF EXISTS player_presence_new')
         db.execute('''CREATE TABLE player_presence_new(
             device TEXT NOT NULL, sub_id TEXT NOT NULL DEFAULT '',
             binding TEXT NOT NULL, session_hash TEXT NOT NULL,

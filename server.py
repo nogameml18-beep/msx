@@ -20658,7 +20658,16 @@ def boot_sequence():
     global CATALOG_V3
     BOOT_STATE.update(state='starting',stage='account_schema')
     try:
-        startup_step('account_schema',init)
+        # Deploy sobreposto: a instância antiga pode segurar o SQLite por
+        # alguns segundos. Sem retry, um lock transitório derrubava o
+        # boot para sempre (state=failed) até o próximo deploy manual.
+        for _attempt in range(60):
+            try:
+                startup_step('account_schema',init);break
+            except Exception:
+                if _attempt==59:raise
+                BOOT_STATE.update(state='starting',stage='account_schema')
+                time.sleep(5)
         BOOT_STATE['stage']='catalog_schema'
         CATALOG_V3=startup_step('catalog_schema',lambda:CatalogJobs(DB.parent/'catalog-v3.sqlite3',complete_xtream=True))
         CATALOG_V3.artwork_invalidate=ARTWORK_THUMBS.invalidate
