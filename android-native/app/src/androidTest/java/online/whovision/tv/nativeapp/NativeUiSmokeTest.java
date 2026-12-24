@@ -109,7 +109,7 @@ public final class NativeUiSmokeTest {
             return NativeApi.json("total",12,"catalog_total",288,"categories",groups,"items",rows(kind));
         }
         if(path.equals("/api/device/catalog/summary"))return NativeApi.json("groups",new JSONArray().put(NativeApi.json("kind","live","id","ação|test","name","Ação","count",12,"cat_key","chave-categoria")).put(NativeApi.json("kind","live","id","esportes","name","Futebol e esportes","count",1,"cat_key","esportes-real")));
-        if(path.equals("/api/device/catalog/page")){if("esportes".equals(b.optString("category")))return NativeApi.json("count",1,"items",new JSONArray().put(row("live",42,"Canal esportivo de teste")));return NativeApi.json("count",12,"items",rows("live"));}
+        if(path.equals("/api/device/catalog/page")){if("esportes".equals(b.optString("category")))return NativeApi.json("count",1,"items",new JSONArray().put(row("live",42,"Canal esportivo de teste")));if(b.optInt("after",0)==12)return NativeApi.json("total",14,"count",2,"items",new JSONArray().put(row("live",101,"Canal de teste 1 HD")).put(row("live",13,"Canal de teste 13")));JSONArray first=rows("live");first.put(0,row("live",1,"Canal de teste 1 UHD"));return NativeApi.json("total",14,"count",12,"next",12,"items",first);}
         if(path.equals("/api/device/catalog/epg"))return NativeApi.json("programs",new JSONArray().put(NativeApi.json("title","Guia de teste","start",1700000000,"end",4102444800L)));
         if(path.equals("/api/device/movie/details")||path.equals("/api/device/msx/series/details"))return NativeApi.json("overview","Sinopse de teste autorizada");
         if(path.equals("/api/device/catalog/episodes"))return NativeApi.json("episodes",new JSONArray().put(NativeApi.json("kind","series","seq",23,"name","Episódio de teste","season",1,"episode",1)));
@@ -224,6 +224,7 @@ public final class NativeUiSmokeTest {
         });
     }
 
+    private NativeHeroSwipe findHero(View v){if(v instanceof NativeHeroSwipe)return (NativeHeroSwipe)v;if(v instanceof ViewGroup){ViewGroup group=(ViewGroup)v;for(int i=0;i<group.getChildCount();i++){NativeHeroSwipe h=findHero(group.getChildAt(i));if(h!=null)return h;}}return null;}
     @Test public void authorizedNativeJourney() {
         // On startup the actual cloud profile dialog appears from fixture.
         String expectedShape=InstrumentationRegistry.getArguments().getString("wvExpectedShape","");
@@ -233,6 +234,11 @@ public final class NativeUiSmokeTest {
         if("tv".equals(expectedShape))assertTrue("TV profile must render in landscape",ui.getDisplayWidth()>ui.getDisplayHeight());
         assertTrue("Hero action with real fixture artwork",ui.wait(Until.hasObject(By.descStartsWith("Assistir")),12000));
         screenshot("home");
+        if(!remoteDevice()){
+            final Rect r=new Rect();final String[] before={""};instrumentation.runOnMainSync(()->{NativeHeroSwipe h=findHero(activity.getWindow().getDecorView());assertNotNull(h);assertTrue(h.getGlobalVisibleRect(r));before[0]=h.getContentDescription().toString();});
+            int y=r.top+r.height()/3;assertTrue(ui.swipe(r.left+r.width()*4/5,y,r.left+r.width()/5,y,18));
+            instrumentation.waitForIdleSync();instrumentation.runOnMainSync(()->{NativeHeroSwipe h=findHero(activity.getWindow().getDecorView());assertNotNull(h);assertNotEquals("Horizontal swipe must change selected hero",before[0],h.getContentDescription().toString());});
+        }
         if(remoteDevice()){
             focusRemoteButton("Início",false);
             assertTrue(ui.pressDPadRight()); assertFocusedRemoteControl("Ao vivo",false);
@@ -300,6 +306,10 @@ public final class NativeUiSmokeTest {
         screenshot("series");
         activateTab("Ao vivo");
         assertTrue("Live grid not rendered",ui.wait(Until.hasObject(By.text("Canal de teste 1")),12000));
+        long until=android.os.SystemClock.elapsedRealtime()+10000;final int[] liveCount={0};
+        do{instrumentation.runOnMainSync(()->{GridView g=findGrid(activity.getWindow().getDecorView());if(g!=null)liveCount[0]=g.getCount();});if(liveCount[0]==13)break;android.os.SystemClock.sleep(100);}while(android.os.SystemClock.elapsedRealtime()<until);
+        assertEquals("All live pages, one row for both quality sources",13,liveCount[0]);
+        assertFalse("No live next-page button",ui.hasObject(By.text("Próxima →")));assertFalse("No large live guide button",ui.hasObject(By.text("Programação")));
         screenshot("live");
         activateTab("Futebol");
         assertTrue("Sports catalog not rendered",ui.wait(Until.hasObject(By.text("Canal esportivo de teste")),12000));

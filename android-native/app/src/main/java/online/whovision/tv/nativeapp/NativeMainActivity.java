@@ -68,7 +68,7 @@ public final class NativeMainActivity extends Activity {
     private int after=0,generation=0,catalogTotal=-1;private final java.util.ArrayList<Integer> pageStack=new java.util.ArrayList<>();private boolean busy=false,tv;private JSONArray categories=new JSONArray();
     private final android.util.LruCache<String,JSONObject> pages=new android.util.LruCache<>(24);private JSONObject[] cachedHome;private long cachedHomeAt=0;
     private final java.util.Map<String,Long> pageTimes=new java.util.HashMap<>();
-    private void clearCatalogCache(){pages.evictAll();pageTimes.clear();cachedHome=null;cachedHomeAt=0;catalogTotal=-1;cacheCreated=System.currentTimeMillis();}
+    private void clearCatalogCache(){stopLivePages();pages.evictAll();pageTimes.clear();cachedHome=null;cachedHomeAt=0;catalogTotal=-1;cacheCreated=System.currentTimeMillis();}
     private void putPage(String key,JSONObject page){pages.put(key,page);pageTimes.put(key,System.currentTimeMillis());}
     // First page + categories survive relaunch (same revision/profile/
     // parental scope only) so Filmes/Séries/Ao vivo open instantly and
@@ -107,7 +107,7 @@ public final class NativeMainActivity extends Activity {
     private androidx.media3.ui.PlayerView liveMiniPlayer;
     private TextView liveMiniStatus;private ImageView liveMiniLogo;private ImageButton liveMiniFavorite;
     private boolean foreground;
-    private JSONObject livePreviewItem;private TextView livePreviewGuide,livePreviewNext,livePreviewTitle,livePreviewCategory;private ImageView livePreviewArt;private android.widget.ProgressBar livePreviewBar;private Button livePreviewWatch;private JSONArray liveGuideRows=new JSONArray();private JSONArray liveGuideDays=new JSONArray();
+    private boolean liveGuideLoading;private Runnable liveGuideUpdate;private JSONObject livePreviewItem;private TextView livePreviewGuide,livePreviewNext,livePreviewTitle,livePreviewCategory;private ImageView livePreviewArt;private android.widget.ProgressBar livePreviewBar;private TextView liveCategoryCount;private Future<?> livePagesTask;private int livePageEpoch;private NativeLiveGroups liveGroups;private JSONArray liveGuideRows=new JSONArray();private JSONArray liveGuideDays=new JSONArray();
     // Nav inferior (captura de referência): 5 destinos fixos
     // Início/Ao vivo/Filmes/Séries/Futebol, ativo em pill roxo.
     // "Minha lista" continua aba real, acessível pelo avatar e
@@ -207,10 +207,12 @@ public final class NativeMainActivity extends Activity {
         d.addState(new int[]{android.R.attr.state_pressed},bg(0xff20172d,PURPLE,10));
         d.addState(new int[]{},bg(0x00000000,0,10));return d;
     }
+    private ScrollView hiddenScroll(){ScrollView v=new ScrollView(this);v.setVerticalScrollBarEnabled(false);v.setHorizontalScrollBarEnabled(false);return v;}
+    private HorizontalScrollView hiddenRail(){HorizontalScrollView v=new HorizontalScrollView(this);v.setHorizontalScrollBarEnabled(false);v.setVerticalScrollBarEnabled(false);return v;}
     private LinearLayout linear(int direction){LinearLayout l=new LinearLayout(this);l.setOrientation(direction);return l;}
     private void gap(LinearLayout l,int height){View g=new View(this);l.addView(g,new LinearLayout.LayoutParams(1,dp(height)));}
     private void padding(View v,int n){v.setPadding(dp(n),dp(n),dp(n),dp(n));}
-    private void buildRoot(){releaseEmbeddedPreview();liveMiniPlayer=null;liveMiniStatus=null;liveMiniLogo=null;liveMiniFavorite=null;root=linear(LinearLayout.VERTICAL);root.setBackgroundColor(BG);
+    private void buildRoot(){stopLivePages();releaseEmbeddedPreview();liveMiniPlayer=null;liveMiniStatus=null;liveMiniLogo=null;liveMiniFavorite=null;root=linear(LinearLayout.VERTICAL);root.setBackgroundColor(BG);
         // Home: arte do hero encosta no topo (só o inset da status
         // bar); o header flutua SOBRE a arte, sem empurrá-la.
         boolean homeHero=session!=null&&"home".equals(tab)&&!profilePickerVisible;
@@ -259,7 +261,7 @@ public final class NativeMainActivity extends Activity {
     private void showActivation(String state){
         activationVisible=true;profilePickerVisible=false;tv=isTv();main.removeCallbacks(activationPoll);main.postDelayed(activationPoll,5000);buildRoot();
         root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{0xff1d1034,0xff110d1c,BG}));
-        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setVerticalScrollBarEnabled(false);
+        ScrollView scroll=hiddenScroll();scroll.setFillViewport(true);scroll.setVerticalScrollBarEnabled(false);
         LinearLayout box=linear(LinearLayout.VERTICAL);box.setPadding(dp(10),dp(20),dp(10),dp(18));scroll.addView(box,new ViewGroup.LayoutParams(-1,-2));
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         boolean wide=tv||widthDp()>=720;
@@ -493,7 +495,7 @@ public final class NativeMainActivity extends Activity {
             bar.leftMargin=-dp(contentPad());bar.rightMargin=-dp(contentPad());root.addView(nav,bar);}
         if(tv&&activeNav>=0)nav.getChildAt(activeNav).requestFocus();
     }
-    private void switchTab(String next){if(session==null)return;collectionOpen=false;generation++;busy=false;if(!"home".equals(next))main.removeCallbacks(heroTick);if(!tab.equals(next)){tab=next;category="";categoryKey="";categoryName="Todos";query="";after=0;pageStack.clear();categories=new JSONArray();}showShell();load();}
+    private void switchTab(String next){if(session==null)return;stopLivePages();collectionOpen=false;generation++;busy=false;if(!"home".equals(next))main.removeCallbacks(heroTick);if(!tab.equals(next)){tab=next;category="";categoryKey="";categoryName="Todos";query="";after=0;pageStack.clear();categories=new JSONArray();}showShell();load();}
     // ---- "Quem vai assistir?" (tela cheia pos-login, modelo da referencia) ----
     private String lastProfile(){try{return getSharedPreferences("wv_profiles",MODE_PRIVATE).getString("last","principal");}catch(Exception e){return "principal";}}
     private void saveLastProfile(String id){try{getSharedPreferences("wv_profiles",MODE_PRIVATE).edit().putString("last",id).apply();}catch(Exception ignored){}}
@@ -635,7 +637,7 @@ public final class NativeMainActivity extends Activity {
         buildRoot();
         root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,
             new int[]{0xff1b1030,0xff090910,0xff05050a}));
-        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);
+        ScrollView scroll=hiddenScroll();scroll.setFillViewport(true);
         LinearLayout box=linear(LinearLayout.VERTICAL);box.setGravity(Gravity.CENTER_HORIZONTAL);
         box.setPadding(dp(20),dp(tv?30:44),dp(20),dp(30));
         scroll.addView(box,new ViewGroup.LayoutParams(-1,-1));
@@ -770,7 +772,7 @@ public final class NativeMainActivity extends Activity {
     }
     private Dialog sheet(String title,LinearLayout box,int maxWidth){
         Dialog d=new Dialog(this);d.requestWindowFeature(Window.FEATURE_NO_TITLE);
-        ScrollView scroll=new ScrollView(this);scroll.setVerticalScrollBarEnabled(false);
+        ScrollView scroll=hiddenScroll();scroll.setVerticalScrollBarEnabled(false);
         box.setBackground(bg(NativeWebLayout.SHEET,EDGE,22));padding(box,16);
         if(title!=null&&!title.isEmpty()){box.addView(text(title,22,WHITE,true));gap(box,12);}
         scroll.addView(box);d.setContentView(scroll);
@@ -1098,7 +1100,7 @@ public final class NativeMainActivity extends Activity {
         LinearLayout.LayoutParams tcp=new LinearLayout.LayoutParams(0,-2,1);
         tcp.leftMargin=dp(10);heading.addView(termChip,tcp);
         mainArea.addView(heading);
-        ScrollView scroll=new ScrollView(this);LinearLayout sections=linear(LinearLayout.VERTICAL);
+        ScrollView scroll=hiddenScroll();LinearLayout sections=linear(LinearLayout.VERTICAL);
         scroll.addView(sections);mainArea.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         String[] labels={"Filmes","Séries","Ao vivo"};
         for(int n=0;n<rows.length;n++){
@@ -1166,7 +1168,7 @@ public final class NativeMainActivity extends Activity {
         mainArea.removeAllViews();gap(mainArea,8);mainArea.addView(text("Minha lista",tv?27:26,WHITE,true));gap(mainArea,8);
         mainArea.addView(text("Perfil: "+(profiles==null?pid:profiles.names.get(pid))+" · Lista atual",13,MUTED,false));gap(mainArea,10);
         if(rows.length()==0){mainArea.addView(text("Nenhum título salvo para assistir mais tarde.",14,MUTED,false));return;}
-        warmArt(rows);ScrollView scroll=new ScrollView(this);LinearLayout cards=linear(LinearLayout.VERTICAL);scroll.addView(cards);mainArea.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        warmArt(rows);ScrollView scroll=hiddenScroll();LinearLayout cards=linear(LinearLayout.VERTICAL);scroll.addView(cards);mainArea.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         int cols=NativeWebLayout.catalogColumns(widthDp(),tv),gapDp=tv?8:10,w=dp(NativeReplicaB.rowCardWidthDp(widthDp()-2*contentPad(),cols,gapDp));
         for(int n=0;n<rows.length();n+=cols){LinearLayout row=linear(LinearLayout.HORIZONTAL);
             for(int c=0;c<cols&&n+c<rows.length();c++){
@@ -1267,7 +1269,7 @@ public final class NativeMainActivity extends Activity {
             }
             mainArea.addView(counts);gap(mainArea,4);
         }
-        ScrollView scroll=new ScrollView(this);LinearLayout sections=linear(LinearLayout.VERTICAL);
+        ScrollView scroll=hiddenScroll();LinearLayout sections=linear(LinearLayout.VERTICAL);
         scroll.addView(sections);mainArea.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         if(fav!=null)addCollectionSection(sections,"Favoritos",fav,"favorite",
             "Nenhum favorito neste perfil. Toque no coração de um título para adicionar.");
@@ -1291,7 +1293,7 @@ public final class NativeMainActivity extends Activity {
         if(rows.length()==0){sections.addView(text(emptyText,14,MUTED,false));return;}
         warmArt(rows);
         if("progress".equals(kind)){
-            HorizontalScrollView rail=new HorizontalScrollView(this);
+            HorizontalScrollView rail=hiddenRail();
             rail.setHorizontalScrollBarEnabled(false);rail.setClipChildren(true);
             LinearLayout cards=linear(LinearLayout.HORIZONTAL);rail.addView(cards);
             sections.addView(rail);
@@ -1448,7 +1450,7 @@ public final class NativeMainActivity extends Activity {
             java.util.List<JSONObject> found=new java.util.ArrayList<>();
             for(int n=0;n<rows.length();n++){JSONObject item=rows.optJSONObject(n);if(item!=null&&(q.isEmpty()||item.optString("name").toLowerCase(java.util.Locale.ROOT).contains(q)))found.add(item);}
             if("az".equals(order)||"za".equals(order))java.util.Collections.sort(found,(x,y)->("za".equals(order)?-1:1)*x.optString("name").compareToIgnoreCase(y.optString("name")));
-            int from=Math.min(Math.max(0,page),found.size()),to=Math.min(from+36,found.size());
+            int from=0,to=found.size();
             for(int n=from;n<to;n++)filtered.put(found.get(n));
             JSONObject result=NativeApi.json("items",filtered,"total",found.size(),"count",filtered.length(),"categories",api.liveCategories(s));
             if(to<found.size())result.put("next",to);
@@ -1505,6 +1507,7 @@ public final class NativeMainActivity extends Activity {
         }
     }
     private void prefetchNext(NativeApi.Session s,String family,String selected,String key,String search,Object pageJson,String order){
+        if("live".equals(family)||"sport".equals(family))return;
         JSONObject r=(JSONObject)pageJson;Object next=r.opt("next");
         if(!(next instanceof Number))return;
         int nextPage=((Number)next).intValue();
@@ -1553,7 +1556,7 @@ public final class NativeMainActivity extends Activity {
         homeRefreshAttempts=0;cachedHome=null;showShell();load();
     }
     private void renderHome(JSONObject[] payload){
-        mainArea.removeAllViews();ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);
+        mainArea.removeAllViews();ScrollView scroll=hiddenScroll();scroll.setFillViewport(true);
         // Hero full-bleed: sangra até as bordas (margens negativas do
         // padding do root) sem pintar sobre header/nav — o ScrollView
         // continua sendo a fronteira vertical da rolagem. As rails
@@ -1665,7 +1668,7 @@ public final class NativeMainActivity extends Activity {
         final JSONObject item=heroItems.get(Math.min(heroIndex,heroItems.size()-1));
         final boolean series="series".equals(item.optString("kind"));
         heroHolder.removeAllViews();
-        android.widget.FrameLayout hero=new android.widget.FrameLayout(this);
+        android.widget.FrameLayout hero=new NativeHeroSwipe(this,tv?null:delta->{if(heroItems.size()>1){heroIndex=NativeParity.heroNext(heroIndex,heroItems.size(),delta);heroPausedUntil=System.currentTimeMillis()+15000;renderHero();}});
         GradientDrawable cinema=new GradientDrawable(GradientDrawable.Orientation.TL_BR,
             new int[]{0xff2a1745,0xff120a20,BG});
         hero.setBackground(cinema);hero.setClipChildren(true);
@@ -1798,33 +1801,6 @@ public final class NativeMainActivity extends Activity {
         }
         hero.addView(copy,new android.widget.FrameLayout.LayoutParams(-1,-1));
         hero.setContentDescription("Destaque: "+item.optString("name"));
-        // Swipe horizontal (mobile): troca o destaque sem roubar a
-        // rolagem vertical nem os toques nos botões/dots.
-        hero.setOnTouchListener(new View.OnTouchListener(){
-            private float downX,downY;private boolean horizontal;
-            public boolean onTouch(View v,android.view.MotionEvent event){
-                if(tv||heroItems.size()<2)return false;
-                float density=getResources().getDisplayMetrics().density;
-                switch(event.getActionMasked()){
-                    case android.view.MotionEvent.ACTION_DOWN:
-                        downX=event.getX();downY=event.getY();horizontal=false;return false;
-                    case android.view.MotionEvent.ACTION_MOVE:
-                        if(!horizontal&&Math.abs(event.getX()-downX)>24*density
-                                &&Math.abs(event.getX()-downX)>Math.abs(event.getY()-downY)){
-                            horizontal=true;
-                            v.getParent().requestDisallowInterceptTouchEvent(true);}
-                        return horizontal;
-                    case android.view.MotionEvent.ACTION_UP:
-                        int delta=NativeParity.heroSwipeDelta(
-                            (event.getX()-downX)/density,(event.getY()-downY)/density);
-                        if(horizontal&&delta!=0){
-                            heroIndex=NativeParity.heroNext(heroIndex,heroItems.size(),delta);
-                            heroPausedUntil=System.currentTimeMillis()+15000;
-                            renderHero();return true;}
-                        return horizontal;
-                    case android.view.MotionEvent.ACTION_CANCEL:
-                        return horizontal;
-                    default:return false;}}});
         // Cadeia D-pad (TV): nav -> Assistir/Detalhes/coração -> dots.
         if(tv){
             watch.setNextFocusUpId(activeNavId);
@@ -2046,7 +2022,7 @@ public final class NativeMainActivity extends Activity {
     }
     private void addContinueRail(LinearLayout sections,JSONArray rows){
         sectionHeading(sections,"CONTINUAR ASSISTINDO");
-        HorizontalScrollView rail=new HorizontalScrollView(this);rail.setHorizontalScrollBarEnabled(false);
+        HorizontalScrollView rail=hiddenRail();rail.setHorizontalScrollBarEnabled(false);
         rail.setClipChildren(true);rail.setClipToPadding(true);rail.setPadding(dp(2),dp(2),dp(2),dp(4));
         LinearLayout cards=linear(LinearLayout.HORIZONTAL);cards.setClipChildren(true);
         rail.addView(cards);sections.addView(rail);
@@ -2069,7 +2045,7 @@ public final class NativeMainActivity extends Activity {
                 new LinearLayout.LayoutParams(dp(tv?240:200),dp(48)));
             gap(sections,16);return;
         }
-        HorizontalScrollView rail=new HorizontalScrollView(this);rail.setHorizontalScrollBarEnabled(false);
+        HorizontalScrollView rail=hiddenRail();rail.setHorizontalScrollBarEnabled(false);
         // Clipped rails: the hollow rank stays in its reserved column and
         // cannot paint over the neighbouring cover/title while scrolling.
         rail.setClipChildren(true);rail.setClipToPadding(true);rail.setPadding(dp(2),dp(2),dp(2),dp(4));
@@ -2137,7 +2113,7 @@ public final class NativeMainActivity extends Activity {
         if(live)card.setGravity(Gravity.CENTER_VERTICAL);
         if(live&&indexInPage>=0){
             String sourceNumber=item.optString("number",item.optString("stream_number",""));
-            TextView number=text(sourceNumber.matches("[0-9]{1,8}")&&!sourceNumber.matches("0+")?sourceNumber:NativeReplicaB.channelNumber(pageStack.size()*36,indexInPage),
+            TextView number=text(sourceNumber.matches("[0-9]{1,8}")&&!sourceNumber.matches("0+")?sourceNumber:NativeReplicaB.channelNumber(0,indexInPage),
                 tv?15:11,MUTED,true);
             number.setGravity(Gravity.CENTER);number.setIncludeFontPadding(false);
             card.addView(number,new LinearLayout.LayoutParams(dp(tv?40:26),-2));
@@ -2172,7 +2148,7 @@ public final class NativeMainActivity extends Activity {
             }
             card.addView(frame,new LinearLayout.LayoutParams(-1,-2));
         }
-        String nameValue=item.optString("name","Título indisponível");
+        String nameValue=live?NativeLiveGroups.name(item):item.optString("name","Título indisponível");
         TextView name=text(nameValue,tv?16:widthDp()<=350?12:13,WHITE,true);name.setMaxLines(live?1:2);name.setEllipsize(TextUtils.TruncateAt.END);name.setIncludeFontPadding(false);
         if(live){
             LinearLayout copy=linear(LinearLayout.VERTICAL);
@@ -2226,7 +2202,7 @@ public final class NativeMainActivity extends Activity {
         return b;
     }
     private void chooseCategory(String id,String key,String name){
-        category=id;categoryKey=key;categoryName=name;after=0;pageStack.clear();
+        stopLivePages();category=id;categoryKey=key;categoryName=name;after=0;pageStack.clear();
         if(!pendingSortOrder.isEmpty()){
             if(!id.isEmpty())sortOrders.put(tab,pendingSortOrder);pendingSortOrder="";}
         load();
@@ -2252,7 +2228,7 @@ public final class NativeMainActivity extends Activity {
         LinearLayout box=linear(LinearLayout.VERTICAL);
         box.setBackground(bg(PANEL,EDGE,16));padding(box,10);
         box.addView(text("CATEGORIAS",12,PURPLE,true));gap(box,8);
-        ScrollView scroll=new ScrollView(this);scroll.setVerticalScrollBarEnabled(false);
+        ScrollView scroll=hiddenScroll();scroll.setVerticalScrollBarEnabled(false);
         LinearLayout list=linear(LinearLayout.VERTICAL);scroll.addView(list);
         box.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         addCategoryButtons(list,true);
@@ -2271,7 +2247,7 @@ public final class NativeMainActivity extends Activity {
         label.setLetterSpacing(.08f);label.setIncludeFontPadding(false);copy.addView(label);
         TextView name=text(displayCategory(categoryName),16,WHITE,true);name.setMaxLines(2);
         name.setEllipsize(TextUtils.TruncateAt.END);name.setIncludeFontPadding(false);copy.addView(name);trigger.addView(copy,new LinearLayout.LayoutParams(0,-2,1));
-        if(count>=0){TextView qty=text(NativeReplicaB.grouped(count),13,MUTED,true);
+        if(count>=0){TextView qty=text(NativeReplicaB.grouped(count),13,MUTED,true);if(live)liveCategoryCount=qty;
             LinearLayout.LayoutParams qp=new LinearLayout.LayoutParams(-2,-2);qp.leftMargin=dp(10);trigger.addView(qty,qp);}
         ImageView down=glyph("down",PURPLE);LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(dp(20),dp(20));cp.leftMargin=dp(10);trigger.addView(down,cp);
         trigger.setContentDescription("Categoria: "+displayCategory(categoryName));trigger.setOnClickListener(v->categoryDialog());return trigger;
@@ -2308,12 +2284,13 @@ public final class NativeMainActivity extends Activity {
      *  acima no mobile, grade de capas inteiras com foco visível e
      *  paginação fixa em fluxo (nada flutuando sobre o conteúdo). */
     private void renderPage(JSONObject d,boolean live){
-        releaseEmbeddedPreview();liveMiniPlayer=null;liveMiniLogo=null;liveMiniStatus=null;liveMiniFavorite=null;
+        stopLivePages();liveCategoryCount=null;releaseEmbeddedPreview();liveMiniPlayer=null;liveMiniLogo=null;liveMiniStatus=null;liveMiniFavorite=null;
         mainArea.removeAllViews();gap(mainArea,8);
         String title=live?(tab.equals("sport")?"Futebol e esportes":"Ao vivo"):tab.equals("movie")?"Filmes":"Séries";
         int total=d.optInt("total",d.optInt("count",-1));
         catalogTotal=d.optInt("catalog_total",category.isEmpty()?total:catalogTotal);
         data=NativeApi.family(NativeApi.array(d,"items"),session!=null&&session.parentalUnlocked());
+        if(live){liveGroups=new NativeLiveGroups();liveGroups.add(data);data=liveGroups.items;}else liveGroups=null;
         warmArt(data);
         LinearLayout titleRow=linear(LinearLayout.HORIZONTAL);titleRow.setGravity(Gravity.CENTER_VERTICAL);
         titleRow.addView(text(title,tv?27:widthDp()<350?23:26,WHITE,true),new LinearLayout.LayoutParams(-2,-2));
@@ -2410,7 +2387,7 @@ public final class NativeMainActivity extends Activity {
             -(beside?NativeReplicaB.previewWidthDp(widthDp())+10:0);
         final int cols=live?1:NativeWebLayout.catalogColumns(tv?contentWidthDp:widthDp(),tv);
         final int cardGap=live?5:tv?8:widthDp()<=350?8:widthDp()>=650?13:11;
-        grid=new NativePosterGrid(this,tv);grid.setNumColumns(cols);
+        grid=new NativePosterGrid(this,tv);grid.setVerticalScrollBarEnabled(false);grid.setHorizontalScrollBarEnabled(false);grid.setNumColumns(cols);
         grid.setHorizontalSpacing(dp(cardGap));grid.setVerticalSpacing(dp(cardGap));
         grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
         GradientDrawable ring=bg(0,WHITE,10);ring.setStroke(dp(tv?3:2),WHITE);grid.setSelector(ring);
@@ -2433,7 +2410,7 @@ public final class NativeMainActivity extends Activity {
             public void onNothingSelected(AdapterView<?> parent){}});
         if(beside){
             liveRow.addView(grid,new LinearLayout.LayoutParams(0,-1,1));
-            ScrollView previewScroll=new ScrollView(this);
+            ScrollView previewScroll=hiddenScroll();
             previewScroll.setVerticalScrollBarEnabled(false);
             previewScroll.addView(livePreviewPane());
             LinearLayout.LayoutParams pp=new LinearLayout.LayoutParams(
@@ -2446,7 +2423,7 @@ public final class NativeMainActivity extends Activity {
         pages.setGravity(Gravity.CENTER_VERTICAL);pages.setBackground(bg(BG,0,0));padding(pages,3);
         Object next=d.opt("next");
         boolean hasNext=next instanceof Number;
-        if(!pageStack.isEmpty()||hasNext){
+        if(!live&&(!pageStack.isEmpty()||hasNext)){
             boolean canPrev=!pageStack.isEmpty();
             Button prev=button("← Anterior",false,()->{if(!pageStack.isEmpty()){after=pageStack.remove(pageStack.size()-1);load();}});
             prev.setEnabled(canPrev);prev.setAlpha(canPrev?1f:0.35f);
@@ -2467,6 +2444,27 @@ public final class NativeMainActivity extends Activity {
             else if(liveMiniStatus!=null)liveMiniStatus.setText("Selecione um canal");
         }
         if(tv&&grid.getCount()>0){grid.setSelection(0);grid.requestFocus();}
+        if(live){if(hasNext)continueLivePages(((Number)next).intValue());else updateLiveCount();}
+    }
+    private void stopLivePages(){livePageEpoch++;if(livePagesTask!=null){livePagesTask.cancel(true);livePagesTask=null;}}
+    private void updateLiveCount(){if(liveGroups==null)return;int n=liveGroups.items.length();if(liveCategoryCount!=null)liveCategoryCount.setText(NativeReplicaB.grouped(n));if(category.isEmpty()&&query.isEmpty())catalogTotal=n;}
+    /** Virtualized grid: show the first channels immediately and append every remaining cursor in background. */
+    private void continueLivePages(int cursor){
+        final int epoch=livePageEpoch;final NativeApi.Session s=session;final String family=tab,selected=category,key=categoryKey,q=query,order=sortOrder(tab),pid=profile;
+        final boolean unlocked=s.parentalUnlocked();final GridView target=grid;final NativeLiveGroups groups=liveGroups;
+        if(groups==null||!q.isEmpty())return;if(liveCategoryCount!=null)liveCategoryCount.setText(NativeReplicaB.grouped(groups.items.length())+"+");
+        livePagesTask=catalogIo.submit(()->{
+            java.util.HashSet<Integer> visited=new java.util.HashSet<>();int next=cursor;
+            while(!Thread.currentThread().isInterrupted()&&visited.add(next)){
+                JSONObject page=null;for(int attempt=0;attempt<3;attempt++)try{page=api.live(s,selected,key,next,order);break;}catch(Exception failure){if(failure instanceof NativeApi.ApiError&&(((NativeApi.ApiError)failure).status==401||((NativeApi.ApiError)failure).status==403))break;try{Thread.sleep(800L*(attempt+1));}catch(InterruptedException stop){return;}}
+                if(page==null){main.post(()->{if(epoch==livePageEpoch&&grid==target&&session==s&&!isFinishing()){Toast.makeText(this,"Alguns canais ainda não carregaram. Reabra a categoria para tentar novamente.",Toast.LENGTH_LONG).show();}});return;}
+                final JSONArray rows=NativeApi.family(NativeApi.array(page,"items"),unlocked);final Object following=page.opt("next");
+                final boolean finished=!(following instanceof Number)||visited.contains(following instanceof Number?((Number)following).intValue():-1);
+                main.post(()->{if(epoch!=livePageEpoch||grid!=target||session!=s||!family.equals(tab)||!selected.equals(category)||!key.equals(categoryKey)||!pid.equals(profile)||s.parentalUnlocked()!=unlocked||isFinishing())return;
+                    groups.add(rows);warmArt(rows);if(!finished&&liveCategoryCount!=null)liveCategoryCount.setText(NativeReplicaB.grouped(groups.items.length())+"+");if(target.getAdapter() instanceof BaseAdapter)((BaseAdapter)target.getAdapter()).notifyDataSetChanged();if(finished)updateLiveCount();});
+                if(finished)return;next=((Number)following).intValue();
+            }
+        });
     }
     /** Preview do canal (réplica): selo AO VIVO + categoria, logo
      *  inteira em caixa própria, título uma vez, EPG AGORA/A seguir em
@@ -2513,12 +2511,11 @@ public final class NativeMainActivity extends Activity {
         livePreviewBar.setMax(1000);livePreviewBar.setProgress(0);livePreviewBar.setProgressTintList(android.content.res.ColorStateList.valueOf(PURPLE));
         facts.addView(livePreviewBar,new LinearLayout.LayoutParams(-1,dp(4)));gap(facts,3);
         livePreviewNext=text("",12,MUTED,false);livePreviewNext.setSingleLine(true);livePreviewNext.setEllipsize(TextUtils.TruncateAt.END);facts.addView(livePreviewNext);
-        LinearLayout actions=linear(LinearLayout.HORIZONTAL);
-        livePreviewWatch=button("Assistir",true,()->{if(livePreviewItem!=null)play(livePreviewItem);});
-        actions.addView(livePreviewWatch,new LinearLayout.LayoutParams(0,dp(44),1));
-        Button guide=button("Programação",false,this::liveGuideDialog);
-        LinearLayout.LayoutParams gp=new LinearLayout.LayoutParams(0,dp(44),1);gp.leftMargin=dp(8);actions.addView(guide,gp);
-        gap(facts,6);facts.addView(actions);pane.addView(facts);return pane;
+        // EPG is the actionable guide, not a second oversized button.
+        View.OnClickListener guideTap=v->liveGuideDialog();
+        livePreviewGuide.setMinHeight(dp(32));livePreviewGuide.setGravity(Gravity.CENTER_VERTICAL);livePreviewGuide.setFocusable(true);livePreviewGuide.setClickable(true);livePreviewGuide.setContentDescription("Abrir guia de programação completa");livePreviewGuide.setOnClickListener(guideTap);
+        livePreviewBar.setOnClickListener(guideTap);livePreviewNext.setOnClickListener(guideTap);
+        livePreviewGuide.setBackground(cardBg());pane.addView(facts);return pane;
     }
     private void paintLiveFavorite(){
         if(liveMiniFavorite==null||livePreviewItem==null)return;
@@ -2542,7 +2539,7 @@ public final class NativeMainActivity extends Activity {
             if(epoch!=previewEpoch||session!=s||!foreground)return;
             previewTask=previewIo.submit(()->{
                 try{
-                    String url=api.authorize(s,item);
+                    String url=api.authorize(s,NativeLiveGroups.source(item));
                     main.post(()->{if(epoch!=previewEpoch||session!=s||!foreground||target!=liveMiniPlayer||isFinishing())return;
                         embeddedLive.open(this,target,url,playbackPrefs(),(status,playing)->{
                             if(epoch!=previewEpoch||target!=liveMiniPlayer)return;
@@ -2592,7 +2589,7 @@ public final class NativeMainActivity extends Activity {
             if(!any)emptyDays.add(e.getKey());}
         for(Integer offset:emptyDays)byDay.remove(offset);
         if(byDay.isEmpty())return false;
-        HorizontalScrollView chipsScroll=new HorizontalScrollView(this);
+        HorizontalScrollView chipsScroll=hiddenRail();
         chipsScroll.setHorizontalScrollBarEnabled(false);chipsScroll.setClipChildren(true);
         LinearLayout chips=linear(LinearLayout.HORIZONTAL);chipsScroll.addView(chips);
         box.addView(chipsScroll);gap(box,10);
@@ -2673,6 +2670,7 @@ public final class NativeMainActivity extends Activity {
     }
     private void liveGuideDialog(){
         if(livePreviewItem==null)return;
+        final JSONObject requestedChannel=livePreviewItem;
         LinearLayout box=linear(LinearLayout.VERTICAL);padding(box,16);
         box.setBackground(bg(PANEL,EDGE,20));
         LinearLayout head=linear(LinearLayout.HORIZONTAL);head.setGravity(Gravity.CENTER_VERTICAL);
@@ -2682,33 +2680,28 @@ public final class NativeMainActivity extends Activity {
         head.addView(logo,new LinearLayout.LayoutParams(dp(tv?92:68),dp(tv?58:44)));
         LinearLayout headCopy=linear(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams hcp=new LinearLayout.LayoutParams(0,-2,1);hcp.leftMargin=dp(12);
-        TextView channel=text(livePreviewItem.optString("name","Canal"),20,WHITE,true);
+        TextView channel=text(NativeLiveGroups.name(livePreviewItem),20,WHITE,true);
         channel.setMaxLines(1);channel.setEllipsize(TextUtils.TruncateAt.END);
         headCopy.addView(channel);
         headCopy.addView(text("Programação da lista · dias disponíveis no EPG",12,MUTED,false));
         head.addView(headCopy,hcp);box.addView(head);gap(box,12);
-        if(!addGuideSections(box,liveGuideRows,liveGuideDays))
-            box.addView(text("A lista não disponibilizou programação para este canal.",14,MUTED,false));
-        gap(box,12);
-        LinearLayout actions=linear(LinearLayout.HORIZONTAL);
-        Button watch=button("▶ Assistir",true,()->{if(livePreviewItem!=null)play(livePreviewItem);});
-        actions.addView(watch,new LinearLayout.LayoutParams(0,dp(52),1));
+        LinearLayout guideBox=linear(LinearLayout.VERTICAL);box.addView(guideBox);
         Dialog dialog=new Dialog(this);dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
-        Button back=button("Voltar",false,dialog::dismiss);
-        LinearLayout.LayoutParams bp=new LinearLayout.LayoutParams(0,dp(52),1);bp.leftMargin=dp(8);
-        actions.addView(back,bp);box.addView(actions);
-        ScrollView scroll=new ScrollView(this);scroll.addView(box);
+        Runnable fill=()->{if(livePreviewItem!=requestedChannel)return;guideBox.removeAllViews();if(liveGuideLoading)guideBox.addView(text("Consultando programação…",14,MUTED,false));else if(!addGuideSections(guideBox,liveGuideRows,liveGuideDays))guideBox.addView(text("A lista não disponibilizou programação para este canal.",14,MUTED,false));};
+        fill.run();liveGuideUpdate=fill;dialog.setOnDismissListener(v->{if(liveGuideUpdate==fill)liveGuideUpdate=null;});
+        gap(box,12);Button back=button("Voltar",false,dialog::dismiss);box.addView(back,new LinearLayout.LayoutParams(-1,dp(48)));
+        ScrollView scroll=hiddenScroll();scroll.addView(box);
         dialog.setContentView(scroll);dialog.show();
         if(dialog.getWindow()!=null){
             dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
             dialog.getWindow().setLayout(
                 Math.min(getResources().getDisplayMetrics().widthPixels-dp(28),dp(tv?720:560)),
                 Math.min(getResources().getDisplayMetrics().heightPixels-dp(48),dp(760)));}
-        if(tv)watch.requestFocus();
+        if(tv)back.requestFocus();
     }
     private void selectLivePreview(JSONObject item){
-        if(item==null||session==null)return;livePreviewItem=item;liveGuideRows=new JSONArray();liveGuideDays=new JSONArray();
-        if(livePreviewTitle!=null)livePreviewTitle.setText(item.optString("name","Canal"));
+        if(item==null||session==null)return;livePreviewItem=item;liveGuideLoading=true;liveGuideUpdate=null;liveGuideRows=new JSONArray();liveGuideDays=new JSONArray();
+        if(livePreviewTitle!=null)livePreviewTitle.setText(NativeLiveGroups.name(item));
         if(livePreviewCategory!=null){
             String secondary=NativeParity.liveSecondaryLabel(item.optString("name",""),
                 item.optString("category_name",item.optString("group","")));
@@ -2753,13 +2746,12 @@ public final class NativeMainActivity extends Activity {
                 final String nextFinal=nextShown;
                 final int progress=(int)Math.round(fraction*1000);
                 main.post(()->{if(livePreviewItem==item&&livePreviewGuide!=null&&!isFinishing()){
-                    liveGuideRows=rows;liveGuideDays=days;
+                    liveGuideRows=rows;liveGuideDays=days;liveGuideLoading=false;if(liveGuideUpdate!=null)liveGuideUpdate.run();
                     livePreviewGuide.setText(shownFinal);
                     if(livePreviewNext!=null)livePreviewNext.setText(nextFinal);
                     if(livePreviewBar!=null)livePreviewBar.setProgress(progress);}});
             }catch(Exception e){
-                main.post(()->{if(livePreviewItem==item&&livePreviewGuide!=null)
-                    livePreviewGuide.setText("Programação indisponível no momento.");});
+                main.post(()->{if(livePreviewItem==item&&livePreviewGuide!=null){liveGuideLoading=false;if(liveGuideUpdate!=null)liveGuideUpdate.run();livePreviewGuide.setText("Programação indisponível no momento.");}});
             }
         });
     }
@@ -2826,7 +2818,7 @@ public final class NativeMainActivity extends Activity {
         LinearLayout.LayoutParams closeP=new LinearLayout.LayoutParams(dp(44),dp(44));closeP.leftMargin=dp(8);header.addView(close,closeP);sheet.addView(header);gap(sheet,8);
         EditText search=new EditText(this);search.setSingleLine(true);search.setHint("Filtrar categorias");search.setTextColor(WHITE);search.setHintTextColor(MUTED);search.setTextSize(16);
         search.setPadding(dp(12),dp(8),dp(12),dp(8));search.setBackground(bg(BG,EDGE,10));sheet.addView(search,new LinearLayout.LayoutParams(-1,dp(48)));gap(sheet,8);
-        ListView list=new ListView(this);list.setDivider(null);list.setDividerHeight(dp(5));list.setVerticalScrollBarEnabled(true);list.setClipToPadding(false);list.setPadding(dp(2),0,dp(2),dp(5));
+        ListView list=new ListView(this);list.setDivider(null);list.setDividerHeight(dp(5));list.setVerticalScrollBarEnabled(false);list.setClipToPadding(false);list.setPadding(dp(2),0,dp(2),dp(5));
         sheet.addView(list,new LinearLayout.LayoutParams(-1,0,1));
         java.util.List<JSONObject> visible=new java.util.ArrayList<>();
         BaseAdapter adapter=new BaseAdapter(){
@@ -2917,7 +2909,7 @@ public final class NativeMainActivity extends Activity {
         boolean series="series".equals(item.optString("kind"));
         Dialog dialog=new Dialog(this);dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         LinearLayout surface=linear(LinearLayout.VERTICAL);surface.setBackgroundColor(0xff080a12);
-        ScrollView sc=new ScrollView(this);sc.setFillViewport(true);
+        ScrollView sc=hiddenScroll();sc.setFillViewport(true);
         sc.setVerticalScrollBarEnabled(false);
         LinearLayout content=linear(LinearLayout.VERTICAL);content.setClipChildren(true);content.setBackgroundColor(0xff080a12);
         sc.addView(content);
@@ -2952,7 +2944,7 @@ public final class NativeMainActivity extends Activity {
         String wide=art(item,true);
         int heroHeight=dp(NativeFrenteC.detailsHeroHeightDp(dialogWidthDp,tv));
         backdrop.setVisibility(View.GONE);
-        if(!NativeImages.allowed(wide).isEmpty())showArt(backdrop,item,true,()->backdrop.setVisibility(View.VISIBLE));
+        if(!tv&&!NativeImages.allowed(wide).isEmpty())showArt(backdrop,item,true,()->backdrop.setVisibility(View.VISIBLE));
         content.addView(backdrop,new LinearLayout.LayoutParams(-1,heroHeight));
         LinearLayout body=linear(LinearLayout.VERTICAL);
         body.setPadding(dp(tv?26:18),dp(18),dp(tv?26:18),dp(22));
@@ -2961,7 +2953,7 @@ public final class NativeMainActivity extends Activity {
         ImageView poster=new NativePosterImageView(this);poster.setScaleType(ImageView.ScaleType.FIT_CENTER);
         poster.setBackground(bg(0xff05050a,EDGE,14));poster.setClipToOutline(true);
         String cover=art(item,false);
-        int posterWidth=tv?dp(NativeFrenteC.detailsPosterWidthDp(widthDp(),true)):0;
+        int posterWidth=tv?dp(Math.min(NativeFrenteC.detailsPosterWidthDp(widthDp(),true),Math.max(76,getResources().getConfiguration().screenHeightDp/5))):0;
         if(posterWidth==0||NativeImages.allowed(cover).isEmpty())poster.setVisibility(View.GONE);
         else showArt(poster,item,false,null);
         head.addView(poster,new LinearLayout.LayoutParams(posterWidth,
@@ -2974,7 +2966,7 @@ public final class NativeMainActivity extends Activity {
         title.setMaxLines(tv?3:5);title.setEllipsize(TextUtils.TruncateAt.END);
         title.setLineSpacing(0,1.08f);copy.addView(title);
         gap(copy,10);
-        HorizontalScrollView chipsScroll=new HorizontalScrollView(this);
+        HorizontalScrollView chipsScroll=hiddenRail();
         chipsScroll.setHorizontalScrollBarEnabled(false);
         LinearLayout chipsRow=linear(LinearLayout.HORIZONTAL);
         chipsScroll.addView(chipsRow);
@@ -3140,7 +3132,7 @@ public final class NativeMainActivity extends Activity {
         gap(box,14);
         if(!people.isEmpty()){
             box.addView(text("ELENCO",13,PURPLE,true));gap(box,10);
-            HorizontalScrollView scroll=new HorizontalScrollView(this);
+            HorizontalScrollView scroll=hiddenRail();
             scroll.setHorizontalScrollBarEnabled(false);scroll.setClipChildren(true);
             LinearLayout cards=linear(LinearLayout.HORIZONTAL);
             scroll.addView(cards);box.addView(scroll);
@@ -3246,7 +3238,7 @@ public final class NativeMainActivity extends Activity {
     private void renderSeasonPicker(LinearLayout box,JSONObject item,Dialog dialog,
             java.util.TreeMap<Integer,java.util.List<JSONObject>> seasons){
         gap(box,10);
-        HorizontalScrollView chipsScroll=new HorizontalScrollView(this);
+        HorizontalScrollView chipsScroll=hiddenRail();
         chipsScroll.setHorizontalScrollBarEnabled(false);
         LinearLayout chips=linear(LinearLayout.HORIZONTAL);
         chipsScroll.addView(chips);box.addView(chipsScroll);gap(box,12);
@@ -3366,7 +3358,7 @@ public final class NativeMainActivity extends Activity {
             gap(box,16);
             box.addView(text(rail[1].toUpperCase(java.util.Locale.forLanguageTag("pt-BR")),13,PURPLE,true));
             gap(box,8);
-            HorizontalScrollView scroll=new HorizontalScrollView(this);
+            HorizontalScrollView scroll=hiddenRail();
             scroll.setHorizontalScrollBarEnabled(false);scroll.setClipChildren(true);
             LinearLayout cards=linear(LinearLayout.HORIZONTAL);scroll.addView(cards);
             box.addView(scroll);
@@ -3384,7 +3376,7 @@ public final class NativeMainActivity extends Activity {
             if(list.length()==0){Toast.makeText(this,"Temporadas indisponíveis nesta lista.",Toast.LENGTH_LONG).show();return;}
             java.util.TreeMap<Integer,java.util.List<JSONObject>> seasons=groupSeasons(list);
             Dialog dialog=new Dialog(this);dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
-            ScrollView sc=new ScrollView(this);LinearLayout content=linear(LinearLayout.VERTICAL);
+            ScrollView sc=hiddenScroll();LinearLayout content=linear(LinearLayout.VERTICAL);
             content.setPadding(dp(18),dp(16),dp(18),dp(16));content.setBackground(bg(PANEL,EDGE,20));
             sc.addView(content);
             LinearLayout head=linear(LinearLayout.HORIZONTAL);head.setGravity(Gravity.CENTER_VERTICAL);
@@ -3441,7 +3433,7 @@ public final class NativeMainActivity extends Activity {
         Button back=button("Voltar",false,dialog::dismiss);
         LinearLayout.LayoutParams bp=new LinearLayout.LayoutParams(0,dp(52),1);bp.leftMargin=dp(8);
         actions.addView(back,bp);box.addView(actions);
-        ScrollView scroll=new ScrollView(this);scroll.addView(box);
+        ScrollView scroll=hiddenScroll();scroll.addView(box);
         dialog.setContentView(scroll);dialog.show();
         if(dialog.getWindow()!=null){
             dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
@@ -3464,7 +3456,7 @@ public final class NativeMainActivity extends Activity {
     }
     private void play(JSONObject item){if(session==null||busy)return;final NativeApi.Session s=session;final String pid=profile;
         releaseEmbeddedPreview();
-        request(()->api.authorize(s,item),url->{if("live".equals(item.optString("kind")))recordRecentLive(item);Intent i=new Intent(this,NativePlayerActivity.class);i.putExtra("url",url);i.putExtra("title",item.optString("name"));boolean live="live".equals(item.optString("kind"));i.putExtra("live",live);
+        request(()->api.authorize(s,"live".equals(item.optString("kind"))?NativeLiveGroups.source(item):item),url->{if("live".equals(item.optString("kind")))recordRecentLive(item);Intent i=new Intent(this,NativePlayerActivity.class);i.putExtra("url",url);i.putExtra("title","live".equals(item.optString("kind"))?NativeLiveGroups.name(item):item.optString("name"));boolean live="live".equals(item.optString("kind"));i.putExtra("live",live);
             i.putExtra("category",item.optString("category_name",item.optString("group",categoryName)));
             {int index=-1;if(live)for(int n=0;n<data.length();n++)if(data.optJSONObject(n)==item){index=n;break;}
                 NativeLiveSession.install(api,s,index>=0?data:new JSONArray().put(item),Math.max(0,index),pid);}long resume=0;try{if(profiles!=null&&!live)resume=profiles.resume(s,pid,item);}catch(Exception ignored){}i.putExtra("resume_ms",resume);
@@ -3495,5 +3487,5 @@ public final class NativeMainActivity extends Activity {
     @Override protected void onResume(){super.onResume();foreground=true;
         if(session!=null&&(tab.equals("live")||tab.equals("sport"))&&liveMiniPlayer!=null&&livePreviewItem!=null)startEmbeddedPreview(livePreviewItem);}
     @Override protected void onPause(){foreground=false;releaseEmbeddedPreview();super.onPause();}
-    @Override protected void onDestroy(){releaseEmbeddedPreview();previewIo.shutdownNow();generation++;session=null;refreshingPlaylist=false;main.removeCallbacks(presenceTick);main.removeCallbacks(revalidateTick);main.removeCallbacks(activationPoll);main.removeCallbacks(clockTick);main.removeCallbacks(heroTick);io.shutdownNow();guideIo.shutdownNow();detailsIo.shutdownNow();homeIo.shutdownNow();catalogIo.shutdownNow();if(images!=null)images.close();super.onDestroy();}
+    @Override protected void onDestroy(){stopLivePages();releaseEmbeddedPreview();previewIo.shutdownNow();generation++;session=null;refreshingPlaylist=false;main.removeCallbacks(presenceTick);main.removeCallbacks(revalidateTick);main.removeCallbacks(activationPoll);main.removeCallbacks(clockTick);main.removeCallbacks(heroTick);io.shutdownNow();guideIo.shutdownNow();detailsIo.shutdownNow();homeIo.shutdownNow();catalogIo.shutdownNow();if(images!=null)images.close();super.onDestroy();}
 }

@@ -17,8 +17,8 @@ android {
         // Preview only. Confirm store versions and migration before release.
         // Bump versionCode on every preview handed to a device: same/lower
         // versionCode + a different debug key = "App não instalado".
-        versionCode 19
-        versionName '2.0.6-web-parity-preview'
+        versionCode 20
+        versionName '2.0.7-web-parity-preview'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
 
