@@ -45,6 +45,7 @@ def init(db):
     db.execute("CREATE INDEX IF NOT EXISTS reseller_parent_idx ON reseller_parents(parent_id)")
     db.execute("""CREATE TABLE IF NOT EXISTS reseller_profiles (
         group_id INTEGER PRIMARY KEY, phone TEXT NOT NULL DEFAULT '', created_at INTEGER)""")
+    _history_columns(db,"reseller_profiles",(("brand_name","TEXT NOT NULL DEFAULT ''"),))
     db.execute("""CREATE TABLE IF NOT EXISTS reseller_audit (
         id INTEGER PRIMARY KEY AUTOINCREMENT, group_id INTEGER NOT NULL,
         actor TEXT NOT NULL, action TEXT NOT NULL, created_at INTEGER NOT NULL)""")
@@ -173,12 +174,39 @@ def parent_of(db, group):
     row=db.execute("SELECT parent_id FROM reseller_parents WHERE group_id=?",(group,)).fetchone()
     return row[0] if row else None
 
+def hierarchy_label(parent_id):
+    """Rótulo da hierarquia: direto do Administrador é Master; qualquer
+    nível abaixo de um Master é Revenda, continuamente. Só o rótulo muda;
+    as funções e permissões são as mesmas em todos os níveis."""
+    return "Master" if parent_id is None else "Revenda"
+
+def brand_name(db, group):
+    """Marca própria da revenda; sem marca definida, o nome da conta."""
+    if not group:return "WhoVision"
+    row=db.execute("""SELECT COALESCE(NULLIF(pf.brand_name,''),g.name) FROM client_groups g
+        LEFT JOIN reseller_profiles pf ON pf.group_id=g.id WHERE g.id=?""",(group,)).fetchone()
+    return row[0] if row and row[0] else "WhoVision"
+
+def set_brand_name(db, group, name, actor, now):
+    if not isinstance(name,str) or not 1<=len(name.strip())<=60 or \
+            any(ord(ch)<32 or ord(ch)==127 for ch in name):
+        raise ValueError("Nome da marca deve ter de 1 a 60 caracteres")
+    if not db.execute("SELECT 1 FROM reseller_accounts WHERE group_id=?",(group,)).fetchone():
+        raise ValueError("Revenda não encontrada")
+    name=name.strip()
+    db.execute("""INSERT INTO reseller_profiles(group_id,brand_name) VALUES (?,?)
+        ON CONFLICT(group_id) DO UPDATE SET brand_name=excluded.brand_name""",(group,name))
+    db.execute("INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)",
+               (group,actor,"Marca atualizada: "+name,now))
+    return name
+
 def network(db, group=None):
     rows=db.execute("""SELECT a.group_id,g.name,a.email,a.enabled,p.parent_id,
         COALESCE(aa.enabled,0) AS annual_enabled,COALESCE(ma.enabled,0) AS monthly_enabled,
         COALESCE(n.annual_active,0) AS annual_active,COALESCE(n.monthly_active,0) AS monthly_active,
         COALESCE(n.other_active,0) AS other_active,COALESCE(n.trial_active,0) AS trial_active,
         COALESCE(n2.total,0) AS total_clients,COALESCE(pf.phone,'') AS phone,ml.max_active AS monthly_limit,
+        COALESCE(NULLIF(pf.brand_name,''),g.name) AS brand_name,
         COALESCE((SELECT balance_after FROM reseller_credit_ledger l WHERE l.group_id=a.group_id ORDER BY l.id DESC LIMIT 1),0) AS balance
         FROM reseller_accounts a JOIN client_groups g ON g.id=a.group_id
         LEFT JOIN reseller_parents p ON p.group_id=a.group_id
@@ -196,14 +224,14 @@ def network(db, group=None):
             WHERE d.expires>CAST(strftime('%s','now') AS INTEGER) AND d.blocked=0 AND m.archived=0
             GROUP BY m.group_id) n ON n.group_id=a.group_id
         ORDER BY g.name COLLATE NOCASE""").fetchall()
-    if group is None:return [dict(r) for r in rows]
+    if group is None:return [dict(r,hierarchy_label=hierarchy_label(r["parent_id"])) for r in rows]
     children={}
     for row in rows:children.setdefault(row["parent_id"],[]).append(row)
     result=[];seen={group};stack=list(reversed(children.get(group,[])))
     while stack:
         row=stack.pop();key=row["group_id"]
         if key in seen:continue
-        seen.add(key);item=dict(row)
+        seen.add(key);item=dict(row,hierarchy_label=hierarchy_label(row["parent_id"]))
         if item["parent_id"]!=group:item["phone"]=""
         result.append(item);stack.extend(reversed(children.get(key,[])))
     return result
@@ -246,10 +274,14 @@ def adjust(db, data, actor, now, *, event_type=None, device_code=None, customer_
     return {"ok": True, "id": cur.lastrowid, "balance": after, "replayed": False}
 
 def snapshot(db, group=None):
-    wallets = [dict(row) for row in db.execute("""SELECT a.group_id,g.name,a.enabled,
+    wallets = [dict(row,hierarchy_label=hierarchy_label(row["parent_id"]))
+        for row in db.execute("""SELECT a.group_id,g.name,a.enabled,p.parent_id,
+        COALESCE(NULLIF(pf.brand_name,''),g.name) AS brand_name,
         COALESCE((SELECT l.balance_after FROM reseller_credit_ledger l
         WHERE l.group_id=a.group_id ORDER BY l.id DESC LIMIT 1),0) AS balance
         FROM reseller_accounts a JOIN client_groups g ON g.id=a.group_id
+        LEFT JOIN reseller_parents p ON p.group_id=a.group_id
+        LEFT JOIN reseller_profiles pf ON pf.group_id=a.group_id
         WHERE (? IS NULL OR a.group_id=?) ORDER BY g.name COLLATE NOCASE""",(group,group))]
     entries = [dict(row) for row in db.execute("""SELECT l.id,l.group_id,g.name,l.delta,l.balance_after,l.reason,l.created_at
         FROM reseller_credit_ledger l JOIN client_groups g ON g.id=l.group_id
@@ -350,7 +382,7 @@ def detail(db, target, viewer, now):
         monthly_history=[dict(r) for r in db.execute("""SELECT code,actor,created_at,expires,previous_expires FROM monthly_operations
             WHERE group_id=? ORDER BY id DESC LIMIT 100""",(target,))]
     return dict(row,phone=profile["phone"] if profile and allowed else "",
-        created_at=profile["created_at"] if profile else None,parent_name=parent["name"] if parent else "WhoVision",
+        created_at=profile["created_at"] if profile else None,parent_name=parent["name"] if parent else "Administrador",
         counts=counts,monthly_capacity=monthly_usage(db,target,now),children=own,can_manage=allowed,
         manual_financial_block=manual_financial_block(db,target) if allowed else None,financial_blocked=financial_blocked(db,target,now),clients=clients,entries=entries,history=history,monthly_history=monthly_history,
         source_balance=balance(db,viewer) if viewer is not None else None,unlimited=viewer is None,

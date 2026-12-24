@@ -44,6 +44,9 @@ h1{font-size:clamp(1.65rem,3vw,2rem);letter-spacing:-.04em}h2{letter-spacing:-.0
 .accountRole{font-size:.78rem;color:#e6dbff;font-weight:700;background:#2d2244;border:1px solid #574079;border-radius:999px;padding:4px 10px;white-space:nowrap}
 .identity{display:block;color:var(--muted)}
 #logout{margin-left:auto;padding:7px 16px}
+#profileBtn{margin-left:auto;display:grid;place-items:center;width:44px;height:44px;min-height:44px;padding:0;border-radius:50%}
+.profileHead{display:grid;gap:2px}.profileHead strong{font-size:1.05rem}
+.profileLogout{display:flex;align-items:center;gap:8px;justify-content:center;width:100%}
 main{width:min(1340px,100%);padding:26px clamp(18px,3vw,40px) 48px}
 .stack{gap:18px}.pageHead{align-items:center}.pageHead p{font-size:.92rem}
 .card{border-radius:18px;padding:clamp(14px,2vw,23px);box-shadow:0 3px 12px #05070d26}
@@ -253,7 +256,7 @@ BODY = """
 <button type="button" data-nav="resellers"><span class="navIcon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><path d="M3 10h18L18 4H6zM5 10v10h14V10m-9 10v-5h4v5"/></svg></span>Revendas</button>
 <button type="button" data-nav="settings" aria-label="Configurações"><span class="navIcon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M4.9 4.9l2.1 2.1m10 10 2.1 2.1m0-14.2-2.1 2.1m-10 10-2.1 2.1"/></svg></span><span class="navFull">Configurações</span><span class="navShort">Ajustes</span></button>
 </nav>
-<header class="appHead"><div class="brand mobileBrand">Who<b>Vision</b></div><div class="topContext"><span class="contextMark" aria-hidden="true">◈</span><span>Área de trabalho <b id="currentPage"></b></span></div><div class="account"><span id="accountRole" class="accountRole"></span><small class="identity" id="accountEmail"></small></div><button type="button" id="logout">Sair</button></header>
+<header class="appHead"><div class="brand mobileBrand">Who<b>Vision</b></div><div class="topContext"><span class="contextMark" aria-hidden="true">◈</span><span>Área de trabalho <b id="currentPage"></b></span></div><div class="account"><span id="accountRole" class="accountRole"></span><small class="identity" id="accountEmail"></small></div><button type="button" id="profileBtn" aria-label="Meu perfil" title="Meu perfil"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6 8-6s8 2 8 6"/></svg></button></header>
 <main id="page" aria-label="Área de trabalho"></main><p id="toast" role="status" aria-live="polite"></p>
 </div>
 <aside id="syncCenter" hidden aria-label="Sincronização de listas"></aside><dialog id="operation" aria-labelledby="operationTitle"></dialog>
@@ -495,8 +498,37 @@ async function refresh(){
  const [ds,gs,stats]=await Promise.all([api('devices'),api('client-groups'),api('dashboard/summary').catch(()=>null)]);
  devices=ds.filter(d=>!d.archived);archivedDevices=ds.filter(d=>d.archived);groups=gs;summary=stats;
 }
+function applyBrand(){
+ const brand=(account&&account.brand_name)||'WhoVision';
+ document.querySelectorAll('#app .brand').forEach(el=>{el.textContent=brand});
+}
+function openProfile(){
+ const label=account.hierarchy_label||(account.role==='admin'?'Administrador':'Revenda');
+ const delegated=!!account.delegated;
+ modal('Meu perfil',
+  '<div class="profileHead"><strong>'+esc(account.name||label)+'</strong><small>'+esc(label)+' · '+esc(account.email||'')+'</small></div>'+
+  (delegated?'<p class="subtle">Acesso delegado: volte à sua conta para alterar senha e marca.</p>':
+   field('profileBrand','Nome da marca','text','maxlength="60" autocomplete="off" value="'+esc(account.brand_name||'')+'"')+
+   btn('Salvar marca','id="profileBrandSave"',true)+
+   field('profileCurrent','Senha atual','password','autocomplete="current-password"')+
+   field('profileNew','Nova senha (mínimo 12 caracteres)','password','autocomplete="new-password" minlength="12" maxlength="256"')+
+   btn('Alterar senha','id="profilePasswordSave"',true))+
+  '<p id="profileStatus" role="status"></p>'+
+  '<button type="button" class="profileLogout" id="profileLogout"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg>Sair</button>','',null);
+ $('operationCancel').textContent='Fechar';
+ const status=t=>{$('profileStatus').textContent=t};
+ if(!delegated){
+  $('profileBrandSave').onclick=()=>busyButton($('profileBrandSave'),async()=>{
+   try{const r=await api('profile',{action:'brand',brand_name:$('profileBrand').value.trim()});
+    account.brand_name=r.brand_name;applyBrand();status('Marca salva.')}catch(e){status(e.message)}});
+  $('profilePasswordSave').onclick=()=>busyButton($('profilePasswordSave'),async()=>{
+   try{await api('profile',{action:'password',current_password:$('profileCurrent').value,new_password:$('profileNew').value});
+    $('profileCurrent').value='';$('profileNew').value='';status('Senha alterada. Outras sessões foram encerradas.')}catch(e){status(e.message)}});
+ }
+ $('profileLogout').onclick=()=>busyButton($('profileLogout'),async()=>{try{await api('logout',{});location.replace('/admin')}catch(e){status(e.message)}});
+}
 async function load(){
- account=await api('account');await refresh();$('accountEmail').textContent=account.email||'';$('accountRole').textContent=account.role==='admin'?'Administrador':'Revendedor';
+ account=await api('account');await refresh();$('accountEmail').textContent=account.email||'';$('accountRole').textContent=account.hierarchy_label||(account.role==='admin'?'Administrador':'Revenda');applyBrand();
  sessionExpired=false;$('login').hidden=true;$('app').hidden=false;draw();
 }
 function show(next,{focus=true,historyMode='push'}={}){
@@ -510,7 +542,7 @@ function show(next,{focus=true,historyMode='push'}={}){
 function draw(){
  const epoch=++version;
  $('currentPage').textContent=pageTitles[page]||'';
- document.title=(selectedClientCode?'Ficha do cliente':pageTitles[page]||'Painel')+' · WhoVision';
+ document.title=(selectedClientCode?'Ficha do cliente':pageTitles[page]||'Painel')+' · '+((account&&account.brand_name)||'WhoVision');
  document.querySelectorAll('[data-nav]').forEach(b=>{if(b.dataset.nav===page)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});
  if(page!=='home')stopMonitoring();
  if(page==='home')drawHome();
@@ -1662,7 +1694,7 @@ async function settingsButton(button){
  }catch(err){tell(err.message)}
 }
 function drawResellers(epoch){
- const sw='<div class="switch" aria-label="Financeiro">'+btn('Revendedores','data-finance="network" aria-pressed="'+(resellerView==='network')+'"')+
+ const sw='<div class="switch" aria-label="Financeiro">'+btn('Masters e Revendas','data-finance="network" aria-pressed="'+(resellerView==='network')+'"')+
   btn('Extrato','data-finance="history" aria-pressed="'+(resellerView==='history')+'"')+'</div>';
  $('page').innerHTML='<div class="stack">'+heading('Revendas')+sw+'<section id="funds" class="stack" aria-live="polite"><p>Carregando…</p></section></div>';
  if(resellerView==='history')loadHistory(epoch);else loadNetwork(epoch)
@@ -1674,9 +1706,9 @@ async function loadNetwork(epoch){
   wallet=data.wallets?.find(w=>Number(w.group_id)===Number(account.group_id))||null;
   const writable=account.role==='admin'||account.monthly_enabled||data.monthly_enabled;
   $('funds').innerHTML='<div class="pageHead"><div><h2>'+num(network.length)+' '+(network.length===1?'revenda':'revendas')+'</h2><small>'+num(network.filter(w=>w.enabled).length)+' ativas</small></div>'+
-   (writable?btn('+ Nova revenda','id="newReseller"',true):'')+'</div><div class="resellerNetwork">'+(network.map(w=>{
+   (writable?btn(account.role==='admin'?'+ Novo Master':'+ Nova Revenda','id="newReseller"',true):'')+'</div><div class="resellerNetwork">'+(network.map(w=>{
     const direct=account.role==='admin'||Number(w.parent_id)===Number(account.group_id);
-    return '<article class="resellerPremium"><div class="resellerTop"><span class="resellerAvatar" aria-hidden="true">'+esc(String(w.name||'?').slice(0,1).toUpperCase())+'</span><strong>'+esc(w.name)+'</strong><span class="badge" data-status="'+(w.enabled?'active':'blocked')+'">'+(w.enabled?'Ativa':'Suspensa')+'</span></div>'+
+    return '<article class="resellerPremium"><div class="resellerTop"><span class="resellerAvatar" aria-hidden="true">'+esc(String(w.name||'?').slice(0,1).toUpperCase())+'</span><strong>'+esc(w.name)+'</strong><span class="badge">'+esc(w.hierarchy_label||(w.parent_id==null?'Master':'Revenda'))+'</span><span class="badge" data-status="'+(w.enabled?'active':'blocked')+'">'+(w.enabled?'Ativa':'Suspensa')+'</span></div>'+
      '<div class="resellerBalance"><div><small>Créditos anuais</small><b>'+num(w.balance)+'</b></div>'+
      (w.monthly_day_wallet?.enabled?'<div><small>Créditos mensais</small><b>'+esc(monthlyCreditText(w.monthly_day_wallet.available_days))+'</b><small>'+num(w.monthly_day_wallet.available_days)+' dias</small></div>':'')+'</div>'+
      (direct?'<div class="resellerMainActions"><a href="/admin/reseller?group_id='+encodeURIComponent(w.group_id)+'">Gerenciar</a>'+
@@ -1689,12 +1721,13 @@ async function loadNetwork(epoch){
  }catch(err){if(epoch===version&&$('funds'))$('funds').textContent=err.message}
 }
 function newReseller(){
- modal('Nova revenda',field('newName','Nome','text','required maxlength="100"')+
+ const childLabel=account.role==='admin'?'Master':'Revenda';
+ modal('Novo '+childLabel,field('newName','Nome','text','required maxlength="100"')+
   field('newEmail','E-mail','email','required maxlength="254"')+
   field('newPassword','Senha de acesso','password','required minlength="12" maxlength="128" autocomplete="new-password"'),
-  'Criar revenda',async()=>{
+  'Criar '+childLabel,async()=>{
    await api('subresellers',{name:$('newName').value,email:$('newEmail').value,password:$('newPassword').value,annual:false,monthly:true});
-   tell('Revenda criada com saldo inicial zero.');draw()
+   tell(childLabel+' criado com saldo inicial zero.');draw()
   });
 }
 function moveCredits(w,action){
@@ -1756,7 +1789,7 @@ document.addEventListener('click',e=>{
  if(b.dataset.monthlyWallet){const w=network.find(x=>String(x.group_id)===b.dataset.monthlyWallet);if(w)grantMonthlyDays(w);return}
  if(b.dataset.move){const w=network.find(x=>String(x.group_id)===b.dataset.wallet);if(w)moveCredits(w,b.dataset.move)}
 });
-$('logout').onclick=()=>busyButton($('logout'),async()=>{try{await api('logout',{});location.replace('/admin')}catch(e){tell(e.message)}});
+$('profileBtn').onclick=()=>openProfile();
 $('loginForm').onsubmit=e=>{
  e.preventDefault();busyButton(e.submitter||$('loginForm').querySelector('button'),async()=>{
   try{await api('login',{email:$('email').value.trim(),password:$('password').value});$('loginMsg').textContent='';await load()}

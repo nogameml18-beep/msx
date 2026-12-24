@@ -117,8 +117,9 @@ RATE_LAST_SWEEP=0.0
 _API_KEY=secrets.token_bytes(32)
 _API_WINDOWS=dict(login=(8,8,600),register=(30,30,600),entry=(900,120,60),
     provider_login=(60,5,600),panel_activation=(120,30,60),search=(600,120,60),
-    sync=(1200,100,60),sync_refresh=(60,3,60),playlist_refresh=(100,2,300),m3u_file=(300,200,60))
-_API_SCOPE={'/api/admin/login':'login','/api/device/register':'register',
+    sync=(1200,100,60),sync_refresh=(60,3,60),playlist_refresh=(100,2,300),m3u_file=(300,200,60),
+    profile=(20,10,600))
+_API_SCOPE={'/api/admin/login':'login','/api/admin/profile':'profile','/api/device/register':'register',
     '/api/device/status':'entry','/api/device/provider/status':'entry',
     '/api/device/provider/connect':'provider_login','/api/device/playlists/refresh':'playlist_refresh',
     '/api/sync/start':'sync','/api/sync/status':'sync',
@@ -14384,6 +14385,9 @@ def init():
             END""")
 
         c.execute('CREATE TABLE IF NOT EXISTS admin_identity(singleton INTEGER PRIMARY KEY CHECK(singleton=1), email TEXT NOT NULL)')
+        _admin_cols={row[1] for row in c.execute('PRAGMA table_info(admin_identity)')}
+        for _col,_def in (('brand_name',"TEXT NOT NULL DEFAULT ''"),('password_salt','TEXT'),('password_hash','TEXT')):
+            if _col not in _admin_cols:c.execute('ALTER TABLE admin_identity ADD COLUMN '+_col+' '+_def)
         c.execute('CREATE TABLE IF NOT EXISTS client_groups(id INTEGER PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE)')
         c.execute("CREATE TABLE IF NOT EXISTS client_meta(code TEXT PRIMARY KEY, group_id INTEGER, category TEXT NOT NULL DEFAULT 'unclassified', contact TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '', archived INTEGER NOT NULL DEFAULT 0, was_blocked INTEGER NOT NULL DEFAULT 0)")
         customer_wa.migrate(c)
@@ -17927,9 +17931,12 @@ class Handler(BaseHTTPRequestHandler):
                 if identity['role']=='reseller':
                     with connect() as c:
                         annual=credits.annual_enabled(c,identity['group_id']);monthly=credits.monthly_enabled(c,identity['group_id'])
-                    return self.send(200,{'email':identity['email'],'role':'reseller','group_id':identity['group_id'],'annual_enabled':annual,'monthly_enabled':monthly,'delegated':bool(identity.get('delegated'))})
-                with connect() as c: row=c.execute('SELECT email FROM admin_identity WHERE singleton=1').fetchone()
-                return self.send(200,{'email':row['email'] if row else '', 'role':'admin'})
+                        label=credits.hierarchy_label(credits.parent_of(c,identity['group_id']))
+                        brand=credits.brand_name(c,identity['group_id'])
+                        name_row=c.execute('SELECT name FROM client_groups WHERE id=?',(identity['group_id'],)).fetchone()
+                    return self.send(200,{'email':identity['email'],'role':'reseller','group_id':identity['group_id'],'annual_enabled':annual,'monthly_enabled':monthly,'delegated':bool(identity.get('delegated')),'hierarchy_label':label,'brand_name':brand,'name':name_row['name'] if name_row else ''})
+                with connect() as c: row=c.execute('SELECT email,brand_name FROM admin_identity WHERE singleton=1').fetchone()
+                return self.send(200,{'email':row['email'] if row else '', 'role':'admin','hierarchy_label':'Administrador','brand_name':(row['brand_name'] if row and row['brand_name'] else 'WhoVision'),'name':'Administrador'})
             if path=='/api/admin/client-groups':
                 identity=self.identity()
                 if not identity:return self.send(401,{'error':'Entre no painel'})
@@ -18439,9 +18446,15 @@ class Handler(BaseHTTPRequestHandler):
                 if not valid_email(email) or len(password)>256:return self.send(401,{'error':'E-mail ou senha inválidos'})
                 with connect() as c:
                     c.execute('BEGIN IMMEDIATE')
-                    identity=c.execute('SELECT email FROM admin_identity WHERE singleton=1').fetchone()
-                    if (not identity or identity['email']==email) and hmac.compare_digest(digest(password),digest(PASSWORD)):
-                        if not identity:c.execute('INSERT INTO admin_identity VALUES (1,?)',(email,))
+                    identity=c.execute('SELECT email,password_salt,password_hash FROM admin_identity WHERE singleton=1').fetchone()
+                    # Senha trocada no perfil do Administrador tem precedência
+                    # sobre a senha inicial do ambiente.
+                    admin_ok=bool(identity and identity['password_hash'] and
+                        hmac.compare_digest(reseller_hash(password,identity['password_salt']),identity['password_hash'])) or \
+                        bool(not (identity and identity['password_hash']) and
+                        hmac.compare_digest(digest(password),digest(PASSWORD)))
+                    if (not identity or identity['email']==email) and admin_ok:
+                        if not identity:c.execute('INSERT INTO admin_identity(singleton,email) VALUES (1,?)',(email,))
                         session={'role':'admin','email':email,'expires':now+8*3600}
                     else:
                         account=c.execute('SELECT * FROM reseller_accounts WHERE email=?',(email,)).fetchone()
@@ -18925,6 +18938,56 @@ class Handler(BaseHTTPRequestHandler):
                     else:raise ValueError('Ação inválida')
                     if event is not None:c.execute('INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)',(group,'admin' if viewer is None else 'reseller:'+str(viewer),event,now))
                 return self.send(200,{'ok':True})
+            if path=='/api/admin/profile':
+                # Perfil individual: cada conta só altera a própria senha e a
+                # própria marca. Sem group_id no pedido: ninguém edita outra
+                # conta da árvore por aqui, e o modo delegado não altera o
+                # perfil da revenda visitada.
+                identity=self.identity()
+                if not identity:return self.send(401,{'error':'Entre no painel'})
+                if identity.get('delegated'):return self.send(403,{'error':'Perfil indisponível no acesso delegado; volte à sua conta'})
+                action=d.get('action')
+                if action=='brand':
+                    name=d.get('brand_name')
+                    with connect() as c:
+                        c.execute('BEGIN IMMEDIATE')
+                        if identity['role']=='reseller':
+                            brand=credits.set_brand_name(c,identity['group_id'],name,'reseller:'+str(identity['id']),now)
+                        else:
+                            if not isinstance(name,str) or not 1<=len(name.strip())<=60 or any(ord(ch)<32 or ord(ch)==127 for ch in name):
+                                raise ValueError('Nome da marca deve ter de 1 a 60 caracteres')
+                            brand=name.strip()
+                            c.execute("INSERT INTO admin_identity(singleton,email,brand_name) VALUES (1,?,?) ON CONFLICT(singleton) DO UPDATE SET brand_name=excluded.brand_name",(identity.get('email') or '',brand))
+                    return self.send(200,{'ok':True,'brand_name':brand})
+                if action=='password':
+                    current=d.get('current_password');new=d.get('new_password')
+                    if not isinstance(current,str) or not isinstance(new,str) or not 12<=len(new)<=256:
+                        raise ValueError('Nova senha deve ter de 12 a 256 caracteres')
+                    if new==current:raise ValueError('A nova senha deve ser diferente da atual')
+                    salt=secrets.token_hex(16)
+                    with connect() as c:
+                        c.execute('BEGIN IMMEDIATE')
+                        if identity['role']=='reseller':
+                            account=c.execute('SELECT salt,password_hash,generation FROM reseller_accounts WHERE id=? AND group_id=? AND enabled=1',(identity['id'],identity['group_id'])).fetchone()
+                            if not account or not hmac.compare_digest(reseller_hash(current,account['salt']),account['password_hash']):
+                                return self.send(403,{'error':'Senha atual incorreta'})
+                            c.execute('UPDATE reseller_accounts SET salt=?,password_hash=?,generation=generation+1 WHERE id=?',(salt,reseller_hash(new,salt),identity['id']))
+                            c.execute('INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)',(identity['group_id'],'reseller:'+str(identity['id']),'Senha alterada pelo perfil',now))
+                            generation=account['generation']+1
+                        else:
+                            row=c.execute('SELECT email,password_salt,password_hash FROM admin_identity WHERE singleton=1').fetchone()
+                            ok=bool(row and row['password_hash'] and hmac.compare_digest(reseller_hash(current,row['password_salt']),row['password_hash'])) or \
+                                bool(not (row and row['password_hash']) and hmac.compare_digest(digest(current),digest(PASSWORD)))
+                            if not ok:return self.send(403,{'error':'Senha atual incorreta'})
+                            c.execute("INSERT INTO admin_identity(singleton,email,password_salt,password_hash) VALUES (1,?,?,?) ON CONFLICT(singleton) DO UPDATE SET password_salt=excluded.password_salt,password_hash=excluded.password_hash",(identity.get('email') or (row['email'] if row else ''),salt,reseller_hash(new,salt)))
+                            generation=None
+                    if generation is not None:
+                        # Outras sessões caem pela geração; esta continua válida.
+                        sid,session=self.raw_session()
+                        with LOCK:
+                            if sid and SESSIONS.get(sid) is session:session['generation']=generation
+                    return self.send(200,{'ok':True})
+                raise ValueError('Ação inválida')
             if path=='/api/admin/logout':
                 _,session=self.raw_session()
                 if session and session.get('delegated'):
@@ -19595,7 +19658,7 @@ class Handler(BaseHTTPRequestHandler):
                 catalog=CATALOG_V3
                 diagnostics=d.get('entry_diagnostics') is True
                 def authorized_status(c):
-                    r=c.execute("""SELECT d.*,COALESCE(m.archived,0) AS archived
+                    r=c.execute("""SELECT d.*,COALESCE(m.archived,0) AS archived,m.group_id AS owner_group
                         FROM devices d LEFT JOIN client_meta m ON m.code=d.code
                         WHERE d.tokenhash=?""",(digest(token),)).fetchone()
                     if not r:return None,None
@@ -19670,6 +19733,14 @@ class Handler(BaseHTTPRequestHandler):
                         if row:media_revision=row[0]
                 result={'code':r['code'],'mac':android_mac or device_mac(r['code']),'status':status,'expires':r['expires'],
                         'revision':digest(legacy_playlist) if status=='active' else ''}
+                # Marca de quem vendeu o acesso, para o app (web/MSX) exibir
+                # sem precisar de APK novo; cliente direto do Administrador
+                # recebe a marca dele.
+                with connect() as c:
+                    if r['owner_group']:result['brand_name']=credits.brand_name(c,r['owner_group'])
+                    else:
+                        admin_row=c.execute('SELECT brand_name FROM admin_identity WHERE singleton=1').fetchone()
+                        result['brand_name']=admin_row['brand_name'] if admin_row and admin_row['brand_name'] else 'WhoVision'
                 if status=='active' and parental_generation:result['parental_generation']=parental_generation
                 pin_available=not android_mac and status=='pending' and claimable and not r['name'] and r['playlist']=='[]'
                 if catalog is not None and status in ('pending','expired'):
