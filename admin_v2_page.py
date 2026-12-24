@@ -827,19 +827,39 @@ async function importLocalM3u(d,name,url,file,apply){
   throw err
  }
 }
+async function prepareNativeM3u(d,name,url,apply){
+ const result=await api('catalog/file-url',{code:d.code,name,url,apply_on_device:apply});
+ const grant=result.grant;
+ if(typeof grant!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(grant))throw Error('Autorização de leitura inválida.');
+ // Only a one-time opaque capability goes into the Android intent, never
+ // the URL itself or the panel/device token. Chrome targets the official APK.
+ const intent='intent://m3u-import?grant='+grant+'#Intent;scheme=whovision;package=online.whovision.tv;end';
+ setTimeout(function(){
+  modal('Ler URL no aplicativo',
+   '<p>O WhoVision vai buscar a URL pela conexão do Android e enviar o catálogo em blocos para o aparelho escolhido. Nenhum arquivo precisa ser selecionado.</p>'+
+   '<p class="subtle">Autorização de uso único por cinco minutos. Use a versão do aplicativo compatível com o leitor por URL.</p>'+
+   '<a class="primary" id="nativeUrlIntent" style="display:block;padding:14px;text-align:center;border-radius:10px;background:#7040c5;color:white;font-weight:700" href="'+esc(intent)+'" rel="noreferrer">Abrir leitor WhoVision</a>'+
+   '<p><button type="button" id="nativeUrlLists">Voltar às listas</button></p>','');
+  $('nativeUrlLists').onclick=function(){if(!refreshDetailLists(d))managePlaylists(d);else $('operation').close()};
+ },0);
+}
 function addClientPlaylist(d){
  modal('Adicionar lista','<p class="subtle">A lista atual continua disponível durante a validação da nova.</p>'+
   field('addedListName','Nome da lista','text','required maxlength="80" autocomplete="off"')+
-  field('addedListUrl','URL original M3U','url','required maxlength="4000" autocomplete="off" spellcheck="false"')+
-  '<p class="subtle">Se o provedor disponibilizar o arquivo M3U para download, você pode importar a cópia autorizada do aparelho. A URL original é mantida para atualização e programação.</p>'+
-  field('addedListFile','Arquivo M3U (opcional)','file','accept=".m3u,.m3u8,audio/x-mpegurl,application/vnd.apple.mpegurl"')+
+  field('addedListUrl','URL original M3U (HTTP/HTTPS, TS ou HLS)','url','required maxlength="4000" autocomplete="off" spellcheck="false"')+
+  '<label>Conexão para leitura da URL<select id="addedListMode"><option value="server">Servidor WhoVision (automático)</option><option value="native">Aplicativo Android (conexão do aparelho)</option></select></label>'+
+  '<p class="subtle">Se o servidor do provedor não aceitar a conexão do WhoVision, use a leitura autorizada pelo aplicativo Android. O catálogo fica centralizado para todas as plataformas.</p>'+
+  field('addedListFile','Arquivo M3U (alternativa opcional)','file','accept=".m3u,.m3u8,audio/x-mpegurl,application/vnd.apple.mpegurl"')+
   '<label style="display:flex;align-items:center;gap:8px"><input style="width:auto;min-height:0" type="checkbox" id="addedListApply"> Usar a nova lista no aparelho após a validação</label>',
   'Adicionar lista',async()=>{
    const name=$('addedListName').value.trim();
    if(!name)throw Error('Informe um nome para a lista.');
    const url=normalizeUrl($('addedListUrl'));if(!url)throw Error('Informe uma URL M3U válida.');
    const file=$('addedListFile').files[0],apply=$('addedListApply').checked;
-   if(file){
+   if($('addedListMode').value==='native'){
+    if(file)throw Error('Para leitura por URL no Android, não selecione um arquivo.');
+    await prepareNativeM3u(d,name,url,apply);
+   }else if(file){
     const result=await importLocalM3u(d,name,url,file,apply);
     tell('Arquivo importado: '+num(result.count)+' itens.');if(!refreshDetailLists(d))setTimeout(()=>managePlaylists(d),0);
    }else{

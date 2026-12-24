@@ -121,7 +121,10 @@ _API_SCOPE={'/api/admin/login':'login','/api/device/register':'register',
     '/api/device/sync/start':'sync','/api/device/sync/status':'sync',
     '/api/device/catalog/search':'search','/api/device/xtream/search':'search',
     '/api/admin/catalog/file-prepare':'m3u_file','/api/admin/catalog/file-chunk':'m3u_file',
-    '/api/admin/catalog/file-finish':'m3u_file','/api/admin/catalog/file-status':'m3u_file','/api/admin/catalog/file-abort':'m3u_file'}
+    '/api/admin/catalog/file-finish':'m3u_file','/api/admin/catalog/file-status':'m3u_file','/api/admin/catalog/file-abort':'m3u_file',
+    '/api/admin/catalog/file-url':'m3u_file','/api/device/m3u-link/open':'m3u_file',
+    '/api/device/m3u-link/chunk':'m3u_file','/api/device/m3u-link/finish':'m3u_file',
+    '/api/device/m3u-link/status':'m3u_file','/api/device/m3u-link/abort':'m3u_file'}
 _APP_LOG=logging.getLogger('whovision')
 
 
@@ -15595,7 +15598,17 @@ class Handler(BaseHTTPRequestHandler):
         if identity['role']=='admin':return None
         return frozenset(CATALOG_V3.origin_key(s['url']) for s in credits.provider_config(db,identity['group_id'])['servers'] if s['enabled'])
 
-    def file_upload_prepare(self,data):
+    def _file_panel_identity(self,sid,identity):
+        with LOCK:
+            session=SESSIONS.get(sid)
+            if not session or session['expires']<=time.time():
+                raise PermissionError('Sessão expirada.')
+            current=dict(session)
+        if any(current.get(k)!=identity.get(k) for k in ('role','id','group_id','generation')):
+            raise PermissionError('Sessão alterada.')
+        return current
+
+    def file_upload_prepare(self,data,native=False):
         sid,identity=self._file_upload_session()
         if set(data)-{'code','name','url','size','apply_on_device','mac_password','mac_passwords'}:
             raise ValueError('Dados da importação inválidos.')
@@ -15622,7 +15635,20 @@ class Handler(BaseHTTPRequestHandler):
         initial_choice=choice[0] if choice else None
         def complete(stream):
             return self._publish_uploaded_catalog(catalog,stream,sid,code,identity,url,name,marker,allowed,apply,initial_choice)
-        result=catalog_file_import.UPLOADS.create(sid,data.get('size'),Path(catalog.store.path).parent,complete,catalog.check_space)
+        if native:
+            # The grant authorizes only this URL, operator and target client.
+            # It never issues a device token or grants a license.
+            if 'size' in data:raise ValueError('Tamanho não esperado.')
+            def claim():
+                current=self._file_panel_identity(sid,identity)
+                with connect() as db:self._file_upload_authorize(db,code,current,url,marker)
+                access=secrets.token_urlsafe(32)
+                result=catalog_file_import.UPLOADS.create(catalog_file_import.native_sid(access),None,
+                    Path(catalog.store.path).parent,complete,catalog.check_space,unknown=True)
+                return dict(result,url=url,access=access)
+            result=catalog_file_import.NATIVE_GRANTS.issue(claim)
+        else:
+            result=catalog_file_import.UPLOADS.create(sid,data.get('size'),Path(catalog.store.path).parent,complete,catalog.check_space)
         return self.send(201,result,headers={'Cache-Control':'private, no-store'})
 
     def _publish_uploaded_catalog(self,catalog,stream,sid,code,identity,url,name,marker,allowed,apply,initial_choice):
@@ -15643,14 +15669,7 @@ class Handler(BaseHTTPRequestHandler):
                 def check_identity():
                     # Background work uses the immutable ticket-bound session,
                     # not mutable HTTP handler headers or another request.
-                    with LOCK:
-                        session=SESSIONS.get(sid)
-                        if not session or session['expires']<=time.time():
-                            raise PermissionError('Sessão expirada.')
-                        current=dict(session)
-                    if current['role']!=identity['role'] or current.get('id')!=identity.get('id') or current.get('group_id')!=identity.get('group_id') or current.get('generation')!=identity.get('generation'):
-                        raise PermissionError('Sessão alterada.')
-                    return current
+                    return self._file_panel_identity(sid,identity)
                 current=check_identity()
                 with connect() as db:
                     self._file_upload_authorize(db,code,current,url,marker)
@@ -15716,6 +15735,40 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             if locked:IMPORT_LOCK.release()
             BACKUP_GATE.leave()
+
+    def native_url_open(self,data):
+        if set(data)!={'grant'}:raise ValueError('Autorização inválida.')
+        result=catalog_file_import.NATIVE_GRANTS.redeem(data['grant'])
+        return self.send(201,result,headers={'Cache-Control':'private, no-store'})
+
+    def native_url_chunk(self):
+        self.close_connection=True
+        tickets=self.headers.get_all('X-WV-Upload-Token',[])
+        accesses=self.headers.get_all('X-WV-Native-Key',[])
+        offsets=self.headers.get_all('X-WV-Upload-Offset',[])
+        if len(tickets)!=1 or len(accesses)!=1 or len(offsets)!=1 or not re.fullmatch(r'[0-9]{1,12}',offsets[0]):
+            raise ValueError('Bloco inválido.')
+        if self.headers.get('Content-Type','').lower()!='application/octet-stream':
+            return self.send(415,{'error':'Formato inválido'},headers={'Connection':'close'})
+        sid=catalog_file_import.native_sid(accesses[0])
+        manager=catalog_file_import.UPLOADS
+        manager.verify_chunk(tickets[0],sid)
+        body=self.read_body(catalog_file_import.CHUNK_BYTES)
+        return self.send(200,manager.append(tickets[0],sid,int(offsets[0]),body),
+                         headers={'Connection':'close','Cache-Control':'private, no-store'})
+
+    def native_url_control(self,path,data):
+        expected={'ticket','access','received'} if path.endswith('/finish') else {'ticket','access'}
+        if set(data)!=expected:raise ValueError('Transferência inválida.')
+        sid=catalog_file_import.native_sid(data['access'])
+        manager=catalog_file_import.UPLOADS
+        if path.endswith('/finish'):
+            result=manager.finish(data['ticket'],sid,received=data['received']);status=202
+        elif path.endswith('/status'):
+            result=manager.status(data['ticket'],sid);status=200
+        else:
+            manager.abort(data['ticket'],sid);status=200;result={'ok':True}
+        return self.send(status,result,headers={'Cache-Control':'private, no-store'})
 
     def file_upload_chunk(self):
         self.close_connection=True
@@ -18067,6 +18120,8 @@ class Handler(BaseHTTPRequestHandler):
             if scope:
                 try:self.require_api_rate(scope)
                 except ApiRateLimited as exc:return self.reply_api_rate(exc,close=True)
+            if path=='/api/device/m3u-link/chunk':
+                return self.native_url_chunk()
             if path.startswith('/api/admin/catalog/file-'):
                 if not self.identity():
                     self.close_connection=True
@@ -18112,6 +18167,12 @@ class Handler(BaseHTTPRequestHandler):
             d=self.read_json(limit); now=int(time.time())
             if path=='/api/admin/catalog/file-prepare':
                 return self.file_upload_prepare(d)
+            if path=='/api/admin/catalog/file-url':
+                return self.file_upload_prepare(d,native=True)
+            if path=='/api/device/m3u-link/open':
+                return self.native_url_open(d)
+            if path in ('/api/device/m3u-link/finish','/api/device/m3u-link/status','/api/device/m3u-link/abort'):
+                return self.native_url_control(path,d)
             if path in ('/api/admin/catalog/file-finish','/api/admin/catalog/file-status','/api/admin/catalog/file-abort'):
                 return self.file_upload_control(path,d)
             if path=='/api/device/msx/diagnostic':return self.msx_diagnostic(d)

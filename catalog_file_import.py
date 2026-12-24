@@ -8,6 +8,7 @@ incomplete transfers, rather than publishing partial catalogs.
 import hashlib
 import io
 import os
+import re
 import secrets
 import shutil
 import struct
@@ -106,9 +107,9 @@ class Uploads:
         timer.daemon = True
         timer.start()
 
-    def create(self, sid, size, directory, import_file, check_space):
+    def create(self, sid, size, directory, import_file, check_space, *, unknown=False):
         maximum = maximum_size()
-        if type(size) is not int or not 0 < size <= maximum:
+        if not (unknown and size is None) and (type(size) is not int or not 0 < size <= maximum):
             if type(size) is int and size > maximum:
                 log_limit('m3u_file_bytes', size, maximum, 'bytes', stage='upload')
             raise UploadError('Tamanho de arquivo M3U inválido ou acima do limite.')
@@ -129,7 +130,7 @@ class Uploads:
             # A fresh ephemeral cipher is used per file, and nonces never repeat.
             spool = tempfile.TemporaryFile(mode='w+b', dir=Path(directory))
             key = secrets.token_urlsafe(32)
-            self.sessions[key] = dict(sid=sid, size=size, received=0, file=spool,
+            self.sessions[key] = dict(sid=sid, size=size, ceiling=maximum, received=0, file=spool,
                 cipher=AESGCM(AESGCM.generate_key(bit_length=256)), state='uploading',
                 updated=now, import_file=import_file, check_space=check_space,
                 directory=Path(directory), last=None)
@@ -166,7 +167,7 @@ class Uploads:
             digest = hashlib.sha256(data).digest()
             if row['last'] == (offset, len(data), digest):
                 return {'received':row['received']}  # lost HTTP response, exact repeat
-            if offset != row['received'] or offset+len(data) > row['size']:
+            if offset != row['received'] or offset+len(data) > (row['size'] if row['size'] is not None else row['ceiling']):
                 raise UploadError('Ordem dos blocos inválida.')
             row['check_space']()
             if shutil.disk_usage(row['directory']).free < len(data) + 64 * MiB:
@@ -192,12 +193,16 @@ class Uploads:
                 raise UploadError('Importação já em processamento.')
             self._cleanup(key)
 
-    def finish(self, key, sid):
+    def finish(self, key, sid, *, received=None):
         with self.lock:
             row = self._get(key,sid)
             if row['state'] != 'uploading':
                 return self._view(row)
-            if row['received'] != row['size']:
+            if row['size'] is None:
+                if type(received) is not int or received != row['received'] or received <= 0:
+                    raise UploadError('Arquivo ainda não recebido por completo.')
+                row['size'] = received
+            elif row['received'] != row['size'] or (received is not None and received!=row['received']):
                 raise UploadError('Arquivo ainda não recebido por completo.')
             row['state'] = 'importing'
             row['updated'] = time.monotonic()
@@ -226,4 +231,48 @@ class Uploads:
                 row['updated'] = time.monotonic()
 
 
+def native_sid(access):
+    if not isinstance(access,str) or not re.fullmatch(r'[A-Za-z0-9_-]{43}',access):
+        raise PermissionError('Transferência não autorizada.')
+    return 'native:'+hashlib.sha256(access.encode('ascii')).hexdigest()
+
+
+class NativeGrants:
+    """Short-lived single-use authorization from an authenticated panel.
+
+    The link carries only a random capability. The original source URL is
+    returned after redemption over the trusted HTTPS API. The upload uses a
+    different, scoped capability, never an admin or device session.
+    """
+    TTL = 300
+    LIMIT = 16
+    def __init__(self):
+        self.lock=threading.Lock()
+        self.pending={}
+    def issue(self,claim):
+        now=time.monotonic()
+        with self.lock:
+            for key,entry in list(self.pending.items()):
+                if entry[0]<=now:self.pending.pop(key,None)
+            if len(self.pending)>=self.LIMIT:
+                raise UploadError('Aguarde outras importações por URL.')
+            grant=secrets.token_urlsafe(32)
+            key=hashlib.sha256(grant.encode('ascii')).hexdigest()
+            self.pending[key]=(now+self.TTL,claim)
+        timer=threading.Timer(self.TTL,self._expire,args=(key,))
+        timer.daemon=True;timer.start()
+        return {'grant':grant,'expires_in':self.TTL}
+    def _expire(self,key):
+        with self.lock:self.pending.pop(key,None)
+    def redeem(self,grant):
+        if not isinstance(grant,str) or not re.fullmatch(r'[A-Za-z0-9_-]{43}',grant):
+            raise PermissionError('Autorização inválida.')
+        key=hashlib.sha256(grant.encode('ascii')).hexdigest()
+        with self.lock:entry=self.pending.pop(key,None)
+        if not entry or entry[0]<=time.monotonic():
+            raise PermissionError('Autorização expirada ou já utilizada.')
+        return entry[1]()
+
+
 UPLOADS = Uploads()
+NATIVE_GRANTS = NativeGrants()
