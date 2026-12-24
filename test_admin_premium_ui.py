@@ -39,7 +39,7 @@ class AdminPremiumUi(unittest.TestCase):
                             }.get(path,{}))
                         page.route('http://whovision.invalid/**',serve)
                         page.goto('http://whovision.invalid/admin')
-                        expect(page.locator('#accountRole')).to_have_text('Administrador' if role=='admin' else 'Revendedor')
+                        expect(page.locator('#accountRole')).to_have_text('Administrador' if role=='admin' else 'Revenda')
                         expect(page.locator('#nav button')).to_have_count(5)
                         def layout():
                             self.assertTrue(page.evaluate('document.documentElement.scrollWidth <= innerWidth'),page.locator('#page h1').inner_text())

@@ -129,7 +129,7 @@ class AdminMultiplatformUiTests(unittest.TestCase):
             expect(page.locator('#installationHelp')).to_have_count(0)
             expect(page.get_by_role('button',name=re.compile('Aprovar|Identificar|Buscar pedidos'))).to_have_count(0)
             page.get_by_role('button',name='Revendas',exact=True).click()
-            expect(page.get_by_role('button',name='+ Nova revenda')).to_be_visible()
+            expect(page.get_by_role('button',name='+ Novo Master')).to_be_visible()
             page.get_by_role('button',name='Extrato',exact=True).click()
             expect(page.locator('#historyKind')).to_be_visible()
             expect(page.locator('#funds')).to_contain_text('Ativação (histórico)')
