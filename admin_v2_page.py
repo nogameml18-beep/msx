@@ -1915,7 +1915,7 @@ async function loadNetwork(epoch){
     const direct=account.role==='admin'||Number(w.parent_id)===Number(account.group_id);
     return '<article class="resellerPremium"><div class="resellerTop"><span class="resellerAvatar" aria-hidden="true">'+esc(String(w.name||'?').slice(0,1).toUpperCase())+'</span><strong>'+esc(w.name)+'</strong><span class="badge">'+esc(w.hierarchy_label||(w.parent_id==null?'Master':'Revenda'))+'</span><span class="badge" data-status="'+(w.enabled?'active':'blocked')+'">'+(w.enabled?'Ativa':'Suspensa')+'</span></div>'+
      '<div class="resellerBalance"><div><small>Créditos mensais</small><b>'+num(w.monthly_credits??w.balance)+'</b></div>'+
-     (w.monthly_day_wallet?.enabled?'<div><small>Pré-pago mensal</small><b>'+esc(monthlyCreditText(w.monthly_day_wallet.available_days))+'</b></div>':'')+'</div>'+
+     (w.monthly_day_wallet?.enabled?'<div><small>Pré-pago mensal</small><b>'+esc(monthlyCreditText(w.monthly_day_wallet.available_days))+'</b><small>'+num(w.monthly_day_wallet.available_days)+' dias</small></div>':'')+'</div>'+
      (direct?'<div class="resellerMainActions"><a href="/admin/reseller?group_id='+encodeURIComponent(w.group_id)+'">Gerenciar</a>'+
        (account.role==='admin'&&w.enabled?btn('Entrar','data-delegate="'+esc(w.group_id)+'"'):'')+'</div><div class="resellerCreditActions">'+
        btn('+ Mensais','data-move="transfer" aria-label="Adicionar créditos mensais" data-wallet="'+esc(w.group_id)+'"')+
