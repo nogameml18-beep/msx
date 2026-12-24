@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- So o diretorio interno de OTA e exposto, e so via URI temporaria
+     com grant de leitura para o instalador do sistema (reserva ao
+     PackageInstaller). Nenhum outro arquivo do app e compartilhavel. -->
+<paths>
+    <files-path name="ota" path="ota/" />
+</paths>

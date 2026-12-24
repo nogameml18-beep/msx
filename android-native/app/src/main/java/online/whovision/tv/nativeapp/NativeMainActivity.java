@@ -56,7 +56,7 @@ public final class NativeMainActivity extends Activity {
     // shared single thread used to queue Filmes/Séries behind it with no
     // deadline, which read as "Carregando catálogo autorizado…" forever.
     private final ExecutorService catalogIo=Executors.newFixedThreadPool(4);private Future<?> catalogTask;private Runnable catalogWatchdog;
-    private final Handler main=new Handler(Looper.getMainLooper());private NativeTokenStore store;private NativeImages images;
+    private final Handler main=new Handler(Looper.getMainLooper());private NativeTokenStore store;private NativeImages images;private NativeOta ota;
     private NativeApi.Session session;
     private NativeProfiles profiles;private String profile="principal";private final String presenceId=UUID.randomUUID().toString().replace("-","");
     // "Quem vai assistir?" full screen after login: picker stays until a
@@ -188,7 +188,11 @@ public final class NativeMainActivity extends Activity {
     private final java.util.Map<String,JSONObject> collectionEnriched=new java.util.HashMap<>();
     private final java.util.Set<String> collectionTried=new java.util.HashSet<>();
     interface Work<T>{T run()throws Exception;}interface Done<T>{void done(T value);}interface IntAction{void run(int value);}
-    @Override public void onCreate(Bundle state){super.onCreate(state);tv=isTv();if(tv)setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);store=new NativeTokenStore(this);images=new NativeImages(this);mac=DeviceMac.resolve(this);showActivation(store.paused()?"Sessão local encerrada. Verifique a ativação para entrar novamente.":"Verificando acesso autorizado…");if(!store.paused())connect(false);}
+    @Override public void onCreate(Bundle state){super.onCreate(state);tv=isTv();if(tv)setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);store=new NativeTokenStore(this);images=new NativeImages(this);ota=new NativeOta(this);mac=DeviceMac.resolve(this);showActivation(store.paused()?"Sessão local encerrada. Verifique a ativação para entrar novamente.":"Verificando acesso autorizado…");if(!store.paused())connect(false);}
+    // OTA: verifica ao abrir/retomar (throttle interno) e em fundo
+    // enquanto aberto; prompt/download nunca bloqueiam a abertura.
+    @Override protected void onResume(){super.onResume();if(ota!=null)ota.onForeground();}
+    @Override protected void onPause(){if(ota!=null)ota.onBackground();super.onPause();}
     private boolean isTv(){UiModeManager u=(UiModeManager)getSystemService(Context.UI_MODE_SERVICE);return (u!=null&&u.getCurrentModeType()==Configuration.UI_MODE_TYPE_TELEVISION)||NativeDisplay.fire(Build.MANUFACTURER,Build.MODEL)||getPackageManager().hasSystemFeature("android.software.leanback");}
     private int dp(float n){return Math.round(n*getResources().getDisplayMetrics().density);}
     private int widthDp(){return getResources().getConfiguration().screenWidthDp;}
@@ -853,6 +857,8 @@ public final class NativeMainActivity extends Activity {
         settingsSection(box,"LISTA AUTORIZADA");
         settingsRow(box,dialog,"Minhas listas","Alternar entre listas vinculadas",this::playlistDialog);
         settingsRow(box,dialog,"Atualizar lista",refreshingPlaylist?"Atualização em andamento":"Atualizar pelo servidor, mantendo o catálogo atual até concluir",this::refreshSelectedPlaylist);
+        settingsSection(box,"APLICATIVO");
+        settingsRow(box,dialog,"Atualização do aplicativo","Versão "+ota.installedName()+" · canal "+NativeOtaPolicy.channelLabel(ota.channel())+" · baixar e instalar dentro do app",()->ota.openSettings());
         settingsSection(box,"SEGURANÇA");
         settingsRow(box,dialog,"Controle dos pais","Configurar a senha real no servidor",this::parentalSettings);
         settingsRow(box,dialog,"Código de recuperação","Código de uso único para este aparelho",this::recoveryPrepareDialog);
@@ -3327,5 +3333,5 @@ public final class NativeMainActivity extends Activity {
         if(collectionOpen){collectionOpen=false;showShell();load();return;}
         if(session!=null&&!query.isEmpty()){query="";after=0;pageStack.clear();showShell();load();return;}
         if(session!=null&&!tab.equals("home")){switchTab("home");return;}new AlertDialog.Builder(this).setMessage("Deseja sair do WhoVision?").setPositiveButton("Sair",(d,w)->finish()).setNegativeButton("Continuar",null).show();}
-    @Override protected void onDestroy(){generation++;session=null;refreshingPlaylist=false;main.removeCallbacks(presenceTick);main.removeCallbacks(revalidateTick);main.removeCallbacks(activationPoll);main.removeCallbacks(clockTick);main.removeCallbacks(heroTick);io.shutdownNow();guideIo.shutdownNow();detailsIo.shutdownNow();homeIo.shutdownNow();catalogIo.shutdownNow();if(images!=null)images.close();super.onDestroy();}
+    @Override protected void onDestroy(){generation++;session=null;refreshingPlaylist=false;main.removeCallbacks(presenceTick);main.removeCallbacks(revalidateTick);main.removeCallbacks(activationPoll);main.removeCallbacks(clockTick);main.removeCallbacks(heroTick);io.shutdownNow();guideIo.shutdownNow();detailsIo.shutdownNow();homeIo.shutdownNow();catalogIo.shutdownNow();if(images!=null)images.close();if(ota!=null)ota.close();super.onDestroy();}
 }

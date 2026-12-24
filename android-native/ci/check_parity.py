@@ -249,9 +249,9 @@ check("contentColumns" in replica and "rowCardWidthDp" in replica,
 
 # v18 Frente A: mesmo WhoVision nativo (sem WebView, sem versao
 # reduzida), pacote preview2, nav referencia, busca global real
-check("versionCode 20" in gradle and "nativepreview2" in gradle
+check("versionCode 21" in gradle and "nativepreview2" in gradle
       and "online.whovision.tv" in gradle,
-      "v20: versionCode 20 no mesmo pacote nativepreview2")
+      "v21: versionCode 21 no mesmo pacote nativepreview2")
 all_java = "".join(p.read_text(encoding="utf-8") for p in JAVA.glob("*.java"))
 check("android.webkit" not in all_java and "new WebView" not in all_java,
       "mesmo aplicativo nativo: zero WebView, so Views Android")
@@ -266,6 +266,33 @@ check('"▶  Assistir"' in main and '"Detalhes"' in main
       and "heroHeart" in main and "heroDot" in main
       and '"Continuar assistindo"' in main,
       "hero Assistir/Detalhes/coracao/dots e Continuar paisagem")
+
+# OTA nativo: verifica abre/retoma/fundo, baixa interno com progresso,
+# sha+pacote+versionCode+assinatura, prompt Android, falha mantem app,
+# canal estavel/previa sem oferta cruzada. Sem backend nesta frente.
+ota = read("NativeOta.java"); policy = read("NativeOtaPolicy.java")
+receiver = read("NativeOtaInstallReceiver.java")
+check("onForeground" in main and "onResume" in main and "BACKGROUND_INTERVAL_MS" in ota
+      and "shouldCheck" in policy,
+      "OTA verifica ao abrir/retomar com throttle e em fundo enquanto aberto")
+check("/api/android/version?versionCode=" in ota and "channel=" in ota
+      and "packageName=" in ota and "CHANNEL_PREVIEW" in policy
+      and "CHANNEL_STABLE" in policy,
+      "OTA contrato canal estavel/previa + pacote instalado")
+check("progressPercent" in ota and ".apk.part" in ota and "Range" in ota
+      and "shaMatches" in ota and "archiveAcceptable" in policy
+      and "getPackageArchiveInfo" in ota and "signers" in ota,
+      "OTA download interno retomavel com progresso, sha256+pacote+codigo+assinatura")
+check("REQUEST_INSTALL_PACKAGES" in manifest and "FileProvider" in manifest
+      and "PackageInstaller" in ota and "ACTION_MANAGE_UNKNOWN_APP_SOURCES" in ota
+      and "STATUS_PENDING_USER_ACTION" in receiver,
+      "OTA prompt instalacao Android permitido (permissao fonte + PackageInstaller/FileProvider)")
+check('android:name="android.permission.INSTALL_PACKAGES"' not in manifest
+      and "failureMessage" in policy and "mantido" in policy
+      and "session.abandon" in ota,
+      "OTA sem instalacao silenciosa; falha/cancelamento mantem app atual")
+check("Atualização do aplicativo" in main and "openSettings" in ota,
+      "OTA em Configuracoes com versao, canal e busca manual")
 
 if failures:
     print(f"\n{len(failures)} invariante(s) quebrada(s)")
