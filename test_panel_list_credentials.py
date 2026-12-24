@@ -37,8 +37,15 @@ class PlaylistAccessTests(unittest.TestCase):
             response=h.getresponse();self.assertEqual(response.status,200)
             self.assertIn('no-store',response.getheader('Cache-Control'));response.read()
         finally:h.close()
-        st,_,_=self.post('/api/admin/clients',{'action':'mac_password','code':d['code'],'new_mac_password':'fixture-pass-000'},c)
+        st,g,_=self.post('/api/admin/subresellers',{'name':'Titular','email':'fixture-owner@example.invalid','password':'fixture-password-123','monthly':True},c)
+        self.assertEqual(st,201,g);group=g['group_id']
+        own=self.login('fixture-owner@example.invalid','fixture-password-123')
+        with server.connect() as db:
+            db.execute("INSERT INTO client_meta(code,group_id,category) VALUES(?,?,'unclassified') ON CONFLICT(code) DO UPDATE SET group_id=excluded.group_id",(d['code'],group))
+            db.execute("INSERT INTO reseller_dns(group_id,url,label,position) VALUES(?,?,?,?)",(group,'https://example.invalid','Fixture',1))
+        st,_,_=self.post('/api/admin/clients',{'action':'mac_password','code':d['code'],'new_mac_password':'fixture-pass-000'},own)
         self.assertEqual(st,200)
+        self.assertEqual(self.post(ROUTE,args,own)[0],200)
         st,r,_=self.post(ROUTE,args,c);self.assertEqual(st,403);self.assertEqual(r['error_code'],'mac_password_required')
         self.assertEqual(self.post(ROUTE,dict(args,mac_password='fixture-pass-000'),c)[0],200)
         self.assertEqual(self.post('/api/admin/playlists',{'action':'remove','code':d['code'],'playlist':job['playlist'],'mac_password':'fixture-pass-000'},c)[0],200)

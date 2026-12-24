@@ -314,10 +314,13 @@ function showSessionExpired(){
  $('loginMsg').textContent='Sessão expirada. Entre novamente para continuar de onde parou.';
  $('email').focus();
 }
+function clearListAccess(dialog){
+ if(dialog)for(const box of dialog.querySelectorAll('[data-access-body]'))box.replaceChildren();
+}
 function closeDialogs(){
  for(const id of ['operation']){
   const dialog=$(id);
-  if(dialog&&dialog.open&&!dialog.querySelector('button.primary:disabled'))dialog.close();
+  if(dialog&&dialog.open&&!dialog.querySelector('button.primary:disabled')){clearListAccess(dialog);dialog.close()}
  }
 }
 function captureWork(){
@@ -726,11 +729,11 @@ function modal(title,html,submitLabel,fn){
  dialog.innerHTML='<form class="form" id="operationForm"><h2 id="operationTitle">'+esc(title)+'</h2>'+html+
   '<p id="operationStatus" role="status" data-error></p><div class="actions">'+btn('Cancelar','id="operationCancel"')+
   (submitLabel?'<button class="primary" id="operationSubmit">'+esc(submitLabel)+'</button>':'')+'</div></form>';
- dialog.onclose=()=>{for(const f of dialog.querySelectorAll('input,textarea'))f.value='';for(const box of dialog.querySelectorAll('[data-access-body]'))box.replaceChildren();if(dialog.returnFocus?.isConnected)dialog.returnFocus.focus()};
- dialog.oncancel=e=>{if($('operationSubmit')?.disabled)e.preventDefault()};
- $('operationCancel').onclick=()=>dialog.close();
+ dialog.onclose=()=>{for(const f of dialog.querySelectorAll('input,textarea'))f.value='';clearListAccess(dialog);if(dialog.returnFocus?.isConnected)dialog.returnFocus.focus()};
+ dialog.oncancel=e=>{if($('operationSubmit')?.disabled)e.preventDefault();else clearListAccess(dialog)};
+ $('operationCancel').onclick=()=>{clearListAccess(dialog);dialog.close()};
  $('operationForm').onsubmit=e=>{e.preventDefault();if(!fn)return;const submit=$('operationSubmit'),cancel=$('operationCancel');
-  busyButton(submit,async()=>{cancel.disabled=true;try{await fn();if(dialog.open)dialog.close()}catch(err){$('operationStatus').textContent=err.message}finally{cancel.disabled=false}})
+  busyButton(submit,async()=>{cancel.disabled=true;try{await fn();if(dialog.open){clearListAccess(dialog);dialog.close()}}catch(err){$('operationStatus').textContent=err.message}finally{cancel.disabled=false}})
  };
  if(!dialog.open)dialog.showModal();dialog.querySelector('input,select,button')?.focus();
  return dialog
@@ -1007,9 +1010,9 @@ function addClientPlaylist(d){
    const file=$('addedListFile').files[0],apply=$('addedListApply').checked;
    if(file){
     const result=await importLocalM3u(d,name,url,file,apply);
-    tell('Arquivo importado: '+num(result.count)+' itens.');if(!refreshDetailLists(d))setTimeout(()=>managePlaylists(d),0);
+    tell('Arquivo importado: '+num(result.count)+' itens.');try{await refresh();if(page==='clients'&&!selectedClientCode)drawRows()}catch(_){}if(!refreshDetailLists(d))setTimeout(()=>managePlaylists(d),0);
    }else{
-    const result=await api('playlists',{action:'add',code:d.code,name,url,...(apply?{apply_on_device:true}:{})});tell('Lista adicionada. A validação foi iniciada.');if(!refreshDetailLists(d)&&result?.state==='queued')setTimeout(()=>managePlaylists(d),0);
+    const result=await api('playlists',{action:'add',code:d.code,name,url,...(apply?{apply_on_device:true}:{})});tell('Lista adicionada. A validação foi iniciada.');try{await refresh();if(page==='clients'&&!selectedClientCode)drawRows()}catch(_){}if(!refreshDetailLists(d)&&result?.state==='queued')setTimeout(()=>managePlaylists(d),0);
    }
   });
  $('addedListUrl').oninput=()=>$('addedListUrl').setCustomValidity('');
