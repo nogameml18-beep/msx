@@ -257,6 +257,28 @@ class TvHttpsRelayTests(unittest.TestCase):
         self.assertTrue(self.stopped.wait(1),'relay left upstream connected after Stop')
         self.assertEqual(self.exchange('GET',ts)[0],403)
 
+    def test_authorized_main_and_sub_tokens_relay_same_index_but_blocked_sub_is_refused(self):
+        self.m3u=(f'#EXTM3U\n#EXTINF:-1 group-title="TV",Finite TS\n{self.source}/broadcast/demo/opaque/11\n').encode()
+        version,items=self.setup_m3u();seq=items[0]['seq']
+        main_path=self.play('catalog',version,seq=seq)
+        self.assertEqual(self.exchange('GET',main_path)[0],200)
+        with server.connect() as db:
+            logout=db.execute('SELECT force_logout_at FROM devices WHERE code=?',(self.device['code'],)).fetchone()[0]
+            sub,token=server.sub_devices.attach(db,self.device['code'],'02:FA:CE:00:00:01',int(time.time()),issued_logout_at=logout)
+            sub_id=sub['id']
+        status,body=self.post('catalog/play',{'token':token,'version':version,'seq':seq,'tv_relay':True})
+        self.assertEqual(status,200,body)
+        sub_path=urlsplit(body['url']).path
+        status,data,headers=self.exchange('GET',sub_path)
+        self.assertEqual((status,len(data),headers['Content-Type']),(200,564,'video/mp2t'))
+        with server.connect() as db:db.execute('UPDATE sub_devices SET blocked=1 WHERE id=?',(sub_id,))
+        self.assertEqual(self.exchange('GET',sub_path)[0],403)
+        self.assertEqual(self.exchange('GET',main_path)[0],200)
+        status,other=self.post('register',{});self.assertEqual(status,200)
+        with server.connect() as db:db.execute('UPDATE devices SET expires=? WHERE code=?',(int(time.time())+3600,other['code']))
+        status,body=self.post('catalog/play',{'token':other['token'],'version':version,'seq':seq,'tv_relay':True})
+        self.assertIn(status,(403,404,409));self.assertNotIn('url',body)
+
     def test_unexpected_ts_transport_failure_logs_only_safe_stage_and_class(self):
         version,items=self.setup_m3u()
         station=next(i for i in items if i['name']=='TS local')
