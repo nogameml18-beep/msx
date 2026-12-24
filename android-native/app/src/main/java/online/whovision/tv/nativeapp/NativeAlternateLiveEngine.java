@@ -195,7 +195,7 @@ abstract class NativeAlternateLiveEngine implements AutoCloseable {
         });
     }
     static int retrySeconds(String value){
-        try{return Math.max(0,Math.min(86400,Integer.parseInt(value.trim())));}catch(Exception ignored){return 0;}
+        if(value==null)return 0;return (int)Math.min(Integer.MAX_VALUE,Math.max(1L,NativeRecoveryPolicy.vodRetryDelayMs(value)/1000L));
     }
 
     /** VLC never sees a network locator. The Java HTTPS transport validates
