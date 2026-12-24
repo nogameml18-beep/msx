@@ -42,6 +42,8 @@ public final class NativeUiSmokeTest {
     private volatile String chosenCategory="";
     private volatile String activeRevision=REV;
     private volatile boolean staleRejected=false;
+    private volatile boolean stalePresenceRejected=false;
+    private volatile boolean claimedFreshProfile=false;
     private final java.util.concurrent.atomic.AtomicInteger artworkRequests=new java.util.concurrent.atomic.AtomicInteger();
     private volatile String lastFixtureRoute="";
 
@@ -97,7 +99,11 @@ public final class NativeUiSmokeTest {
         if(path.equals("/api/device/player-presence")){assertEquals(TOKEN,bearer);assertFalse(b.has("token"));return NativeApi.json("ok",true);}
         if(path.startsWith("/api/device/profile-cloud")){
             assertEquals(TOKEN,bearer);
-            if(path.endsWith("/presence"))return NativeApi.json("active",true,"in_use",false);
+            if(path.endsWith("/presence")){
+                if(!activeRevision.equals(b.optString("version"))){stalePresenceRejected=true;throw new NativeApi.ApiError(409,"","","Lista alterada; atualize o catálogo",0);}
+                if("claim".equals(b.optString("action")))claimedFreshProfile=true;
+                return NativeApi.json("active",true,"in_use",false);
+            }
             return NativeApi.json("account",ACCOUNT,"records",new JSONArray().put(NativeApi.json("kind","profile","profile","principal","key","","value",NativeApi.json("name","Principal","avatar",1),"updated_at",100)),"conflicts",new JSONArray());
         }
         assertNotNull(b);assertEquals(TOKEN,b.optString("token"));if(!activeRevision.equals(b.optString("version"))){staleRejected=true;throw new NativeApi.ApiError(400,"","","Lista alterada; atualize o catálogo",0);}
@@ -241,8 +247,14 @@ public final class NativeUiSmokeTest {
         boolean pickerReady=ui.wait(Until.hasObject(By.text("Quem está assistindo?")),24000);
         screenshot("profile");
         assertTrue("Profile picker after authorized startup; route="+lastFixtureRoute+"; fixture error="+failure.get()+"; foreground="+ui.getCurrentPackageName(),pickerReady);
+        assertTrue("Initial profile fetched",ui.wait(Until.hasObject(By.text("Principal")),12000));
+        // Simulate panel publishing a new revision while the picker is open.
+        // The first click must transparently revalidate and claim the new revision.
+        activeRevision="11111111111111111111111111111111";
         clickText("Principal");
         assertTrue("Real subscription expiry notice",ui.wait(Until.hasObject(By.text("Validade da assinatura")),12000));clickText("Entendi");
+        assertTrue("Stale presence must have been refused",stalePresenceRejected);
+        assertTrue("Must really claim profile on fresh revision",claimedFreshProfile);
         boolean railVisible=ui.wait(Until.hasObject(By.text("TOP 10 FILMES")),5000);
         if(!railVisible&&!remoteDevice()){
             // The requested taller hero can place the first rail below the fold
