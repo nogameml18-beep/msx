@@ -58,7 +58,7 @@ def _safe_counts(value):
             if type(value.get(field)) is int and value[field] >= 0}
 
 
-def status_payload(job, *, revision=None, counts=None, fallback_revision=None, fallback_counts=None):
+def status_payload(job, *, revision=None, counts=None, fallback_revision=None, fallback_counts=None, known_revision=None):
     """Translate private job details to an allowlisted response for a TV session.
 
     The published revision, not a client identifier, gates the fast path.
@@ -105,8 +105,16 @@ def status_payload(job, *, revision=None, counts=None, fallback_revision=None, f
         error_message = f'O provedor limitou os pedidos (429). Tente novamente em {seconds}s.'
     if fallback:
         error_message += ' A lista anterior está disponível.'
+    # Delta por playlist_rev: cliente informa a revisão que já tem em
+    # cache; se é a publicada, nada mudou e ele não ressincroniza.
+    playlist_rev = published if state == 'ready' else None
+    delta = None
+    if playlist_rev:
+        delta = 'unchanged' if known_revision and known_revision == playlist_rev else 'changed'
     return {
         'managed': state != 'idle',
+        'playlist_rev': playlist_rev,
+        'delta': delta,
         'state': state,
         'sync_revision': published if state == 'ready' else job.get('target_revision') or job.get('id'),
         'sync_id': job.get('id'),
@@ -205,14 +213,14 @@ def _storage_fallback(catalog, device, *, job_id=None, boot=False):
     return result
 
 
-def catalog_sync(catalog, device, *, start=False, refresh=False, cache_first=False, _selection_retry=False):
+def catalog_sync(catalog, device, *, start=False, refresh=False, cache_first=False, known_revision=None, _selection_retry=False):
     if cache_first and start and not refresh:
         # A pending import can target another list. Use the *selected*
         # published snapshot, not the pending job's owner or target ID.
         # Read selection, revision and completeness in one transaction.
         cached = _storage_fallback(catalog, device, boot=True)
         if cached:
-            result = status_payload(None, revision=cached['fallback_revision'], counts=cached['fallback_counts'])
+            result = status_payload(None, revision=cached['fallback_revision'], counts=cached['fallback_counts'], known_revision=known_revision)
             if cached.get('background_pending'):
                 result['previous_catalog_in_use'] = True
             return result
@@ -240,7 +248,7 @@ def catalog_sync(catalog, device, *, start=False, refresh=False, cache_first=Fal
         # Re-read the current selection and published counts together; bounded
         # retry prevents perpetual recursion on a rapidly changing playlist.
         if not _selection_retry:
-            return catalog_sync(catalog, device, _selection_retry=True)
+            return catalog_sync(catalog, device, known_revision=known_revision, _selection_retry=True)
         return status_payload({'state':'running','phase':'finalizing'})
     if job and job['state'] == 'failed':
         quota=job.get('error_code') in ('storage','catalog_capacity')
@@ -253,11 +261,11 @@ def catalog_sync(catalog, device, *, start=False, refresh=False, cache_first=Fal
             # this unchanged source. The refresh flow still sees its failure,
             # and a pending different source cannot masquerade as a refresh.
             if active['mode'] == 'm3u':
-                return status_payload(None, revision=revision, counts=counts)
+                return status_payload(None, revision=revision, counts=counts, known_revision=known_revision)
             if active['mode'] == 'xtream':
                 existing = catalog.direct.snapshot_summary(owner, revision)
                 if existing:
-                    return status_payload(None, revision=revision, counts=dict(
+                    return status_payload(None, revision=revision, known_revision=known_revision, counts=dict(
                         existing['counts'], movies=existing['counts'].get('movie',0),
                         categories=sum(map(len,existing['categories'].values()))))
         # In particular, a published Xtream snapshot must not permit a
@@ -320,9 +328,18 @@ def catalog_sync(catalog, device, *, start=False, refresh=False, cache_first=Fal
     if job and revision and job.get('published_revision') in (None, revision):
         # Keep the job identity stable across its transition to ready; the
         # active ID changes only when the database promotion commits.
-        return status_payload({'id': job['id'], 'state': 'ready', 'active_revision': revision,
-                               'counts': job.get('counts') or counts})
-    return status_payload(None, revision=revision, counts=counts)
+        result = status_payload({'id': job['id'], 'state': 'ready', 'active_revision': revision,
+                               'counts': job.get('counts') or counts}, known_revision=known_revision)
+        # Próximas aberturas: revisão velha atualiza em fundo sem travar.
+        if start and not refresh and catalog.maybe_background_refresh(device, owner, revision):
+            result['background_pending'] = True
+            result['previous_catalog_in_use'] = True
+        return result
+    result = status_payload(None, revision=revision, counts=counts, known_revision=known_revision)
+    if start and not refresh and revision and catalog.maybe_background_refresh(device, owner, revision):
+        result['background_pending'] = True
+        result['previous_catalog_in_use'] = True
+    return result
 
 
 def sync_post(handler, path, body, connect, catalog, financial_blocked, digest):
@@ -332,7 +349,7 @@ def sync_post(handler, path, body, connect, catalog, financial_blocked, digest):
     headers = {'Cache-Control': 'no-store'}
     if catalog is None:
         return handler.send(503, {'error': 'Catálogo indisponível'}, headers=headers)
-    if not isinstance(body, dict) or not set(body) <= {'token', 'refresh', 'cache_first'}:
+    if not isinstance(body, dict) or not set(body) <= {'token', 'refresh', 'cache_first', 'playlist_rev'}:
         return handler.send(400, {'error': 'Dados de sincronização inválidos'}, headers=headers)
     token = body.get('token')
     if not isinstance(token, str) or not re.fullmatch(r'[A-Za-z0-9_-]{43}', token):
@@ -356,7 +373,9 @@ def sync_post(handler, path, body, connect, catalog, financial_blocked, digest):
         handler.require_api_rate('sync_refresh')
         handler.require_api_rate('sync_refresh',code)
     try:
-        return handler.send(200, catalog_sync(catalog, code, start=start, refresh=refresh, cache_first=body.get('cache_first') is True), headers=headers)
+        known = body.get('playlist_rev')
+        known = known if isinstance(known, str) and 0 < len(known) <= 128 else None
+        return handler.send(200, catalog_sync(catalog, code, start=start, refresh=refresh, cache_first=body.get('cache_first') is True, known_revision=known), headers=headers)
     except Exception as error:
         if is_catalog_storage_pressure(error):
             delay=catalog.unqueued_storage_delay(code,failure=True)
