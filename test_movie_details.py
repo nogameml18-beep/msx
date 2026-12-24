@@ -137,7 +137,8 @@ https://example.invalid/live/secret/5.ts
                 patch.object(md.Metadata,'actor',return_value={('second','2020'),('secret adult','2020'),('drama film','2020')}):
             code,result,_=self.post('/api/device/movie/details',{**payload,'actor':773})
             self.assertEqual(code,200,result)
-            self.assertEqual(result['cast'][0]['photo'],'https://image.tmdb.org/t/p/w185/head.jpg')
+            # Published media_delivery.direct_artwork normalizes TMDB portraits to w500.
+            self.assertEqual(result['cast'][0]['photo'],'https://image.tmdb.org/t/p/w500/head.jpg')
             self.assertEqual({row['name'] for row in result['actor_results']},{'Second (2020)','Drama Film (2020)'})
             self.assertEqual({row['name'] for row in result['related_year']},{'Second (2020)','Drama Film (2020)'})
             self.assertEqual([row['name'] for row in result['related_category']],['Second (2020)'])
