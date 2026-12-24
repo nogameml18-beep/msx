@@ -75,13 +75,30 @@ class LivePipelineTests(unittest.TestCase):
     def test_native_alias_and_relay_http_regressions(self):
         from test_login_alias_cliente import LoginAliasTests
         from test_tv_https_relay import TvHttpsRelayTests
+        from test_movie_details import MovieDetailsHttpTests
+        from test_movie_favorites import MovieFavoriteTests
+        from test_parental_protection_integration import ParentalProtectionIntegrationTests
         for case in (
             LoginAliasTests('test_bound_alias_reuses_authorized_catalog_without_upstream_probe'),
             LoginAliasTests('test_alias_login_both_modes_and_lifecycle'),
             TvHttpsRelayTests('test_extensionless_ts_and_hls_relay_with_relative_redirects'),
             TvHttpsRelayTests('test_unexpected_ts_transport_failure_logs_only_safe_stage_and_class'),
+            TvHttpsRelayTests('test_authorized_main_and_sub_tokens_relay_same_index_but_blocked_sub_is_refused'),
+            MovieDetailsHttpTests('test_inline_legacy_movie_details_checked_by_token_and_revision'),
+            MovieDetailsHttpTests('test_indexed_movies_related_are_authorized_only_and_return_playable_refs'),
+            MovieFavoriteTests('test_m3u_favorites_tombstones_are_scoped_to_device_profile_and_revision'),
+            MovieFavoriteTests('test_invalid_items_adult_and_revoked_access_do_not_expose_or_change_favorites'),
+            ParentalProtectionIntegrationTests('test_pin_protects_all_kinds_and_cannot_be_bypassed_by_client_flags'),
         ):
             result=unittest.TestResult();case.run(result)
             self.assertTrue(result.wasSuccessful(),str(result.errors+result.failures))
+
+    def test_authorization_predicate_is_not_quoted_inside_sql(self):
+        import ast
+        for filename in ('server.py','movie_favorites.py'):
+            tree=ast.parse(Path(filename).read_text())
+            quoted=[node.lineno for node in ast.walk(tree) if isinstance(node,ast.Constant)
+                    and isinstance(node.value,str) and 'sub_devices.TOKEN_MATCH' in node.value]
+            self.assertFalse(quoted,(filename,quoted))
 
 if __name__=='__main__':unittest.main()
