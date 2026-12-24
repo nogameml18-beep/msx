@@ -111,6 +111,32 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
   assert.match(real, /Elisa[\s\S]*Online sem reproduzir[\s\S]*Nenhum conteúdo em reprodução/);
   assert.doesNotMatch(real, /Fora/);
 
+  // Surface labels: live preview vs live fullscreen vs VOD.
+  payload = {
+    server_time: now,
+    summary: {total: 3, online: 3, offline: 0, watching: 3},
+    surface_summary: {preview: 1, fullscreen: 1, vod: 1},
+    items: [
+      {name: 'Prévia', mac: '02:AA:BB:CC:DD:11', online: true,
+       state: 'playing', surface: 'preview',
+       content: {kind: 'live', title: 'Canal Um', restricted: false},
+       started_at: now - 60, watching_seconds: 60, last_activity_at: now},
+      {name: 'Cheia', mac: '02:AA:BB:CC:DD:12', online: true,
+       state: 'playing', surface: 'fullscreen',
+       content: {kind: 'live', title: 'Canal Dois', restricted: false},
+       started_at: now - 120, watching_seconds: 120, last_activity_at: now},
+      {name: 'Filme', mac: '02:AA:BB:CC:DD:13', online: true,
+       state: 'playing', surface: 'vod',
+       content: {kind: 'movie', title: 'Um Filme', restricted: false},
+       started_at: now - 180, watching_seconds: 180, last_activity_at: now},
+    ],
+  };
+  await run('refreshMonitoring()');
+  const surfaces = nodes.get('monitoringBody').innerHTML;
+  assert.match(surfaces, /Ao vivo · Prévia/);
+  assert.match(surfaces, /Ao vivo · Tela cheia/);
+  assert.match(surfaces, /Filme · VOD/);
+
   // Defensive payload: no total, unknown fields, duration derived from start.
   payload = {online: [{name: 'Carla', title: 'Filme X', type: 'movie',
     started_at: now - 180, last_seen: now}]};

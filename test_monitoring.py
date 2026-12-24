@@ -84,7 +84,9 @@ class MonitoringTests(unittest.TestCase):
         self.assertEqual(set(body), {'ok', 'online', 'server_time',
                                      'heartbeat_interval_seconds',
                                      'online_window_seconds', 'started_at',
-                                     'watching_seconds', 'last_heartbeat_at'})
+                                     'watching_seconds', 'last_heartbeat_at',
+                                     'surface'})
+        self.assertEqual(body['surface'], 'fullscreen')
         self.assertEqual((body['online'], body['online_window_seconds'],
                           body['watching_seconds']), (True, 45, 0))
         self.assertIn('private', headers['Cache-Control'])
@@ -196,14 +198,29 @@ class MonitoringTests(unittest.TestCase):
             'POST', monitoring.PRESENCE_PATH, body, token=device['token'],
             headers={'Origin': 'https://evil.example'})[0], 403)
         for invalid in (dict(body, password='segredo'),
-                        dict(body, content={'kind': 'movie',
-                                            'title': 'https://example.invalid/filme'}),
                         dict(body, content={'kind': 'movie', 'title': 'Filme',
-                                            'season': 1}),
-                        dict(body, position_seconds=10, duration_seconds=5),
-                        dict(body, state='idle')):
+                                            'token': 'segredo'})):
             self.assertEqual(self.request('POST', monitoring.PRESENCE_PATH, invalid,
                                           token=device['token'])[0], 400, invalid)
+        # Formatos divergentes de cliente nativo não zeram o monitoramento:
+        # URL nunca vira título, season de filme é descartado, posição é
+        # limitada à duração e idle com conteúdo conta como online parado.
+        status, tolerant, _ = self.request(
+            'POST', monitoring.PRESENCE_PATH,
+            dict(body, content={'kind': 'movie',
+                                'title': 'https://example.invalid/filme',
+                                'season': 1},
+                 position_seconds=10, duration_seconds=5),
+            token=device['token'])
+        self.assertEqual(status, 200, tolerant)
+        item = self.panel(admin)[1]['items'][0]
+        self.assertIsNone(item['content']['title'])
+        self.assertIsNone(item['content']['season'])
+        self.assertEqual(item['position_seconds'], 5)
+        status, idle, _ = self.request(
+            'POST', monitoring.PRESENCE_PATH, dict(body, state='idle'),
+            token=device['token'])
+        self.assertEqual((status, idle['online']), (200, True))
         self.assertEqual(self.heartbeat(
             device, {'kind': 'movie', 'title': 'Filme Exemplo'})[0], 200)
 
@@ -285,11 +302,15 @@ class MonitoringTests(unittest.TestCase):
             self.assertEqual(db.execute(
                 'SELECT platform FROM devices WHERE code=?',
                 (device['code'],)).fetchone()[0], 'android_tv')
-        # Versão/plataforma inválidas seguem recusadas.
+        # Versão/plataforma desconhecidas são descartadas (null/preserva a
+        # anterior), nunca derrubam a presença do player.
         self.assertEqual(self.heartbeat(
-            device, app_version='versão com espaço')[0], 400)
+            device, app_version='versão com espaço')[0], 200)
         self.assertEqual(self.heartbeat(
-            device, platform='desconhecida')[0], 400)
+            device, platform='desconhecida')[0], 200)
+        item = self.panel(admin)[1]['items'][0]
+        self.assertEqual((item['platform'], item['app_version']),
+                         ('android', '2.0.7'))
         # Alias watching também aceita app_version aditivo.
         other = self.device('Watching')
         status, body, _ = self.request(
@@ -348,8 +369,92 @@ class MonitoringTests(unittest.TestCase):
             token=other['token'])
         self.assertEqual((status, body['watching_seconds']), (200, 0))
         self.assertEqual(self.request(
-            'POST', monitoring.WATCHING_PATH, {'watching': False, 'x': 1},
-            token=other['token'])[0], 400)
+            'POST', monitoring.WATCHING_PATH,
+            {'watching': False, 'device_model': 'TV Exemplo'},
+            token=other['token'])[0], 200)
+
+
+    def test_surface_preview_fullscreen_vod_and_native_formats(self):
+        admin = self.admin()
+        device = self.device('Prévia')
+        # Prévia ao vivo conta como assistindo, com surface=preview.
+        status, body, _ = self.request(
+            'POST', monitoring.WATCHING_PATH,
+            {'watching': True, 'title': 'Canal Um', 'kind': 'live',
+             'episode': '', 'platform': 'web', 'surface': 'preview',
+             'started_at': int(self.clock)}, token=device['token'])
+        self.assertEqual((status, body['surface']), (200, 'preview'))
+        panel = self.panel(admin)[1]
+        self.assertEqual(panel['summary']['watching'], 1)
+        self.assertEqual(panel['surface_summary'],
+                         {'preview': 1, 'fullscreen': 0, 'vod': 0})
+        self.assertEqual(panel['items'][0]['surface'], 'preview')
+        # Promover para tela cheia: mesmo canal, tempo não reinicia.
+        self.clock += 20
+        status, body, _ = self.request(
+            'POST', monitoring.WATCHING_PATH,
+            {'watching': True, 'title': 'Canal Um', 'kind': 'live',
+             'episode': '', 'platform': 'web', 'surface': 'fullscreen',
+             'started_at': int(self.clock)}, token=device['token'])
+        self.assertEqual((status, body['surface'], body['watching_seconds']),
+                         (200, 'fullscreen', 20))
+        panel = self.panel(admin)[1]
+        self.assertEqual(panel['surface_summary'],
+                         {'preview': 0, 'fullscreen': 1, 'vod': 0})
+        # Omitir surface no mesmo conteúdo preserva tela cheia.
+        self.clock += 15
+        self.request('POST', monitoring.WATCHING_PATH,
+                     {'watching': True, 'title': 'Canal Um', 'kind': 'live',
+                      'platform': 'web'}, token=device['token'])
+        self.assertEqual(self.panel(admin)[1]['items'][0]['surface'],
+                         'fullscreen')
+        # Formato nativo plano (app ChatGPT/nativo): apelidos, UUID,
+        # profile_id, version, position_ms, flags e extras benignos.
+        native = self.device('Nativo plano')
+        status, body, _ = self.request(
+            'POST', monitoring.PRESENCE_PATH,
+            {'session_id': '123e4567-e89b-12d3-a456-426614174000',
+             'action': 'start', 'state': 'watching', 'type': 'channel',
+             'channel': 'Canal Nativo', 'group': 'Abertos',
+             'profile_id': 'principal', 'platform': 'android-tv',
+             'version': '2.0.8-native-preview', 'fullscreen': True,
+             'position_ms': 30000, 'device_model': 'TV Exemplo',
+             'stream_url': 'https://example.invalid/nao-gravar'},
+            token=native['token'])
+        self.assertEqual((status, body['surface']), (200, 'fullscreen'), body)
+        item = next(i for i in self.panel(admin)[1]['items']
+                    if i['device_code'] == native['code'])
+        self.assertEqual((item['platform'], item['app_version'],
+                          item['profile'], item['position_seconds']),
+                         ('android_tv', '2.0.8-native-preview',
+                          'principal', 30))
+        self.assertEqual(item['content']['title'], 'Canal Nativo')
+        self.assertNotIn('example.invalid', json.dumps(item))
+        # VOD nativo sem surface explícita deriva surface=vod.
+        vod = self.device('VOD')
+        status, body, _ = self.request(
+            'POST', monitoring.PRESENCE_PATH,
+            {'state': 'play', 'kind': 'filme', 'name': 'Um Filme',
+             'platform': 'firetv', 'appVersion': '2.0.8'},
+            token=vod['token'])
+        self.assertEqual((status, body['surface']), (200, 'vod'), body)
+        panel = self.panel(admin)[1]
+        self.assertEqual(panel['surface_summary']['vod'], 1)
+        # Episódio plano com números como string e rótulo de surface.
+        ep = self.device('Episódio')
+        status, body, _ = self.request(
+            'POST', monitoring.PRESENCE_PATH,
+            {'state': 'playing', 'type': 'episodio', 'title': 'O Começo',
+             'series': 'Série Exemplo', 'season_number': '1',
+             'episode_number': 'E2', 'surface': 'video'},
+            token=ep['token'])
+        self.assertEqual((status, body['surface']), (200, 'vod'), body)
+        item = next(i for i in self.panel(admin)[1]['items']
+                    if i['device_code'] == ep['code'])
+        self.assertEqual((item['content']['season'],
+                          item['content']['episode'],
+                          item['content']['series_title']),
+                         (1, 2, 'Série Exemplo'))
 
 
 if __name__ == '__main__':

@@ -36,6 +36,10 @@ class AdminMonitoringUi(unittest.TestCase):
             "last_activity_at",
             "summary?.online",
             "series_title",
+            "Ao vivo",
+            "Prévia",
+            "Tela cheia",
+            "surface",
         ):
             self.assertIn(text, SCRIPT)
 

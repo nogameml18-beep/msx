@@ -28,6 +28,12 @@ class WatchingPresenceApplyTests(unittest.TestCase):
                           'parental_grant', 'item.token'):
             self.assertNotIn(forbidden, script)
 
+    def test_script_reports_preview_fullscreen_and_vod_surfaces(self):
+        script = presence.SCRIPT
+        for surface in ("surface:'preview'", "'fullscreen'", "'vod'",
+                        'selectedRaw'):
+            self.assertIn(surface, script)
+
 
 class WatchingPresenceBundleTests(unittest.TestCase):
     @classmethod
