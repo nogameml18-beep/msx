@@ -148,6 +148,12 @@ public final class NativePlayerActivity extends Activity {
     private List<JSONObject> episodesCache;
     private boolean episodesLoading, episodesFailed;
     private String panelKind = "";
+    // Réplica: temporada aberta no overlay (-2 = ainda não escolhida) e
+    // aba/dados reais da Programação Hoje/Amanhã do canal atual.
+    private int selectedSeason = -2;
+    private int programDayOffset;
+    private java.util.TreeMap<Integer,List<JSONObject>> programByDay;
+    private boolean programLoading, programFailed;
     private int episodeGeneration;
     private boolean progressDetached;
     private long lastDoubleTapAt;
@@ -225,6 +231,7 @@ public final class NativePlayerActivity extends Activity {
         setContentView(buildPremiumPlayer());
         installTouchGestures();
         hideBars();
+        refreshHeader();
         refreshProgram();
         refreshFavorite();
         refreshVodButtons();
@@ -314,6 +321,18 @@ public final class NativePlayerActivity extends Activity {
         categoryView.setMaxLines(1);categoryView.setEllipsize(TextUtils.TruncateAt.END);
         titleBox.addView(categoryView);
         top.addView(titleBox,new LinearLayout.LayoutParams(0,-2,1));
+        // Marca WhoVision roxa (referência MaxPro), em fluxo: só onde
+        // não aperta o título; nunca sobrepõe vídeo nem botão.
+        if(NativeReplicaPlayer.showBrand(tv,landscapeWidthDp())){
+            TextView brand=label("WhoVision",tv?17:15,0xffcdafff,true);
+            brand.setPadding(dp(12),dp(8),dp(12),dp(8));
+            brand.setBackground(shape(0xcc2a1a4d,16,0xff7951df));
+            brand.setContentDescription("WhoVision");
+            LinearLayout.LayoutParams brandParams=
+                new LinearLayout.LayoutParams(-2,-2);
+            brandParams.rightMargin=dp(8);
+            top.addView(brand,brandParams);
+        }
         fillButton=circularTop("⛶",aspectLabel(),this::toggleFill);
         aspectButtons.add(fillButton);
         top.addView(topPill(fillButton),new LinearLayout.LayoutParams(dp(64),-2));
@@ -508,7 +527,7 @@ public final class NativePlayerActivity extends Activity {
                     row.addView(circular("♡","Favoritar",this::toggleFavorite,favOut));
                     favoriteButton=favOut[0];break;}
                 case "program":
-                    row.addView(circular("▤","Programação",this::programDialog));
+                    row.addView(circular("▤","Programação",this::toggleProgram));
                     break;
                 case "previous":
                     previousBox=circular("↩","Anterior",this::zapPrevious);
@@ -700,6 +719,36 @@ public final class NativePlayerActivity extends Activity {
             :String.format(Locale.ROOT,"%d:%02d",m,s);
     }
 
+    /**
+     * Topo do OSD único: título + episódio/categoria reais do item que
+     * está tocando (holder), sem duplicar o título na linha de baixo.
+     */
+    private void refreshHeader(){
+        JSONObject item=liveHolder==null?null:liveHolder.current();
+        String name=item==null?"":item.optString("name",
+            item.optString("title","")).trim();
+        if(name.isEmpty()){
+            String extra=getIntent().getStringExtra("title");
+            name=extra==null||extra.trim().isEmpty()
+                ?(live?"Canal ao vivo":"Reprodução"):extra.trim();
+        }
+        if(titleView!=null)titleView.setText(name);
+        String category=item==null?"":item.optString("category_name",
+            item.optString("series_title",item.optString("group",""))).trim();
+        if(category.isEmpty()){
+            String extra=getIntent().getStringExtra("category");
+            category=extra==null?"":extra.trim();
+        }
+        int season=item==null?-1:NativeLiveSession.seasonOf(item);
+        int episode=item==null?-1:NativeLiveSession.episodeOf(item);
+        String subtitle=NativeReplicaPlayer.headerSubtitle(
+            name,category,season,episode);
+        if(categoryView!=null){
+            categoryView.setText(subtitle);
+            categoryView.setVisibility(
+                subtitle.isEmpty()?View.GONE:View.VISIBLE);
+        }
+    }
     private boolean pipSupported(){
         return Build.VERSION.SDK_INT>=26&&getPackageManager()
             .hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE);
@@ -726,6 +775,7 @@ public final class NativePlayerActivity extends Activity {
         // Video only in PiP: no OSD/controller inside the small window.
         closePanels();handler.removeCallbacks(hideOsd);setOsdVisible(false);
         if(loadingChip!=null)loadingChip.setVisibility(View.GONE);
+        if(seekHint!=null)seekHint.setVisibility(View.GONE);
         try{enterPictureInPictureMode(pipParams());}
         catch(Exception e){
             showOsd();
@@ -737,6 +787,7 @@ public final class NativePlayerActivity extends Activity {
         if(inPip){
             wasInPip=true;closePanels();setOsdVisible(false);
             if(loadingChip!=null)loadingChip.setVisibility(View.GONE);
+            if(seekHint!=null)seekHint.setVisibility(View.GONE);
         }else{
             // Back to fullscreen: restore landscape, bars and OSD cleanly.
             forceLandscape();hideBars();showOsd();
@@ -793,9 +844,21 @@ public final class NativePlayerActivity extends Activity {
             row.setGravity(Gravity.CENTER_VERTICAL);row.setFocusable(true);row.setClickable(true);
             row.setFocusableInTouchMode(tv);row.setBackground(controlBackground(watching));
             row.setPadding(dp(12),dp(10),dp(12),dp(10));
+            LinearLayout copy=new LinearLayout(this);
+            copy.setOrientation(LinearLayout.VERTICAL);
             TextView name=label(channel.optString("name","Canal"),tv?16:14,Color.WHITE,watching);
             name.setMaxLines(1);name.setEllipsize(TextUtils.TruncateAt.END);
-            row.addView(name,new LinearLayout.LayoutParams(0,-2,1));
+            copy.addView(name);
+            String guideCategory=channel.optString("category_name",
+                channel.optString("group","")).trim();
+            if(!guideCategory.isEmpty()
+                    &&!guideCategory.equalsIgnoreCase(
+                        channel.optString("name","").trim())){
+                TextView sub=label(guideCategory,11,0xffcfcae5,false);
+                sub.setMaxLines(1);sub.setEllipsize(TextUtils.TruncateAt.END);
+                copy.addView(sub);
+            }
+            row.addView(copy,new LinearLayout.LayoutParams(0,-2,1));
             if(watching){
                 TextView badge=label("ASSISTINDO",10,Color.WHITE,true);
                 badge.setPadding(dp(7),dp(3),dp(7),dp(3));
@@ -892,9 +955,38 @@ public final class NativePlayerActivity extends Activity {
         panelKind="episodios";
         guidePanel.removeAllViews();
         JSONObject current=liveHolder.current();
-        int season=NativeLiveSession.seasonOf(current);
-        guidePanel.addView(panelHeader(season>=0
-            ?"Episódios · Temporada "+season:"Episódios"));
+        if(selectedSeason==-2)
+            selectedSeason=NativeReplicaPlayer.defaultSeason(
+                episodesCache,current);
+        guidePanel.addView(panelHeader(selectedSeason>=0
+            ?"Episódios · Temporada "+selectedSeason:"Episódios"));
+        // Seletor de temporada (só temporadas reais da lista), sem sair
+        // do player: chip focável p/ D-pad e tocável no mobile.
+        List<Integer> seasons=NativeReplicaPlayer.seasonsOf(episodesCache);
+        if(seasons.size()>1){
+            HorizontalScrollView chipsScroll=new HorizontalScrollView(this);
+            chipsScroll.setHorizontalScrollBarEnabled(false);
+            LinearLayout chips=new LinearLayout(this);
+            chips.setOrientation(LinearLayout.HORIZONTAL);
+            for(int seasonOption:seasons){
+                final int option=seasonOption;
+                int count=NativeReplicaPlayer.episodesOfSeason(
+                    episodesCache,option).size();
+                Button chip=action(NativeReplicaPlayer.seasonChipLabel(
+                    option,count),option==selectedSeason,()->{
+                    selectedSeason=option;showEpisodesPanel();});
+                chip.setContentDescription("Temporada "+option);
+                LinearLayout.LayoutParams chipParams=
+                    new LinearLayout.LayoutParams(-2,dp(44));
+                chipParams.rightMargin=dp(8);
+                chips.addView(chip,chipParams);
+            }
+            chipsScroll.addView(chips);
+            LinearLayout.LayoutParams scrollParams=
+                new LinearLayout.LayoutParams(-1,-2);
+            scrollParams.bottomMargin=dp(10);
+            guidePanel.addView(chipsScroll,scrollParams);
+        }
         if(episodesCache==null){
             TextView state=label(episodesFailed
                 ?"Etapa: episódios. Não foi possível consultar a lista agora."
@@ -906,11 +998,14 @@ public final class NativePlayerActivity extends Activity {
                     episodesFailed=false;showEpisodesPanel();loadEpisodes();}),
                     new LinearLayout.LayoutParams(-1,dp(48)));
         }else{
-            List<JSONObject> rows=NativeLiveSession
-                .currentSeasonEpisodes(episodesCache,current);
+            List<JSONObject> rows=NativeReplicaPlayer
+                .episodesOfSeason(episodesCache,selectedSeason);
             if(rows.isEmpty()){
-                TextView state=label("A lista não disponibilizou episódios "
-                    +"desta temporada.",tv?15:13,0xffcfcae5,false);
+                TextView state=label(selectedSeason>=0
+                    ?"A lista não disponibilizou episódios da temporada "
+                        +selectedSeason+"."
+                    :"A lista não disponibilizou episódios desta temporada.",
+                    tv?15:13,0xffcfcae5,false);
                 state.setPadding(0,dp(10),0,dp(10));
                 guidePanel.addView(state);
             }else{
@@ -1075,10 +1170,8 @@ public final class NativePlayerActivity extends Activity {
         player.seekTo(0);
         player.setPlaybackSpeed(playbackSpeed);
         player.setPlayWhenReady(true);
-        String name=item.optString("name",item.optString("title","")).trim();
-        if(titleView!=null&&!name.isEmpty())titleView.setText(name);
-        if(categoryView!=null)categoryView.setText(item.optString("category_name",
-            item.optString("series_title",item.optString("group",""))));
+        refreshHeader();
+        selectedSeason=-2;
         // Cache só continua válido se o novo título é episódio da mesma
         // lista já consultada; filme ou outra série reconsulta a lista.
         boolean sameSeries=false;
@@ -1171,9 +1264,8 @@ public final class NativePlayerActivity extends Activity {
         // kept on screen by setKeepContentOnPlayerReset(true).
         player.setMediaItem(MediaItem.fromUri(Uri.parse(url)));
         player.setPlayWhenReady(true);
-        if(titleView!=null)titleView.setText(item.optString("name","Canal ao vivo"));
-        if(categoryView!=null)categoryView.setText(
-            item.optString("category_name",item.optString("group","")));
+        refreshHeader();
+        programByDay=null;programFailed=false;programDayOffset=0;
         if(previousBox!=null)previousBox.setVisibility(View.VISIBLE);
         showOsd();refreshProgram();refreshFavorite();
     }
@@ -1221,39 +1313,178 @@ public final class NativePlayerActivity extends Activity {
             }
         });
     }
-    private void programDialog(){
-        if(liveHolder==null||liveHolder.current()==null)return;
+    /**
+     * Programação Hoje/Amanhã em overlay lateral (referência), EPG 100%
+     * da lista via epgSchedule days[]; tocar no vídeo (scrim) ou Voltar
+     * fecha, sem sair do fullscreen. Amanhã sem dado real mostra o
+     * estado vazio honesto — grade nunca é inventada.
+     */
+    private void toggleProgram(){
+        if(guidePanel==null||liveHolder==null||liveHolder.current()==null)return;
+        if(guidePanel.getVisibility()==View.VISIBLE
+                &&"programacao".equals(panelKind)){closePanels();return;}
+        panelKind="programacao";
+        showProgramPanel();
+        openSidePanel();
+        if(programByDay==null&&!programLoading)loadProgram();
+    }
+    private void loadProgram(){
         final NativeLiveSession.Holder holder=liveHolder;
         final JSONObject item=holder.current();
+        programLoading=true;programFailed=false;
         io.submit(()->{
-            String body;
             try{
-                JSONArray rows=holder.api.epg(holder.session,item);
+                JSONObject schedule=holder.api.epgSchedule(holder.session,item);
+                JSONArray rows=NativeApi.array(schedule,"items","epg","programs");
+                JSONArray days=NativeApi.array(schedule,"days");
                 long now=System.currentTimeMillis()/1000;
-                java.text.DateFormat clock=new java.text.SimpleDateFormat("HH:mm",
-                    Locale.forLanguageTag("pt-BR"));
-                StringBuilder text=new StringBuilder();
-                for(int n=0;n<rows.length();n++){
-                    JSONObject r=rows.optJSONObject(n);if(r==null)continue;
-                    long start=r.optLong("start",0),end=r.optLong("end",0);
-                    if(end>0&&end<now)continue;
-                    if(r.optString("title").isEmpty())continue;
-                    if(start>0)text.append(clock.format(new java.util.Date(start*1000)))
-                        .append("  ");
-                    if(start<=now&&end>now)text.append("AGORA · ");
-                    text.append(r.optString("title")).append("\n\n");
-                    if(text.length()>3000)break;
-                }
-                body=text.length()==0?"A lista não disponibilizou programação."
-                    :text.toString().trim();
-            }catch(Exception e){body="Programação indisponível no momento.";}
-            final String shown=body;
-            handler.post(()->{if(isFinishing())return;
-                new AlertDialog.Builder(this)
-                    .setTitle("Programação · "+item.optString("name"))
-                    .setMessage(shown).setPositiveButton("Fechar",null)
-                    .setOnDismissListener(d->showOsd()).show();});
+                int zone=java.util.TimeZone.getDefault()
+                    .getOffset(now*1000)/1000;
+                java.util.TreeMap<Integer,List<JSONObject>> byDay=
+                    NativeReplicaPlayer.programDays(days,rows,now,zone);
+                handler.post(()->{
+                    programLoading=false;
+                    if(isFinishing()||liveHolder!=holder
+                            ||holder.current()!=item)return;
+                    programByDay=byDay;
+                    if("programacao".equals(panelKind)
+                            &&guidePanel.getVisibility()==View.VISIBLE)
+                        showProgramPanel();
+                });
+            }catch(Exception e){
+                handler.post(()->{
+                    programLoading=false;programFailed=true;
+                    if(isFinishing()||liveHolder!=holder)return;
+                    if("programacao".equals(panelKind)
+                            &&guidePanel.getVisibility()==View.VISIBLE)
+                        showProgramPanel();
+                });
+            }
         });
+    }
+    private void showProgramPanel(){
+        if(guidePanel==null||liveHolder==null)return;
+        panelKind="programacao";
+        guidePanel.removeAllViews();
+        JSONObject item=liveHolder.current();
+        guidePanel.addView(panelHeader("Programação · "
+            +(item==null?"Canal":item.optString("name","Canal"))));
+        // Abas Hoje/Amanhã (+ dias reais seguintes), focáveis no D-pad.
+        List<Integer> tabs=NativeReplicaPlayer.programDayTabs(programByDay);
+        if(!tabs.contains(programDayOffset))programDayOffset=0;
+        HorizontalScrollView tabsScroll=new HorizontalScrollView(this);
+        tabsScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout tabRow=new LinearLayout(this);
+        tabRow.setOrientation(LinearLayout.HORIZONTAL);
+        long now=System.currentTimeMillis()/1000;
+        java.text.DateFormat dayFormat=new java.text.SimpleDateFormat(
+            "EEE, dd/MM",Locale.forLanguageTag("pt-BR"));
+        View selectedTab=null;
+        for(int offset:tabs){
+            final int tab=offset;
+            String label=NativeParity.epgDayLabel(offset,
+                dayFormat.format(new java.util.Date(
+                    (now+offset*86400L)*1000)));
+            Button tabButton=action(label,tab==programDayOffset,()->{
+                programDayOffset=tab;showProgramPanel();});
+            LinearLayout.LayoutParams tabParams=
+                new LinearLayout.LayoutParams(-2,dp(44));
+            tabParams.rightMargin=dp(8);
+            tabRow.addView(tabButton,tabParams);
+            if(tab==programDayOffset)selectedTab=tabButton;
+        }
+        tabsScroll.addView(tabRow);
+        LinearLayout.LayoutParams tabsParams=
+            new LinearLayout.LayoutParams(-1,-2);
+        tabsParams.bottomMargin=dp(10);
+        guidePanel.addView(tabsScroll,tabsParams);
+        if(programByDay==null){
+            TextView state=label(programFailed
+                ?"Etapa: programação. Não foi possível consultar a lista agora."
+                :"Consultando programação da lista…",tv?15:13,0xffcfcae5,false);
+            state.setPadding(0,dp(10),0,dp(10));
+            guidePanel.addView(state);
+            if(programFailed)
+                guidePanel.addView(action("Tentar novamente",true,()->{
+                    programFailed=false;showProgramPanel();loadProgram();}),
+                    new LinearLayout.LayoutParams(-1,dp(48)));
+            return;
+        }
+        List<JSONObject> rows=programByDay.get(programDayOffset);
+        if(rows==null||rows.isEmpty()){
+            TextView state=label(programDayOffset==1
+                ?"A lista não disponibilizou a programação de amanhã "
+                    +"para este canal."
+                :"A lista não disponibilizou programação para este canal.",
+                tv?15:13,0xffcfcae5,false);
+            state.setPadding(0,dp(10),0,dp(10));
+            guidePanel.addView(state);
+            return;
+        }
+        ScrollView scroll=new ScrollView(this);
+        LinearLayout list=new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(list);
+        guidePanel.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        java.text.DateFormat clock=new java.text.SimpleDateFormat(
+            "HH:mm",Locale.forLanguageTag("pt-BR"));
+        View nowRow=null;
+        for(JSONObject row:rows){
+            boolean onNow=NativeReplicaPlayer.isNow(row,now);
+            LinearLayout card=new LinearLayout(this);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setFocusable(true);card.setFocusableInTouchMode(tv);
+            card.setBackground(controlBackground(onNow));
+            card.setPadding(dp(12),dp(10),dp(12),dp(10));
+            LinearLayout head=new LinearLayout(this);
+            head.setOrientation(LinearLayout.HORIZONTAL);
+            head.setGravity(Gravity.CENTER_VERTICAL);
+            long start=row.optLong("start",0),end=row.optLong("end",0);
+            String when=start>0?clock.format(new java.util.Date(start*1000))
+                +(end>start?"–"+clock.format(new java.util.Date(end*1000)):"")
+                :"";
+            TextView title=label((when.isEmpty()?"":when+"  ")
+                +row.optString("title"),tv?16:14,Color.WHITE,onNow);
+            title.setMaxLines(2);title.setEllipsize(TextUtils.TruncateAt.END);
+            head.addView(title,new LinearLayout.LayoutParams(0,-2,1));
+            if(onNow){
+                TextView badge=label("AGORA",10,Color.WHITE,true);
+                badge.setPadding(dp(7),dp(3),dp(7),dp(3));
+                badge.setBackground(shape(0xffa21d3b,8,0));
+                head.addView(badge);nowRow=card;
+            }
+            card.addView(head);
+            String plot=row.optString("description",
+                row.optString("desc","")).trim();
+            if(!plot.isEmpty()){
+                TextView synopsis=label(plot,12,0xffcfcae5,false);
+                synopsis.setMaxLines(2);
+                synopsis.setEllipsize(TextUtils.TruncateAt.END);
+                card.addView(synopsis);
+            }
+            if(onNow){
+                ProgressBar bar=new ProgressBar(this,null,
+                    android.R.attr.progressBarStyleHorizontal);
+                bar.setMax(1000);
+                bar.setProgress((int)Math.round(
+                    NativeParity.epgProgress(start,end,now)*1000));
+                bar.setProgressTintList(android.content.res.ColorStateList
+                    .valueOf(0xffa77bf8));
+                LinearLayout.LayoutParams barParams=
+                    new LinearLayout.LayoutParams(-1,dp(5));
+                barParams.topMargin=dp(8);
+                card.addView(bar,barParams);
+            }
+            card.setContentDescription(row.optString("title")
+                +(onNow?" · agora":""));
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
+            lp.bottomMargin=dp(6);
+            list.addView(card,lp);
+        }
+        if(tv){
+            final View focus=nowRow!=null?nowRow:selectedTab;
+            if(focus!=null)handler.post(()->focus.requestFocus());
+        }
     }
     // ---- Favoritar (real profile-cloud state, same flow as catalogue) ----
     private void refreshFavorite(){

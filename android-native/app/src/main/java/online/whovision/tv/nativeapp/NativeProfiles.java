@@ -50,7 +50,7 @@ final class NativeProfiles {
     JSONArray items(String kind,String profile){return items(kind,profile,false);}
     JSONArray items(String kind,String profile,boolean allowAdult){JSONArray rows=new JSONArray();for(int i=0;i<records.length();i++){JSONObject r=records.optJSONObject(i);if(r==null||!kind.equals(r.optString("kind"))||!profile.equals(r.optString("profile")))continue;JSONObject item=r.optJSONObject("item");if(item==null||(item.optBoolean("adult")&&!allowAdult))continue;if("favorite".equals(kind)&&!r.optBoolean("value"))continue;
         if("progress".equals(kind)){JSONObject v=r.optJSONObject("value");if(v==null||v.optBoolean("completed")||v.optDouble("position",0)<3)continue;
-            try{JSONObject copy=new JSONObject(item.toString());copy.put("_position",v.optDouble("position",0));copy.put("_duration",v.optDouble("duration",0));rows.put(copy);continue;}catch(JSONException ignored){continue;}}
+            try{JSONObject copy=new JSONObject(item.toString());copy.put("_position",v.optDouble("position",0));copy.put("_duration",v.optDouble("duration",0));if(v.optInt("season",0)>0)copy.put("_season",v.optInt("season"));if(v.optInt("episode",0)>0)copy.put("_episode",v.optInt("episode"));rows.put(copy);continue;}catch(JSONException ignored){continue;}}
         rows.put(item);
     }return rows;}
     boolean favorite(NativeApi.Session s,String profile,JSONObject item)throws IOException{JSONObject r=matching(s,"favorite",profile,item);return r!=null&&r.optBoolean("value");}

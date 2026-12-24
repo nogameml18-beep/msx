@@ -34,6 +34,7 @@ images = read("NativeImages.java")
 rank = read("NativeRankView.java")
 poster = read("NativePosterImageView.java")
 parity = read("NativeParity.java")
+replica = read("NativeReplicaB.java")
 manifest = (ROOT / "android-native/app/src/main/AndroidManifest.xml").read_text()
 gradle = (ROOT / "android-native/app/build.gradle").read_text()
 
@@ -95,7 +96,7 @@ check("DiscardOldestPolicy" in images and "2048" in images,
 check("DISK_BYTES = 48" in images, "cache de capas em disco ampliado")
 
 # Ao vivo EPG + preview; fullscreen OSD
-check("livePreviewPane" in main and "AGORA ·" in main,
+check("livePreviewPane" in main and "AGORA ·" in replica and "epgNextLabel" in replica,
       "Ao Vivo com preview e EPG agora/depois")
 for token in ("Inteira", "PiP", "Qualidade", "Programação", "Guia",
               "ASSISTINDO", "panelScrim", "KEYCODE_CHANNEL_UP", "zap("):
@@ -129,8 +130,18 @@ check('"mylist"' in main and '"Minha lista"' in main and "NAV_COUNT = 6" in pari
       and "heroHeightDp" in main,
       "nav 6 destinos visiveis, header logo/relogio/busca/config/avatar sem corte")
 check("globalSearchDialog" in main and "Configurações" in main
-      and "Trocar perfil" in main and "clockTick" in main and "clockLabel" in main,
-      "header logo+relogio/data+busca+config+avatar")
+      and "Trocar perfil" in main and "clockTick" in main and "clockLabel" in main
+      and "avatarMenu" in main and "headerClockWidthDp" in parity,
+      "header referencia: logo esquerda, busca+avatar direita, relogio so TV, config no avatar")
+check("⧉ Copiar" in main and "haveAccess.setNextFocusRightId" in main
+      and "IME_ACTION_DONE" in main,
+      "login MAC chip com copiar visivel, rodape no D-pad, IME proximo/pronto")
+check("heroArtHeightDp" in main and "heroArtHeightDp" in parity
+      and '"▶  Assistir"' in main and "Ver temporadas\"" not in main,
+      "hero arte inteira ancorada no topo, Assistir destaque filme e serie")
+check('"_season"' in main and '"season",season' in main
+      and '"episode".equals(item.optString("kind"))' in main,
+      "continuar episodio com T:E real do progresso, identidade preservada")
 check("loadMyList" in main and "renderCollection" in main
       and "removeProgress" in main and "enrichCollection" in main,
       "Minha lista Favoritos+Continuar capas/progresso/remover (cloud)")
@@ -203,6 +214,18 @@ tests = "".join(p.read_text(encoding="utf-8")
                 for p in (ROOT / "android-native/app/src/test").rglob("*.java"))
 check(not re.search(r"(?i)(password|senha)\s*=\s*\"(?!senha-fixture|p\")", tests),
       "fixtures sinteticas, sem credenciais reais")
+
+# Frente B: replica de referencia (sidebar/chips, preview lateral,
+# busca inline, guia por datas, identidade WhoVision sem marca alheia)
+check("categorySidebar" in main and "categoryChips" in main
+      and "useSidebar" in replica and "previewBesideList" in replica,
+      "replica B: categorias sidebar TV/chips mobile + preview lateral TV")
+check("guideDayChip" in replica and "addGuideSections" in main,
+      "replica B: programacao por datas reais do EPG da lista")
+check("H2" not in main and "MaxPro" not in main and "MaxPro" not in replica,
+      "replica B: sem marca H2/MaxPro nas telas do escopo")
+check("contentColumns" in replica and "rowCardWidthDp" in replica,
+      "replica B: grade/colecoes com largura exata sem corte")
 
 if failures:
     print(f"\n{len(failures)} invariante(s) quebrada(s)")

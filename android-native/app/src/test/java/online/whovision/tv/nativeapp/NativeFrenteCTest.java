@@ -90,6 +90,9 @@ public class NativeFrenteCTest {
         assertTrue(live.contains("quality"));
         assertFalse(live.contains("speed"));
         assertFalse(live.contains("episodes"));
+        // Réplica: áudio/legenda ao vivo também (só com faixa real).
+        assertTrue(live.contains("audio"));
+        assertTrue(live.contains("subtitle"));
         assertFalse(live.contains("seek_back"));
 
         List<String> vod = NativeFrenteC.osdActions(false, true);
@@ -113,7 +116,8 @@ public class NativeFrenteCTest {
         assertTrue(NativeFrenteC.sidePanelWidthDp(740, false) <= 360);
         assertTrue(NativeFrenteC.sidePanelWidthDp(740, false) < 740 / 2);
         assertTrue(NativeFrenteC.sidePanelWidthDp(1920, true) <= 420);
-        assertFalse(NativeFrenteC.showClockDate(false, 740));
+        // Réplica: relógio + data sempre; título elipsa em fluxo.
+        assertTrue(NativeFrenteC.showClockDate(false, 740));
         assertTrue(NativeFrenteC.showClockDate(false, 800));
         assertTrue(NativeFrenteC.showClockDate(true, 960));
         assertEquals("Avançar 10s", NativeFrenteC.seekCaption(true, 10));

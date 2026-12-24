@@ -173,6 +173,12 @@ final class NativeFrenteC {
             actions.add("channel_down");
             actions.add("channel_up");
         }
+        if (live) {
+            // Réplica: áudio/legenda também ao vivo, mas só aparecem
+            // quando o stream traz a faixa de verdade (refreshTrackButtons).
+            actions.add("audio");
+            actions.add("subtitle");
+        }
         if (!live) {
             actions.add("episodes");
             actions.add("next");
@@ -197,9 +203,12 @@ final class NativeFrenteC {
         return Math.max(264, Math.min(tv ? 420 : 360, byFraction));
     }
 
-    /** Data na cápsula do relógio só quando há largura para o título. */
+    /**
+     * Réplica: relógio + data sempre na cápsula. O título elipsa em
+     * fluxo (peso 1), então a data nunca sobrepõe nem corta botão.
+     */
     static boolean showClockDate(boolean tv, int widthDp) {
-        return tv || widthDp >= 760;
+        return true;
     }
 
     /** Seek rotulado pelo passo real aplicado (10s, acelerado no D-pad). */

@@ -86,9 +86,17 @@ final class NativePosterGrid extends GridView {
             setSelection(next);
             return true;
         }
-        // Only vertical boundaries may leave the grid for navigation,
-        // category and paging controls. Left/right never wrap unexpectedly.
-        if(direction==NativeGridNavigation.UP||direction==NativeGridNavigation.DOWN){
+        // Boundaries may leave the grid for navigation, the category
+        // sidebar/chips (left edge), the live preview actions (right
+        // edge) and paging controls. Inside the grid, left/right move
+        // cell by cell and never wrap to another row.
+        int cols=Math.max(1,getNumColumns());
+        boolean edge=direction==NativeGridNavigation.UP
+            ||direction==NativeGridNavigation.DOWN
+            ||(direction==NativeGridNavigation.LEFT&&selected%cols==0)
+            ||(direction==NativeGridNavigation.RIGHT
+                &&(selected%cols==cols-1||selected==getCount()-1));
+        if(edge){
             View outside=focusSearch(focusDirection);
             if(outside!=null&&outside!=this&&outside.requestFocus()){
                 consumedKey=key;

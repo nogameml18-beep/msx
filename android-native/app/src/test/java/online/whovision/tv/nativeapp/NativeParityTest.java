@@ -165,11 +165,29 @@ public class NativeParityTest {
     }
 
     @Test public void headerLogoClockAndButtonsFit() {
+        // Referencia: logo esquerda, busca+avatar direita; relogio
+        // so na TV, logo grande no celular sem cortar em 320dp.
         for (int width : new int[]{320, 360, 390, 430, 700}) {
             assertTrue(NativeParity.headerFits(width, false));
+            assertEquals(0, NativeParity.headerClockWidthDp(width, false));
         }
+        assertTrue(NativeParity.headerLogoSp(320, false) >= 22);
         assertTrue(NativeParity.headerFits(960, true));
         assertTrue(NativeParity.headerFits(1280, true));
+        assertTrue(NativeParity.headerClockWidthDp(960, true) > 0);
+    }
+
+    @Test public void heroArtBoxTopAnchoredWhole() {
+        // Caixa 16:9 pela largura, nunca acima do hero: backdrop
+        // inteiro de ponta a ponta no retrato, faixa livre embaixo.
+        assertEquals(203, NativeParity.heroArtHeightDp(360, 740, false));
+        assertTrue(NativeParity.heroArtHeightDp(360, 740, false)
+            < NativeParity.heroHeightDp(360, 740, false));
+        assertEquals(180, NativeParity.heroArtHeightDp(320, 568, false));
+        assertTrue(NativeParity.heroArtHeightDp(960, 540, true)
+            <= NativeParity.heroHeightDp(960, 540, true));
+        assertTrue(NativeParity.heroArtHeightDp(1920, 1080, true)
+            <= NativeParity.heroHeightDp(1920, 1080, true));
     }
 
     @Test public void heroHeightFullBleedBounded() {
