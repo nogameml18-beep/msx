@@ -16342,7 +16342,7 @@ class Handler(BaseHTTPRequestHandler):
         with connect() as c:
             device=c.execute("""SELECT d.expires,d.blocked,d.force_logout_at,COALESCE(m.archived,0) AS archived
                 FROM devices d LEFT JOIN client_meta m ON m.code=d.code
-                WHERE d.code=? AND "+sub_devices.TOKEN_MATCH_D""",(row.device,row.tokenhash,row.tokenhash)).fetchone()
+                WHERE d.code=? AND """+sub_devices.TOKEN_MATCH_D,(row.device,row.tokenhash,row.tokenhash)).fetchone()
             now=int(time.time())
             if not device or device['archived'] or device['blocked'] or device['expires']<=now or credits.device_financial_blocked(c,row.device,now):
                 return False
@@ -16394,7 +16394,7 @@ class Handler(BaseHTTPRequestHandler):
         hashed=digest(token)
         with connect() as db:
             row=db.execute("""SELECT d.code,d.expires,d.blocked,d.force_logout_at,COALESCE(m.archived,0) AS archived
-                FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE "+sub_devices.TOKEN_MATCH_D""",(hashed,hashed)).fetchone()
+                FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE """+sub_devices.TOKEN_MATCH_D,(hashed,hashed)).fetchone()
         if not row:return self.send(401,{'error':'Dispositivo não registrado'})
         owner=CATALOG_V3.selected_owner(row['code']) if CATALOG_V3 else None
         binding=self.parental_binding(row,owner,d.get('version')) if d.get('action')=='unlock' else None
@@ -16404,7 +16404,7 @@ class Handler(BaseHTTPRequestHandler):
         with connect() as db:
             db.execute('BEGIN IMMEDIATE')
             current=db.execute("""SELECT d.expires,d.blocked,d.force_logout_at,COALESCE(m.archived,0) AS archived
-                FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE d.code=? AND "+sub_devices.TOKEN_MATCH_D+""",(row['code'],hashed,hashed)).fetchone()
+                FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE d.code=? AND """+sub_devices.TOKEN_MATCH_D,(row['code'],hashed,hashed)).fetchone()
             if not current or current['archived'] or current['blocked'] or current['expires']<=now or current['force_logout_at']!=row['force_logout_at'] or credits.device_financial_blocked(db,row['code'],now):
                 return self.send(403,{'error':'Dispositivo sem licença ativa'})
             try:
@@ -16438,7 +16438,7 @@ class Handler(BaseHTTPRequestHandler):
             with connect() as db:
                 current=db.execute("""SELECT """+fields+"""d.code,d.expires,d.blocked,d.force_logout_at,
                     COALESCE(m.archived,0) AS archived FROM devices d LEFT JOIN client_meta m ON m.code=d.code
-                    WHERE "+sub_devices.TOKEN_MATCH_D""",(hashed,hashed)).fetchone()
+                    WHERE """+sub_devices.TOKEN_MATCH_D,(hashed,hashed)).fetchone()
                 if not current:return None,401
                 check=int(time.time())
                 if (current['archived'] or current['blocked'] or current['expires']<=check
@@ -16909,13 +16909,13 @@ class Handler(BaseHTTPRequestHandler):
             db.execute('BEGIN')
             record=db.execute("""SELECT wv_digest(d.playlist) AS revision,d.force_logout_at,
                 COALESCE(m.legacy_playlist_revision,0) AS counter FROM devices d
-                LEFT JOIN android_device_cloud m ON m.device=d.code WHERE d.code=? AND "+sub_devices.TOKEN_MATCH_D""",
+                LEFT JOIN android_device_cloud m ON m.device=d.code WHERE d.code=? AND """+sub_devices.TOKEN_MATCH_D,
                 (owner,hashed,hashed)).fetchone()
             if not record or record['revision']==digest('[]') or record['revision']!=version:
                 return self.send(409,{'error':'Lista alterada'})
             scope=(owner,owner,'legacy:'+str(record['counter'])+':'+str(record['force_logout_at']))
             for row in db.execute("""SELECT j.key AS position,j.value AS entry FROM devices d,
-                    json_each(d.playlist) j WHERE d.code=? AND "+sub_devices.TOKEN_MATCH_D+" AND j.type='object'
+                    json_each(d.playlist) j WHERE d.code=? AND """+sub_devices.TOKEN_MATCH_D+""" AND j.type='object'
                     AND j.key>=? AND j.key<?""",(owner,hashed,hashed,after,MAX_CATALOG_ITEMS)):
                 item=json.loads(row['entry'])
                 name,category,url=item.get('name'),item.get('group'),item.get('url')
@@ -16982,7 +16982,7 @@ class Handler(BaseHTTPRequestHandler):
             row=c.execute('''SELECT wv_digest(d.playlist) AS revision,json_extract(d.playlist,?) AS item,
                 d.force_logout_at,COALESCE(m.legacy_playlist_revision,0) AS counter
                 FROM devices d LEFT JOIN android_device_cloud m ON m.device=d.code
-                WHERE d.code=? AND '+sub_devices.TOKEN_MATCH_D+''',(f'$[{index}]',owner,hashed,hashed)).fetchone()
+                WHERE d.code=? AND '''+sub_devices.TOKEN_MATCH_D,(f'$[{index}]',owner,hashed,hashed)).fetchone()
         if not row or row['revision']==digest('[]') or request.get('version')!=row['revision']:
             return self.send(409,{'error':'Lista alterada; atualize o catálogo'})
         try:item=json.loads(row['item'])
@@ -17168,7 +17168,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(429,{'error':'Aguarde antes de medir novamente'},headers={'Retry-After':'60'})
         with connect() as c:
             device=c.execute("""SELECT d.code,d.expires,d.blocked,COALESCE(m.archived,0) AS archived
-                  FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE "+sub_devices.TOKEN_MATCH_D""",(digest(match[1]),digest(match[1]))).fetchone()
+                  FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE """+sub_devices.TOKEN_MATCH_D,(digest(match[1]),digest(match[1]))).fetchone()
             now=int(time.time())
             if not device or device['archived'] or device['blocked'] or device['expires']<=now or credits.device_financial_blocked(c,device['code'],now):
                 return self.send(403,{'error':'Dispositivo sem licença ativa'})
