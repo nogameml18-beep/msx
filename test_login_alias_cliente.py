@@ -402,6 +402,73 @@ class LoginAliasTests(unittest.TestCase):
         self.assertEqual(self.bound(MAC1)['expires'],expires)
         with server.connect() as db:self.assertEqual(db.execute('SELECT count(*) FROM devices').fetchone()[0],1)
 
+    def test_installation_proof_automatic_reopen_without_panel_or_import(self):
+        from unittest.mock import patch
+        import secrets
+        admin=self.admin()
+        self.add_dns(admin,'http://good.example.invalid',0)
+        status,_,_=self.post('/api/admin/update',{'action':'activate','code':MAC1,'days':30,
+            'category':'monthly','name':'Fixture durable device',
+            'm3u_url':'http://good.example.invalid/catalog?username=alice&password=fixture'},admin)
+        self.assertEqual(status,200)
+        client=self.bound(MAC1)['code'];expires=self.bound(MAC1)['expires']
+        proof=secrets.token_urlsafe(32)
+        endpoint='/api/android/device/session'
+        opener={'action':'open','native_mac':MAC1,'installation_proof':proof}
+        with patch.object(server,'provider_probe',side_effect=AssertionError('unexpected provider call')) as probe:
+            code,first=self.mac_post(endpoint,opener)
+            self.assertEqual(code,200)
+            before=self.mac_post('/api/device/status',{'token':first['token'],'native_mac':MAC1})[1]
+            # MAC alone and an unrelated secret can never rotate this bearer.
+            self.assertEqual(self.mac_post(endpoint,{'action':'open','native_mac':MAC1})[0],409)
+            self.assertEqual(self.mac_post(endpoint,dict(opener,installation_proof=secrets.token_urlsafe(32)))[0],409)
+            # Same installation secret can recover even if previous response was lost.
+            for _ in range(2):
+                code,restored=self.mac_post(endpoint,opener)
+                self.assertEqual(code,200);self.assertEqual(restored['code'],client)
+                self.assertNotEqual(restored['token'],first['token'])
+                code,after=self.mac_post('/api/device/status',{'token':restored['token'],'native_mac':MAC1})
+                self.assertEqual(code,200);self.assertEqual(after['revision'],before['revision'])
+                self.assertEqual(self.mac_post('/api/device/status',{'token':first['token'],'native_mac':MAC1})[0],401)
+                first=restored
+            probe.assert_not_called()
+        self.assertEqual(self.bound(MAC1)['expires'],expires)
+        with server.connect() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM devices').fetchone()[0],1)
+            # Credential never travels through DB as plaintext.
+            self.assertNotIn(proof,str(tuple(db.execute('SELECT * FROM android_native_installation').fetchone())))
+            db.execute('UPDATE devices SET tokenhash=? WHERE code=?',(server.digest(secrets.token_urlsafe(32)),client))
+            db.execute('UPDATE android_device_cloud SET session_claimed_at=NULL WHERE device=?',(client,))
+        # An independent authentication/revocation prevents an old proof resuming
+        # even if an older credential flow clears the claimed marker.
+        self.assertEqual(self.mac_post(endpoint,opener)[0],409)
+
+    def test_existing_bearer_can_enroll_installation_but_wrong_mac_cannot(self):
+        import secrets
+        admin=self.admin()
+        self.add_dns(admin,'http://good.example.invalid',0)
+        status,_,_=self.post('/api/admin/update',{'action':'activate','code':MAC1,'days':30,
+            'category':'monthly','name':'Existing fixture',
+            'm3u_url':'http://good.example.invalid/catalog?username=alice&password=fixture'},admin)
+        self.assertEqual(status,200)
+        endpoint='/api/android/device/session'
+        code,first=self.mac_post(endpoint,{'action':'open','native_mac':MAC1})
+        self.assertEqual(code,200)
+        proof=secrets.token_urlsafe(32)
+        bind={'action':'bind_installation','native_mac':MAC1,'token':first['token'],'installation_proof':proof}
+        self.assertEqual(self.mac_post(endpoint,dict(bind,native_mac=MAC2))[0],401)
+        self.assertEqual(self.mac_post(endpoint,dict(bind,token=secrets.token_urlsafe(32)))[0],401)
+        self.assertEqual(self.mac_post(endpoint,bind)[0],200)
+        opener={'action':'open','native_mac':MAC1,'installation_proof':proof}
+        code,next_session=self.mac_post(endpoint,opener)
+        self.assertEqual(code,200);self.assertEqual(next_session['code'],first['code'])
+        with server.connect() as db:
+            db.execute('UPDATE devices SET blocked=1 WHERE code=?',(first['code'],))
+        self.assertEqual(self.mac_post(endpoint,opener)[0],403)
+        with server.connect() as db:
+            db.execute('UPDATE devices SET blocked=0,expires=1 WHERE code=?',(first['code'],))
+        self.assertEqual(self.mac_post(endpoint,opener)[0],403)
+
     def test_alias_validation_and_panel_markers(self):
         admin, group, code, cliente = self.cliente_com_lista()
         for extra, needle in (

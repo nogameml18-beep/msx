@@ -86,6 +86,8 @@ class LivePipelineTests(unittest.TestCase):
             LoginAliasTests('test_panel_list_rejects_unrelated_login_without_provider_probe'),
             LoginAliasTests('test_panel_source_change_during_auth_does_not_rotate_session'),
             LoginAliasTests('test_panel_reconnection_reissues_session_without_reimport_or_new_client'),
+            LoginAliasTests('test_installation_proof_automatic_reopen_without_panel_or_import'),
+            LoginAliasTests('test_existing_bearer_can_enroll_installation_but_wrong_mac_cannot'),
             TvHttpsRelayTests('test_extensionless_ts_and_hls_relay_with_relative_redirects'),
             TvHttpsRelayTests('test_unexpected_ts_transport_failure_logs_only_safe_stage_and_class'),
             TvHttpsRelayTests('test_authorized_main_and_sub_tokens_relay_same_index_but_blocked_sub_is_refused'),
