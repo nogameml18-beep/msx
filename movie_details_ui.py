@@ -377,10 +377,10 @@ function create(root, cb) {
       if(shared){
         shared.image(img,src,current,function(){
           return active&&active.row===job.row&&active.index===job.card?5:job.near?4:1;
-        },4000).then(function(ok){finish(ok===true);});
+        },src.indexOf('/api/device/artwork-thumb/')===0?14000:4000).then(function(ok){finish(ok===true);});
       }else{
         img.onload=function(){finish(true);};img.onerror=function(){finish(false);};
-        job.timer=setTimeout(function(){finish(false);},4000);
+        job.timer=setTimeout(function(){finish(false);},src.indexOf('/api/device/artwork-thumb/')===0?14000:4000);
         img.src=src;
       }
     }

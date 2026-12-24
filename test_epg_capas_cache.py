@@ -270,7 +270,7 @@ class InstantCacheClient(unittest.TestCase):
 
     def test_artwork_cache_covers_category_tiles(self):
         from catalog_artwork_ui import ARTWORK_QUEUE_SCRIPT
-        self.assertIn('Number(rank)>=2', ARTWORK_QUEUE_SCRIPT)
+        self.assertIn(")>=2,false", ARTWORK_QUEUE_SCRIPT)
         # Escopo da Cache API nao exige mais estar na Home.
         self.assertIn('if(!active||!token||!v3||', self.tv)
         self.assertNotIn('if(!active||!token||!homeView()||!v3||', self.tv)

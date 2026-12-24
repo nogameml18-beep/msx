@@ -607,7 +607,7 @@ class XtreamDirect:
         if kind not in ('movie','series') or order not in ('az','za','recent','year','rating'):
             raise ValueError('Tipo ou ordenação inválida')
         category=identifier(category) if category not in ('',None) else None
-        limit=max(1,min(96,int(limit)));offset=max(0,min(MAX_SEQUENCE,int(offset)))
+        limit=max(1,min(100,int(limit)));offset=max(0,min(MAX_SEQUENCE,int(offset)))
         action,id_field=KINDS[kind][1:]
         key=(owner,revision,kind)
         now=int(time.time())

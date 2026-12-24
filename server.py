@@ -17169,9 +17169,14 @@ class Handler(BaseHTTPRequestHandler):
         # capas estourava o teto e o cliente tratava 404 como capa
         # inexistente (perdida). Ticket já exige aparelho autorizado;
         # teto amplo contra abuso e 429 honesto para o retry/backoff.
-        if not self.rate(('artwork-thumb',device),900,60):
+        # Baldes separados: 900/min limitava aquecer 29 mil capas a
+        # 32min+ só pelo rate; aquecimento tem teto próprio e não
+        # consome a cota da capa visível.
+        lane='warm' if self.headers.get('X-WV-Artwork-Lane')=='warm' else 'visible'
+        if not self.rate(('artwork-thumb',lane,device),
+                         2400 if lane=='warm' else 1200,60):
             return self.send(429,b'','text/plain',headers={'Retry-After':'5'})
-        status,thumbnail=ARTWORK_THUMBS.render_status(grant)
+        status,thumbnail=ARTWORK_THUMBS.render_status(grant,priority=lane)
         if not permitted() or ARTWORK_THUMBS.grant(ticket)!=grant:return self.send(404,b'','text/plain')
         if status!=200:return self.send(status,b'','text/plain')
         # Conditional requests are checked against the active device/revision
@@ -19177,6 +19182,9 @@ class Handler(BaseHTTPRequestHandler):
                         return
                     scope=(device['code'],owner,revision)
                     secrets=tuple(source.get('auth',{}).values()) if source else ()
+                    # Tickets+status da página inteira em lote (1
+                    # transação); o laço abaixo acerta o memo.
+                    ARTWORK_THUMBS.prepare_page(rows,scope,credentials=secrets)
                     for item in rows:
                         # Do not blindly expose a provider URL; only a
                         # trusted direct reference or scoped JPEG ticket.

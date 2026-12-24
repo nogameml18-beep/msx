@@ -131,8 +131,8 @@ class DurableArtworkAPI(unittest.TestCase):
             # A logout during a slow render must also invalidate the HTTP
             # response, even though the catalogue revision did not change.
             render=b.render_status
-            def logout_during_render(grant):
-                result=render(grant)
+            def logout_during_render(grant,**kwargs):
+                result=render(grant,**kwargs)
                 with server.connect() as db:
                     db.execute('UPDATE devices SET force_logout_at=? WHERE code=?',(int(time.time()),device['code']))
                 return result

@@ -10,6 +10,10 @@ ARTWORK_QUEUE_SCRIPT = r"""
      (capa sumida até sair e voltar). 240 absorve a rajada; a
      prioridade continua protegendo o que está na tela. */
   var waiting=[],active=0,scheduled=false,maxPending=240;
+  /* Reserva para capa visível: aquecimento (prioridade <=1) nunca
+     ocupa os últimos slots do aparelho; capa da tela (prioridade
+     >=2) sempre encontra slot livre e passa na frente da fila. */
+  var reserve=limit>=8?3:limit>=5?2:1;
   function valid(task){
    try{return !task.valid||!!task.valid();}catch(error){return false;}
   }
@@ -41,7 +45,11 @@ ARTWORK_QUEUE_SCRIPT = r"""
    if(scheduled)return;scheduled=true;
    Promise.resolve().then(function(){
     scheduled=false;prune();
-    while(active<limit&&waiting.length)begin(waiting.splice(choose(true),1)[0]);
+    while(active<limit&&waiting.length){
+     var next=choose(true);
+     if(priority(waiting[next].task)<=1&&active>=limit-reserve)break;
+     begin(waiting.splice(next,1)[0]);
+    }
    });
   }
   function offer(task){
@@ -82,7 +90,9 @@ ARTWORK_QUEUE_SCRIPT = r"""
       // revision or a recycled poster. Free the slot without notifying it.
       finish(false);img.removeAttribute('src');
       if(valid({valid:isCurrent})&&typeof onTimeout==='function')onTimeout();
-     },timeout||4000);
+     /* Ticket do servidor tem orçamento de 12s: desistir em 4s
+        marcava capa real como perdida. Direto continua 4s. */
+     },timeout||(src.indexOf('/api/device/artwork-thumb/')===0?14000:4000));
      function setSource(value){
       if(value&&value.url){objectUrl=value.url;actual=objectUrl}else actual=src;
       if(settled||!valid({valid:isCurrent})){if(objectUrl&&global.URL&&global.URL.revokeObjectURL)global.URL.revokeObjectURL(objectUrl);objectUrl=null;finish(false);return}
@@ -94,7 +104,7 @@ ARTWORK_QUEUE_SCRIPT = r"""
       actual=null;
       /* Rank>=2 covers category tiles too: first open stores the real
          cover in the scoped Cache API, later opens are instant. */
-      Promise.resolve().then(function(){return artwork.resolve(src,function(){return !settled&&valid({valid:isCurrent})},Number(rank)>=2,false,function(abort){abortArtwork=abort})})
+      Promise.resolve().then(function(){return artwork.resolve(src,function(){return !settled&&valid({valid:isCurrent})},(typeof rank==='function'?Number(rank()):Number(rank))>=2,false,function(abort){abortArtwork=abort},(typeof rank==='function'?Number(rank()):Number(rank))<=1?'warm':'visible')})
        .then(setSource,function(){setSource(null)})
      }else setSource(null);
     });

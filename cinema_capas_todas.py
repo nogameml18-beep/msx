@@ -23,12 +23,15 @@ Correção, paridade Android/MSX (mesmo bundle /tv):
   inserção continua) e a poda completa roda a cada 50 gravações,
   não a cada capa (era O(n²) ao aquecer o catálogo).
 - Aquecedor em segundo plano: ao iniciar, depois da Home pronta e
-  sem bloquear a abertura (<7s), percorre filmes e séries página a
-  página em prioridade mínima, concorrência adaptativa, pausa ao
+  sem bloquear a abertura (<7s), percorre filmes e séries em
+  prioridade mínima, concorrência adaptativa, pausa ao
   reproduzir/ocultar, progresso persistido por aparelho+revisão,
-  capas que falharam voltam numa segunda rodada. Prioridade:
-  Home/Top 10 e primeira dobra já vêm do aquecimento existente;
-  o restante segue em segundo plano até puxar todas.
+  capas que falharam voltam numa segunda rodada. Ordem:
+  Top 10 -> primeira página de cada categoria -> restante A-Z.
+  Páginas de 100 com pausa adaptativa (antes: 36/página e pausa
+  fixa de 1,2s = 16,3min só de pausa em 29.274 títulos). A fila
+  do aparelho e o servidor reservam slots para a capa visível;
+  o aquecimento vai pela via 'warm' e nunca compete com a tela.
 - TMDB pôster moderno em w500; legado continua w185 (TV antiga).
 """
 
@@ -110,7 +113,7 @@ function wvCoverRetryDelay(map,url){
 var wvCapasTodasState=null;
 function wvCapasTodasStatus(){
  var s=wvCapasTodasState;
- return s?{movie:{offset:s.movie.offset,total:s.movie.total,done:s.movie.done,loaded:s.loaded},
+ return s?{phase:s.phase,movie:{offset:s.movie.offset,total:s.movie.total,done:s.movie.done,loaded:s.loaded},
            series:{offset:s.series.offset,total:s.series.total,done:s.series.done},
            failed:s.failed,running:s.running}:null
 }
@@ -126,33 +129,45 @@ function wvCapasTodasStart(){
   var row=saved&&saved[name];
   return {kind:name,offset:row&&row.offset>0?row.offset:0,
           total:row&&row.total>0?row.total:0,done:!!(row&&row.done),
-          failedOffsets:row&&Array.isArray(row.failedOffsets)?row.failedOffsets.slice(0,200):[]}
+          catIndex:row&&row.catIndex>0?row.catIndex:0,
+          failedOffsets:row&&Array.isArray(row.failedOffsets)?row.failedOffsets.slice(0,400):[]}
  }
- var state=wvCapasTodasState={scope:scope,movie:family('movie'),series:family('series'),
+ var phase=saved&&saved.phase;
+ if(['top10','categories','rest','revisit'].indexOf(phase)<0)
+  phase=(saved&&((saved.movie&&saved.movie.offset>0)||(saved.series&&saved.series.offset>0)))?'rest':'top10';
+ var state=wvCapasTodasState={scope:scope,phase:phase,movie:family('movie'),series:family('series'),
   loaded:0,failed:0,running:false,seen:Object.create(null),seenCount:0,round:0};
  function persist(){
   try{window.localStorage.setItem(key,JSON.stringify({
-   movie:{offset:state.movie.offset,total:state.movie.total,done:state.movie.done,failedOffsets:state.movie.failedOffsets},
-   series:{offset:state.series.offset,total:state.series.total,done:state.series.done,failedOffsets:state.series.failedOffsets},
+   phase:state.phase,
+   movie:{offset:state.movie.offset,total:state.movie.total,done:state.movie.done,catIndex:state.movie.catIndex,failedOffsets:state.movie.failedOffsets},
+   series:{offset:state.series.offset,total:state.series.total,done:state.series.done,catIndex:state.series.catIndex,failedOffsets:state.series.failedOffsets},
    at:Date.now()}))}catch(ignore){}
  }
  var queue=window.WvArtworkQueue&&window.WvArtworkQueue.shared;
  if(!queue)return;
  var legacy=typeof homeArtLegacy==='function'&&homeArtLegacy();
- var slots=legacy?1:3,failStreak=0,pauseUntil=0;
+ var maxSlots=legacy?2:6,slots=maxSlots,failStreak=0,pauseUntil=0;
+ /* Pausa adaptativa: página saudável respira proporcional ao
+    tempo gasto (teto 500ms); falha respira mais. Sem pausa fixa
+    de 1,2s por página. */
+ function pagePause(elapsed,failedHere){
+  if(failedHere>0)return Math.min(3000,400+failedHere*100);
+  return Math.max(60,Math.min(500,Math.round(elapsed*0.08)))
+ }
  function loadCover(src){
   return queue.offer({priority:0,valid:valid,load:function(){
    var cache=window.WvHomeArtworkCache;
    if(cache&&/^\/api\/device\/artwork-thumb\/[A-Za-z0-9_-]{32}$/.test(src)&&
       typeof wvHomeArtworkAvailable==='function'&&wvHomeArtworkAvailable()){
-    return Promise.resolve(cache.resolve(src,valid,true)).then(function(hit){
+    return Promise.resolve(cache.resolve(src,valid,true,false,null,'warm')).then(function(hit){
      if(hit&&hit.url){window.URL.revokeObjectURL(hit.url);return true}
      return false
     },function(){return false})
    }
    return new Promise(function(done){
     var img=document.createElement('img'),settled=false;
-    var timer=setTimeout(function(){finish(false)},9000);
+    var timer=setTimeout(function(){finish(false)},14000);
     function finish(ok){if(settled)return;settled=true;clearTimeout(timer);
      img.onload=img.onerror=null;done(ok)}
     img.onload=function(){finish(img.naturalWidth>0)};
@@ -169,7 +184,7 @@ function wvCapasTodasStart(){
    var src=homeArtSize(row.thumb||row.poster_url||row.logo,'catalog-poster');
    if(!src||state.seen[src])return;
    state.seen[src]=true;state.seenCount++;
-   if(state.seenCount>6000){state.seen=Object.create(null);state.seenCount=0}
+   if(state.seenCount>40000){state.seen=Object.create(null);state.seenCount=0}
    refs.push(src)
   });
   var index=0,failedHere=0;
@@ -177,12 +192,13 @@ function wvCapasTodasStart(){
    if(index>=refs.length||!valid())return Promise.resolve();
    var src=refs[index++];
    return loadCover(src).then(function(ok){
-    if(ok){state.loaded++;failStreak=0}
+    if(ok){state.loaded++;failStreak=0;
+     if(slots<maxSlots)slots++}
     else{state.failed++;failedHere++;failStreak++;
      /* Host limitando (429) ou rede ruim: reduz e respira em vez
-        de martelar todas as capas seguintes. */
-     if(failStreak>=6){slots=1;pauseUntil=Date.now()+20000;failStreak=0}
-     else if(failStreak>=3)slots=Math.min(slots,2)}
+        de martelar todas as capas seguintes; recupera sozinho. */
+     if(failStreak>=6){slots=Math.max(2,slots-2);pauseUntil=Date.now()+8000;failStreak=0}
+     else if(failStreak>=3)slots=Math.max(2,slots-1)}
     return worker()
    })
   }
@@ -196,25 +212,25 @@ function wvCapasTodasStart(){
   if(playing||document.hidden)return wait(4000).then(function(){return step(fam)});
   var waitMs=pauseUntil-Date.now();
   if(waitMs>0)return wait(Math.min(waitMs,5000)).then(function(){return step(fam)});
-  var offset=fam.offset;
+  var offset=fam.offset,startedAt=Date.now();
   return boundedCheck('catalog/vod-browse',{token:auth,version:version,kind:fam.kind,
-   order:'az',offset:offset,limit:36,parental_filter:true,artwork_thumbs:true},15000)
+   order:'az',offset:offset,limit:100,parental_filter:true,artwork_thumbs:true},20000)
   .then(function(data){
    if(!valid()||!data||data.version!==version||!Array.isArray(data.items))return false;
    if(typeof data.total==='number')fam.total=data.total;
    return warmPage(data.items).then(function(failedHere){
     if(!valid())return false;
-    if(failedHere&&fam.failedOffsets.indexOf(offset)<0&&fam.failedOffsets.length<200)
+    if(failedHere&&fam.failedOffsets.indexOf(offset)<0&&fam.failedOffsets.length<400)
      fam.failedOffsets.push(offset);
     fam.offset=offset+data.items.length;
     if(!data.items.length||(fam.total&&fam.offset>=fam.total))fam.done=true;
     persist();
-    return !fam.done
+    return {more:!fam.done,pause:pagePause(Date.now()-startedAt,failedHere)}
    })
-  },function(){return wait(8000).then(function(){return valid()})})
-  .then(function(more){
-   if(!more||!valid())return false;
-   return wait(1200).then(function(){return step(fam)})
+  },function(){return wait(8000).then(function(){return valid()?{more:true,pause:0}:false})})
+  .then(function(next){
+   if(!next||!next.more||!valid())return false;
+   return wait(next.pause).then(function(){return step(fam)})
   })
  }
  function revisit(fam){
@@ -226,23 +242,83 @@ function wvCapasTodasStart(){
    chain=chain.then(function(){
     if(!valid()||playing||document.hidden)return wait(3000);
     return boundedCheck('catalog/vod-browse',{token:auth,version:version,kind:fam.kind,
-     order:'az',offset:offset,limit:36,parental_filter:true,artwork_thumbs:true},15000)
+     order:'az',offset:offset,limit:100,parental_filter:true,artwork_thumbs:true},20000)
     .then(function(data){
      if(!valid()||!data||!Array.isArray(data.items))return;
      state.seen=Object.create(null);state.seenCount=0;
      return warmPage(data.items)
     },function(){})
-    .then(function(){return wait(1500)})
+    .then(function(){return wait(300)})
    })
   });
   return chain.then(function(){persist()})
  }
+ function browse(args){
+  args.token=auth;args.version=version;args.parental_filter=true;args.artwork_thumbs=true;
+  return boundedCheck('catalog/vod-browse',args,20000)
+ }
+ function warmTop10(){
+  /* 1) Top 10 de filmes e séries (o que a Home mostra). */
+  var chain=Promise.resolve();
+  ['movie','series'].forEach(function(kind){
+   chain=chain.then(function(){
+    if(!valid()||playing||document.hidden)return wait(2000);
+    return boundedCheck('catalog/home',{token:auth,version:version,kind:kind,
+     home_fast:true,artwork_thumbs:true},20000)
+    .then(function(data){
+     if(!valid()||!data||!Array.isArray(data.items))return;
+     return warmPage(data.items.slice(0,10))
+    },function(){})
+   })
+  });
+  return chain
+ }
+ function warmCategories(fam){
+  /* 2) Primeira página de cada categoria (o que o usuário vê ao
+     abrir Filmes/Séries), na ordem das categorias da lista. */
+  return browse({kind:fam.kind,order:'az',offset:0,limit:1,category_keys:true})
+  .then(function(data){
+   if(!valid()||!data||!Array.isArray(data.categories))return;
+   var cats=data.categories.filter(function(cat){
+    return cat&&cat.name&&cat.adult!==true&&
+     !(typeof wvParentalItem==='function'&&wvParentalItem(cat))
+   });
+   var chain=Promise.resolve();
+   cats.forEach(function(cat,index){
+    chain=chain.then(function attempt(){
+     if(!valid()||index<fam.catIndex)return;
+     if(playing||document.hidden)return wait(3000).then(attempt);
+     var startedAt=Date.now();
+     var args={kind:fam.kind,order:'az',offset:0,limit:100,category:String(cat.name)};
+     if(cat.cat_key)args.cat_key=cat.cat_key;
+     return browse(args).then(function(page){
+      if(!valid()||!page||!Array.isArray(page.items))return;
+      return warmPage(page.items)
+     },function(){}).then(function(){
+      fam.catIndex=index+1;persist();
+      return wait(pagePause(Date.now()-startedAt,0))
+     })
+    })
+   });
+   return chain
+  },function(){})
+ }
  state.running=true;
- /* Filmes primeiro (primeira dobra já aquecida), depois séries,
-    depois a rodada de falhas. Tudo em segundo plano. */
- step(state.movie)
+ /* Ordem: Top 10 -> categorias -> restante A-Z -> falhas.
+    Tudo em segundo plano, retomável por fase. */
+ var startPhase=state.phase;
+ var chain=Promise.resolve();
+ if(startPhase==='top10')
+  chain=chain.then(function(){return valid()?warmTop10():null})
+   .then(function(){state.phase='categories';persist()});
+ if(startPhase==='top10'||startPhase==='categories')
+  chain=chain.then(function(){return valid()?warmCategories(state.movie):null})
+   .then(function(){return valid()?warmCategories(state.series):null})
+   .then(function(){state.phase='rest';persist()});
+ chain.then(function(){return valid()?step(state.movie):false})
   .then(function(){return valid()?step(state.series):false})
-  .then(function(){return valid()&&state.round<1?(state.round++,revisit(state.movie)):null})
+  .then(function(){state.phase='revisit';persist();
+   return valid()&&state.round<1?(state.round++,revisit(state.movie)):null})
   .then(function(){return valid()&&state.round<=1?revisit(state.series):null})
   .then(function(){state.running=false;persist()},function(){state.running=false})
 }
@@ -353,6 +429,31 @@ def apply(html):
         "var wvRetrySrc=src;setTimeout(function(){if(b.isConnected&&valid()&&!poster.naturalWidth)"
         "wvSchedulePoster(poster,wvRetrySrc,6)},wvDelay);return}\n"
         "   if(candidates.length){src=candidates.shift();wvSchedulePoster(poster,src,6);return}",
+    )
+    # Timeout alinhado ao orçamento do servidor (12s): o cliente
+    # esperava 8,5s pelo ticket e abortava o fetch em 7,9s, antes
+    # de o servidor responder; a capa real era marcada perdida.
+    if html.count('?8500:') != 3 or html.count(',8500)') != 1:
+        raise ValueError('Capas todas timeout anchor changed')
+    html = html.replace('?8500:', '?14000:').replace(',8500)', ',14000)')
+    html = _once(html, 'controller.abort()},7900)', 'controller.abort()},13500)')
+    # Via do aquecimento no fetch de capas (reserva de slots no
+    # servidor); capa visível segue pela via principal.
+    html = _once(
+        html,
+        'resolve:function(src,valid,cacheMiss,initialized,onCancel){',
+        'resolve:function(src,valid,cacheMiss,initialized,onCancel,lane){',
+    )
+    html = _once(
+        html,
+        'done(window.WvHomeArtworkCache.resolve(src,valid,cacheMiss,true,onCancel))',
+        'done(window.WvHomeArtworkCache.resolve(src,valid,cacheMiss,true,onCancel,lane))',
+    )
+    html = _once(
+        html,
+        "var options={credentials:'same-origin',cache:'no-store',redirect:'error'};",
+        "var options={credentials:'same-origin',cache:'no-store',redirect:'error',"
+        "headers:{'X-WV-Artwork-Lane':lane==='warm'?'warm':'visible'}};",
     )
     html = _once(html, '</head>', STYLE + '</head>')
     html = _once(html, '</body>', RUNTIME + '</body>')
