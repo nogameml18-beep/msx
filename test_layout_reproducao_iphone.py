@@ -20,7 +20,7 @@ class LayoutReproducaoIphoneTests(unittest.TestCase):
     def test_reserve_releases_early_and_first_frame_real(self):
         for name in ("server.py", "msx_classic.html"):
             src = read(name)
-            self.assertIn("ahead>=1.5", src, name)
+            self.assertIn("ahead>=2.4", src, name)
             self.assertIn("reserveTarget>=5?8000:6000", src, name)
             self.assertIn(
                 "if(metric.firstFrameMs==null)"
