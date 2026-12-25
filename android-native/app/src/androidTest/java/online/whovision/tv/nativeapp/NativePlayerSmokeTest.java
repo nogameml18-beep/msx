@@ -236,16 +236,42 @@ public final class NativePlayerSmokeTest {
         }
         return null;
     }
-    private static void choose(Instrumentation instrumentation,NativePlayerActivity screen,String startsWith,boolean accessibility){
-        assertTrue("Diálogo focado e alvo plenamente visível: "+startsWith,waitPlayer(instrumentation,5000,()->{
+    private static String trackViewState(View v){
+        if(v==null)return "null";
+        android.graphics.Rect r=new android.graphics.Rect();boolean visible=v.getGlobalVisibleRect(r);
+        int[] xy=new int[2];v.getLocationOnScreen(xy);
+        return v.getClass().getSimpleName()+"@"+xy[0]+","+xy[1]+" size="+v.getWidth()+"x"+v.getHeight()
+            +" visibility="+v.getVisibility()+" shown="+v.isShown()+" focus="+v.hasFocus()+" windowFocus="+v.hasWindowFocus()
+            +" enabled="+v.isEnabled()+" visibleRect="+visible+":"+r+" scroll="+v.getScrollX()+","+v.getScrollY();
+    }
+    private void choose(Instrumentation instrumentation,NativePlayerActivity screen,String startsWith,boolean accessibility){
+        boolean ready=waitPlayer(instrumentation,5000,()->{
             View decor=screen.trackDialogDecorForTest();View row=trackRow(decor,startsWith);
             android.graphics.Rect visible=new android.graphics.Rect();
-            if(decor==null||!decor.hasWindowFocus()||row==null||!row.isShown()||!row.getGlobalVisibleRect(visible))return false;
-            boolean full=visible.width()>=row.getWidth()-2&&visible.height()>=row.getHeight()-2
+            if(decor==null||!decor.hasWindowFocus()||row==null||!row.isShown()||row.getWidth()<=0||row.getHeight()<=0)return false;
+            boolean hasVisible=row.getGlobalVisibleRect(visible);
+            boolean full=hasVisible&&visible.width()>=row.getWidth()-2&&visible.height()>=row.getHeight()-2
                 &&row.getHeight()>=Math.round(48*row.getResources().getDisplayMetrics().density);
-            if(!full)row.requestRectangleOnScreen(new android.graphics.Rect(0,0,row.getWidth(),row.getHeight()),true);
+            // Reveal even a fully clipped row; returning early before scrolling
+            // would never reach a lower track in a short landscape viewport.
+            if(!full)screen.revealTrackRow(row);
             return full;
-        }));
+        });
+        if(!ready){
+            final String[] debug={""};
+            instrumentation.runOnMainSync(()->{
+                View decor=screen.trackDialogDecorForTest();View row=trackRow(decor,startsWith);
+                StringBuilder b=new StringBuilder("target=").append(startsWith).append(" activityFocus=").append(screen.hasWindowFocus())
+                    .append(" overlay=").append(trackViewState(decor)).append(" row=").append(trackViewState(row));
+                if(row!=null)for(android.view.ViewParent parent=row.getParent();parent instanceof View;parent=parent.getParent())
+                    b.append(" ancestor=").append(trackViewState((View)parent));
+                PlayerView pv=findPlayer(screen.getWindow().getDecorView());Player player=pv==null?null:pv.getPlayer();
+                if(player!=null)b.append(" state=").append(player.getPlaybackState()).append(" playWhenReady=").append(player.getPlayWhenReady())
+                    .append(" pos=").append(player.getCurrentPosition()).append(" groups=").append(player.getCurrentTracks().getGroups().size());
+                debug[0]=b.toString();android.util.Log.e("WV_TrackTest",debug[0]);
+            });
+            fail("Diálogo focado e alvo plenamente visível: "+debug[0]);
+        }
         instrumentation.runOnMainSync(()->{
             View decor=screen.trackDialogDecorForTest();View row=trackRow(decor,startsWith);
             assertNotNull(row);assertTrue(row instanceof android.widget.Button);
