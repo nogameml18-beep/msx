@@ -25,6 +25,8 @@ jobs:
         with:
           packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
       - uses: gradle/actions/setup-gradle@v4
+      - name: Preview distribution guard tests (no real signing key)
+        run: python3 -m unittest discover -s android-native/ci -p 'test_*.py' -v
       - name: Native unit tests and preview artifacts
         run: |
           ./android-tv/android/gradlew -p android-native --no-daemon --stacktrace \

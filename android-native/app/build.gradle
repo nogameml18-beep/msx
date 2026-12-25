@@ -32,33 +32,34 @@ android {
         sourceCompatibility JavaVersion.VERSION_1_8
         targetCompatibility JavaVersion.VERSION_1_8
     }
+    // Public CI deliberately builds only a disposable test signature. The
+    // permanent preview key belongs to an isolated, protected signing process.
+    // No fallback path/password and never use the previous preview's key.
+    def previewKey = System.getenv('WV_PREVIEW5_KEYSTORE')
+    def previewStorePassword = System.getenv('WV_PREVIEW5_STORE_PASSWORD')
+    def previewKeyPassword = System.getenv('WV_PREVIEW5_KEY_PASSWORD')
+    if (previewKey && (!file(previewKey).isFile() || !previewStorePassword || !previewKeyPassword)) {
+        throw new GradleException("Incomplete permanent preview5 signing configuration")
+    }
     signingConfigs {
-        // Persistent preview key: AGP's generated debug key changed between
-        // build environments, so updates over an installed preview failed
-        // with "App não instalado" (signature mismatch). Point
-        // WV_PREVIEW_KEYSTORE at the kept keystore (workspace/tools) or drop
-        // preview.keystore beside settings.gradle. Without it, fall back to
-        // the default debug key (CI), whose artifacts will not update a
-        // preview signed with the persistent key.
-        preview {
-            def ks = System.getenv('WV_PREVIEW_KEYSTORE')
-            storeFile file(ks ?: "${rootDir}/preview.keystore")
-            storePassword System.getenv('WV_PREVIEW_STORE_PASSWORD') ?: 'whovision-preview'
-            keyAlias 'whovision-preview'
-            keyPassword System.getenv('WV_PREVIEW_KEY_PASSWORD') ?: 'whovision-preview'
+        preview5 {
+            if (previewKey) {
+                storeFile file(previewKey)
+                storePassword previewStorePassword
+                keyAlias 'whovision-preview5'
+                keyPassword previewKeyPassword
+            }
         }
     }
     buildTypes {
         debug {
-            // Isolated installation: never overwrite installed stable APK.
-            // '.nativepreview4': the first preview was signed with an
-            // ephemeral debug key, so no new build can update it in place;
-            // a fresh package installs alongside it without uninstalling.
-            applicationIdSuffix '.nativepreview4'
+            // Distinct from both stable and the existing nativepreview4.
+            // It installs alongside 2.0.18 without sharing or removing its data.
+            applicationIdSuffix '.nativepreview5'
             versionNameSuffix '-debug'
-            resValue 'string', 'app_name', 'WhoVision Native (prévia)'
-            if (signingConfigs.preview.storeFile.exists()) {
-                signingConfig signingConfigs.preview
+            resValue 'string', 'app_name', 'WhoVision Native (prévia 5)'
+            if (previewKey) {
+                signingConfig signingConfigs.preview5
             }
         }
         release {

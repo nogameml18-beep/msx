@@ -67,6 +67,14 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Prebuild app and test APK before starting emulator
         run: ./android-tv/android/gradlew -p android-native --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Obtain exact existing preview for the side-by-side test
+        if: matrix.suite == 'journey'
+        run: |
+          set -euo pipefail
+          old="$RUNNER_TEMP/whovision-preview4-2.0.18.apk"
+          curl -fLsS --retry 3 -o "$old" 'https://github.com/nogameml18-beep/msx/releases/download/native-preview-v2.0.18-b31/WhoVision-Native-preview.apk'
+          echo "e6727c66e7cb677f7ad2badd5140d86225b168389d2291c835d57f9c6a3e2ad2  $old" | sha256sum -c -
+          echo "WV_LEGACY_PREVIEW_APK=$old" >> "$GITHUB_ENV"
       - name: Enable KVM for Android emulator
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules

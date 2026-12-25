@@ -86,7 +86,7 @@ def main():
     p.add_argument('--release-manifest', required=True)
     p.add_argument('--bundle-manifest', required=True)
     args = p.parse_args()
-    check_manifest(args.debug_manifest, 'online.whovision.tv.nativepreview4', debug=True)
+    check_manifest(args.debug_manifest, 'online.whovision.tv.nativepreview5', debug=True)
     check_manifest(args.release_manifest, 'online.whovision.tv')
     check_manifest(args.bundle_manifest, 'online.whovision.tv')
     check_archive(args.apk)

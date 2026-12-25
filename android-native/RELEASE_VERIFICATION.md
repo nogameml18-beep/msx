@@ -37,3 +37,14 @@ As builds de CI podem usar uma chave temporária e **não são instaladores OTA*
    assinatura para contornar um erro de instalação.
 
 Teste local do verificador: `python3 -m unittest discover -s android-native/ci -p 'test_verify_preview_release.py'`.
+
+## Nova prévia 5 — preparação sem distribuição
+
+O pacote separado é `online.whovision.tv.nativepreview5` (código 32).
+A compilação CI pode instalar em emulador com assinatura de teste, jamais em produção.
+A distribuição permanece bloqueada por `PREVIEW5_CERT=None` até gerar a chave em
+cofre protegido, verificar backup durável e conferir o certificado. O verificador
+aceita `--package online.whovision.tv.nativepreview5 --current-ota-code 0` somente
+depois de fixar esse certificado. O canal da prévia 4 continua independente.
+No Android 8+, a nova assinatura pode originar outro identificador MAC; refaça
+o vínculo autorizado por login/recuperação. Não copie tokens nem apague a prévia 4.

@@ -29,6 +29,14 @@ esac
 adb shell wm size
 adb shell wm density
 adb shell getprop ro.build.version.sdk
+# On the phone journey, install the exact previously published APK but never
+# launch it; guest network already disabled. Only synthetic fixtures run in
+# the new app. Coexistence is checked again after instrumentation.
+if [[ -n "${WV_LEGACY_PREVIEW_APK:-}" ]]; then
+  adb install "$WV_LEGACY_PREVIEW_APK"
+  adb shell pm path online.whovision.tv.nativepreview4 | grep -q '^package:'
+  adb shell dumpsys package online.whovision.tv.nativepreview4 | grep 'versionCode=31' > /tmp/wv-preview4-before
+fi
 # Clear only this test's synthetic screenshot files before executing the fixture.
 for screen in home films categories details series live sports player search profile settings premiumlogin startupintro; do
   adb shell rm -f "/data/local/tmp/wv-native-ui-$screen.png"
@@ -44,6 +52,17 @@ set +e
 ./android-tv/android/gradlew -p android-native --no-daemon --stacktrace -Pandroid.testInstrumentationRunnerArguments.wvExpectedShape="${WV_TEST_SHAPE:-phone}" "${extra[@]}" :app:connectedDebugAndroidTest
 result=$?
 set -e
+if [[ -n "${WV_LEGACY_PREVIEW_APK:-}" && "$result" -eq 0 ]]; then
+  # Gradle may uninstall the app under test after instrumentation. Install the
+  # byte-identical CI build again, then verify BOTH independently installed identities.
+  adb install -r android-native/app/build/outputs/apk/debug/app-debug.apk
+  adb shell pm path online.whovision.tv.nativepreview4 | grep -q '^package:'
+  adb shell pm path online.whovision.tv.nativepreview5 | grep -q '^package:'
+  adb shell dumpsys package online.whovision.tv.nativepreview4 | grep 'versionCode=31' > /tmp/wv-preview4-after
+  diff -u /tmp/wv-preview4-before /tmp/wv-preview4-after
+  adb shell dumpsys package online.whovision.tv.nativepreview5 | grep 'versionCode=32'
+  echo 'SIDE_BY_SIDE_APPROVED old=nativepreview4:31 new=nativepreview5:32'
+fi
 mkdir -p android-native/app/build/native-ui-screenshots
 missing=0
 for screen in "${screens[@]}"; do
