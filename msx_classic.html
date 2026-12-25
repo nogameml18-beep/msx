@@ -9449,7 +9449,7 @@ function playerSettings(){
  })
 }
 function advancedPlayerSettings(){settingsModal('Player e buffer',function(c){var p=preferences(),labels={fast:'Rápido',normal:'Normal',stable:'Estável'};function cycle(k,values){var i=values.indexOf(preferences()[k]);if(setPreference(k,values[(i+1)%values.length]))playerSettings()}
-c.appendChild(settingsButton('◷','Buffer',labels[p.buffer]+' · HLS/MPEG-TS',function(){cycle('buffer',['fast','normal','stable'])}));
+c.appendChild(settingsButton('◷','Buffer',(liveBufferConfig.mode==='auto'?'Automático':liveBufferProfiles[liveBufferConfig.manualProfile].label)+' · HLS/MPEG-TS',liveBufferSettings));
 c.appendChild(el('p','caption','Normal é o padrão equilibrado. Rápido usa buffers menores; Estável permite mais dados. Para HLS.js, a meta ao vivo é menor que a de filmes. HTML5/HLS nativo e MSX usam o buffer do próprio motor. Não há garantia de velocidade ou limite total de memória.'));
 c.appendChild(el('p','caption','Motor automático: HTML5, HLS nativo/HLS.js ou MPEG-TS. VLC não está disponível dentro do navegador.'));
 c.appendChild(settingsButton('▣','Qualidade dos filmes e séries',p.quality==='uhd'?'4K / HDR quando disponível':'Automática (equilíbrio)',function(){cycle('quality',['auto','uhd'])}));
@@ -11280,6 +11280,20 @@ function liveBufferProbe(){
 }
 function liveBufferHlsOptions(p){var policy={default:{maxTimeToFirstByteMs:p.timeoutMs,maxLoadTimeMs:p.timeoutMs,timeoutRetry:null,errorRetry:null}};return {lowLatencyMode:false,startFragPrefetch:true,maxBufferLength:p.maxBufferLength,maxMaxBufferLength:p.maxMaxBufferLength,liveSyncDurationCount:p.syncCount||(p.id==='rapido'?2:p.id==='estavel'?6:3),backBufferLength:p.backBufferLength,manifestLoadPolicy:policy,playlistLoadPolicy:policy,fragLoadPolicy:policy}}
 function liveBufferTsOptions(p){return {enableStashBuffer:true,stashInitialSize:p.stashInitialSize,autoCleanupSourceBuffer:true,liveBufferLatencyChasing:p.liveBufferLatencyChasing,liveBufferLatencyMaxLatency:p.maxLatency||(p.id==='rapido'?4:7),liveBufferLatencyMinRemain:p.minRemain||(p.id==='rapido'?1:2)}}
+function liveBufferReserveTick(){
+ try{
+  if(typeof document==='undefined')return;
+  var v=document.getElementById('video');
+  if(!v||v.paused||v.ended||v.seeking||typeof lastMedia==='undefined'||!lastMedia||!lastMedia.live)return;
+  var p=liveBufferProfile();if(p.id==='rapido'){if(v.playbackRate!==1)v.playbackRate=1;return}
+  var target=p.minRemain||(p.id==='estavel'?6:4),t=v.currentTime,r=v.buffered,ahead=null;
+  for(var n=0;n<r.length;n++){if(r.start(n)<=t&&r.end(n)>=t){ahead=r.end(n)-t;break}}
+  if(ahead===null)return;
+  if(ahead<target&&v.readyState>=3)v.playbackRate=.92;
+  else if(ahead>=target&&v.playbackRate!==1)v.playbackRate=1;
+ }catch(e){}
+}
+if(typeof setInterval==='function')setInterval(liveBufferReserveTick,2000);
 /* END LIVE BUFFER */
 function liveBufferSettings(){
  settingsModal('Modo de buffer',function(c){
@@ -17248,7 +17262,7 @@ function wvWebVodLaunch(item,hadWeb,requested,forceRemux){
     state.upstreamRetried=true;
     var stop=wvWebVodCancel();
     op.session=null;op.pendingStart=false;wvWebVodPending=op;
-    if(hadWeb){mediaLoadingState(v,'opening',message);$('playMsg').textContent=message}
+    if(hadWeb){mediaLoadingState(v,'opening',message);$('playMsg').textContent=''}
     else detailPlaybackStatus(message);
     var restartAt=state.cooldownUntil+150+Math.floor(Math.random()*200);
     var stopped=stop?Promise.race([stop,new Promise(function(resolve){op.timer=setTimeout(function(){resolve(false)},1500)})]):Promise.resolve(true);
@@ -17296,7 +17310,7 @@ function wvWebVodLaunch(item,hadWeb,requested,forceRemux){
   if(requested!=null)saveResume(true);
   previous=previous||wvWebVodRelease(v._wvWebVod);
   detachMedia(v);
-  beginFullLoading(v,item.name);mediaLoadingState(v,'opening',preparation);$('playMsg').textContent=preparation;
+  beginFullLoading(v,item.name);mediaLoadingState(v,'opening',preparation);$('playMsg').textContent='';
   wvWebVodControls(item)
  }else detailPlaybackStatus(preparation);
  if(/\.m3u8$/.test(g.url)){
@@ -17361,14 +17375,14 @@ function wvWebVodLaunch(item,hadWeb,requested,forceRemux){
    }
    s.url=url;s.duration=duration;s.offset=base;s.forceLibrary=mode==='mse-hls';
    op.phase='manifest';
-   if(compat){
+   {
     var now=Date.now();op.progress={started:now,last:now,bytes:0,segments:0,limit:47000,idle:13000};
     s.transport=r.transport==='mpegts'?'mpegts':'fmp4';
     // Legacy AFTM receives MPEG-TS; prefer its platform player instead of
     // forcing fMP4 into a decoder that only advertised generic HLS support.
     if(s.transport==='mpegts'&&wvWebVodCan(v,'application/vnd.apple.mpegurl'))s.forceLibrary=false;
     armManifestTimeout()
-   }else{clearTimeout(op.timer);op.timer=setTimeout(function(){failed('remux_startup_timeout')},12000)}
+   }
    // A reused, validated server-owned package needs no extra status RTT.
    if(r.state==='ready'&&r.package==='validated'){
     begin(s.url,s,s.forceLibrary,compat?'Compatível / H.264':s.forceLibrary?'Remux / HLS.js':'Remux / HLS nativo');return
@@ -17531,6 +17545,9 @@ function wvWebVodOnFault(v,item){
  }
  if(item._wvWebVodRoute==='Direto'&&!s.remuxTried&&['FORMAT','DECODE','START','TIMEOUT'].indexOf(m.failure)>=0)
   return wvWebVodLaunch(item,true,null,true);
+ if(!s.compatTried&&['FORMAT','DECODE','START','TIMEOUT'].indexOf(m.failure)>=0&&
+    ['Remux / HLS nativo','Remux / HLS.js','Preparação HLS'].indexOf(item._wvWebVodRoute)>=0){
+  s.compatTried=true;return wvWebVodLaunch(item,true,offset,'compat')}
  wvWebVodNote(s,item._wvWebVodRoute,m.failure==='TIMEOUT'?'playback_deadline':
   item._wvWebVodRoute==='Original'?'original_failed':m.failure==='FORMAT'||m.failure==='DECODE'?'unsupported_video':'service_unavailable');
  m.wvVod=wvWebVodDiagnosticText(s);

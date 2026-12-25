@@ -34,9 +34,8 @@ body{background:#07060c;overscroll-behavior:none;overflow-x:clip;max-width:100%}
   transform:scale(.97);opacity:.82;transition:transform .08s,opacity .08s}
  .nav.wv-nav-pending{background:linear-gradient(115deg,#7424dc,#c43de6);
   color:#fff}
- /* Render progressivo: fora da tela não custa layout/pintura. */
- .tile,.wvCard{content-visibility:auto;contain-intrinsic-size:auto 220px}
- .section{content-visibility:auto;contain-intrinsic-size:auto 320px}
+ /* Sem content-visibility: no iOS ele deslocava cards/botões ao entrar
+    na tela e o toque caía no item vizinho (validação real 25/12). */
  /* Blur de vidro é o efeito mais caro no Safari iOS durante a rolagem. */
  .top,#topNav,#mobileNav,.wvSheet,.wvDialog,.dialog,header{
   -webkit-backdrop-filter:none!important;backdrop-filter:none!important}

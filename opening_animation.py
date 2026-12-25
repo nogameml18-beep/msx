@@ -51,8 +51,8 @@ _HEAD = """
  overflow:hidden;background:radial-gradient(circle at 50% 42%,#3b1470 0,transparent 55%),
  radial-gradient(circle at 82% 12%,#2a0f52 0,transparent 40%),#070412;
  opacity:1;visibility:visible;transition:opacity .5s ease,visibility .5s ease;
- -webkit-animation:wvOpeningSafety .5s ease 40s forwards;
- animation:wvOpeningSafety .5s ease 40s forwards;cursor:pointer;
+ -webkit-animation:wvOpeningSafety .5s ease 25s forwards;
+ animation:wvOpeningSafety .5s ease 25s forwards;cursor:pointer;
  -webkit-tap-highlight-color:transparent}
 #wvOpeningAnimation.wvOpeningDone{opacity:0;visibility:hidden;pointer-events:none}
 #wvOpeningAnimation .wvOpeningPoster,#wvOpeningAnimation .wvOpeningVideo{
@@ -64,6 +64,8 @@ _HEAD = """
  -webkit-transform:translate(-50%,-50%);transform:translate(-50%,-50%);
  text-align:center;color:#fff;opacity:1;transition:opacity .45s ease;pointer-events:none}
 #wvOpeningAnimation.wvOpeningPlaying .wvOpeningBrand{opacity:0}
+#wvOpeningAnimation.wvOpeningHasPoster:not(.wvOpeningTap) .wvOpeningBrand{opacity:0}
+#wvOpeningAnimation.wvOpeningTap .wvOpeningPoster{opacity:.38}
 #wvOpeningAnimation .wvOpeningEnter{opacity:0;transition:opacity .45s ease}
 #wvOpeningAnimation.wvOpeningTap .wvOpeningEnter{opacity:1}
 #wvOpeningAnimation .wvOpeningBrand img{width:92px;height:92px;border-radius:22px;
@@ -120,7 +122,7 @@ _BODY = """
   try{touch=!!(window.matchMedia&&window.matchMedia('(pointer: coarse)').matches)}catch(e){}
   var src=video.getAttribute(portrait?'data-src-portrait':'data-src');
   var posterSrc=video.getAttribute(portrait?'data-poster-portrait':'data-poster');
-  if(poster)poster.setAttribute('src',posterSrc);
+  if(poster){poster.onload=function(){root.className+=' wvOpeningHasPoster'};poster.setAttribute('src',posterSrc)}
   var finished=false,playing=false,tapMode=false,fellBack=false,timers=[];
   function later(fn,ms){timers.push(window.setTimeout(fn,ms))}
   function cleanup(){
@@ -164,7 +166,7 @@ _BODY = """
     if(finished)return;
     if(event){if(event.preventDefault)event.preventDefault();
       if(event.stopPropagation)event.stopPropagation()}
-    if(tapMode&&!playing){startWithSound();return}
+    if(!playing){startWithSound();return}
     if(playing)fadeOutAndFinish();
   }
   function onKey(event){
@@ -204,7 +206,7 @@ _BODY = """
       fellBack=true;portrait=false;
       src=video.getAttribute('data-src');
       posterSrc=video.getAttribute('data-poster');
-      if(poster)poster.setAttribute('src',posterSrc);
+      if(poster){poster.onload=function(){root.className+=' wvOpeningHasPoster'};poster.setAttribute('src',posterSrc)}
       video.setAttribute('poster',posterSrc);
       video.setAttribute('src',src);
       try{video.load()}catch(e){}
@@ -268,8 +270,8 @@ _BODY = """
   },2500);
   // Rede lenta: nunca tela preta nem poster travado; fade para o estado atual.
   later(function(){
-    if(!finished&&!playing&&!tapMode&&video.readyState<3)finish();
-  },7000);
+    if(!finished&&!playing&&!tapMode)enterTapMode();
+  },4000);
   attemptAutoplay();
 })();
 </script>
