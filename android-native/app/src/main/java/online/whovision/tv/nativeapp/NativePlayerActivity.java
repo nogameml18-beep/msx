@@ -119,7 +119,8 @@ public final class NativePlayerActivity extends Activity {
         previewFixtureName=name;previewFixture=true;
     }
     private String fixtureMedia;
-    private static volatile DataSource.Factory previewLiveTestSource;
+    private static volatile DataSource.Factory previewLiveTestSource,previewVodTestSource;
+    static void installTestVodSource(DataSource.Factory factory){if(!BuildConfig.DEBUG)throw new SecurityException("Instrumentação restrita");previewVodTestSource=factory;}
     static void installTestLiveSource(DataSource.Factory factory){if(!BuildConfig.DEBUG)throw new SecurityException("Instrumentação restrita");previewLiveTestSource=factory;}
     private boolean vodRetryUsed,vodReloading,vodRejected;
     private long vodRetryNotBefore;
@@ -130,7 +131,7 @@ public final class NativePlayerActivity extends Activity {
     private PlayerView view;
     private LinearLayout playerHeader,errorCard,osdBar,guidePanel,loadingChip;
     private View panelScrim,audioBox,subtitleBox,combinedTracksBox,previousBox;
-    private static final int TRACKS_COMBINED=-100;
+    private static final int TRACKS_COMBINED=-100, TRACKS_VARIANTS=-101, TRACKS_VARIANT_CONFIRM=-102;
     private FrameLayout trackPanel;
     private int trackPanelType=TRACKS_COMBINED;
     private View trackReturnFocus;
@@ -209,6 +210,28 @@ public final class NativePlayerActivity extends Activity {
     private int episodesRequest;
     private boolean episodeSwitchPending;
     private boolean progressSwitching,hasSwitchedVod;
+    private long variantTicket;
+    private JSONObject variantMenuAnchor,variantMenuPrevious,variantMenuCandidate;
+    private List<JSONObject> variantMenuRows;
+    private NativeLiveSession.Holder variantMenuHolder;
+    private int variantMenuGeneration;
+    private NativeVodVariantSwitch.Resume variantRecommendation;
+    private VariantChange variantChange;
+    private boolean variantRestoreOnResume;
+    private boolean variantPending(){return variantChange!=null&&variantChange.tx.pending();}
+    private static final class VariantChange {
+        final NativeLiveSession.Holder holder;
+        final JSONObject previous, candidate;
+        final NativeVodVariantSwitch tx;
+        final DefaultTrackSelector.Parameters oldTracks;
+        String candidateUrl,rollbackUrl;
+        VariantChange(NativeLiveSession.Holder h,JSONObject p,JSONObject c,NativeVodVariantSwitch t,DefaultTrackSelector.Parameters tracks){
+            holder=h;previous=p;candidate=c;tx=t;oldTracks=tracks;
+        }
+        String mediaId(){return "wv-variant:"+tx.ticket+
+            (tx.phase()==NativeVodVariantSwitch.Phase.ROLLBACK_PREPARING?"-rollback":"-candidate");}
+    }
+
     private long progressSequence;
     private long lastDoubleTapAt;
     private int doubleTapSide, doubleTapCount;
@@ -566,7 +589,7 @@ public final class NativePlayerActivity extends Activity {
                 public void onStartTrackingTouch(SeekBar bar){scrubbing=true;handler.removeCallbacks(hideOsd);}
                 public void onStopTrackingTouch(SeekBar bar){
                     scrubbing=false;
-                    if(player!=null&&player.getDuration()>0
+                    if(player!=null&&!variantPending()&&player.getDuration()>0
                             &&player.isCurrentMediaItemSeekable()){
                         long target=player.getDuration()*bar.getProgress()/1000;
                         player.seekTo(target);
@@ -751,7 +774,7 @@ public final class NativePlayerActivity extends Activity {
     private void refreshEpisodeActions(){
         if(episodeActionPanel==null)return;
         boolean pip=Build.VERSION.SDK_INT>=26&&isInPictureInPictureMode();
-        boolean available=foreground&&!pip&&!live&&!failed&&!vodReloading&&!episodeSwitchPending&&!progressSwitching
+        boolean available=foreground&&!pip&&!live&&!failed&&!vodReloading&&!episodeSwitchPending&&!progressSwitching&&!variantPending()
             &&player!=null&&(player.getPlaybackState()==Player.STATE_READY||player.getPlaybackState()==Player.STATE_ENDED)&&liveHolder!=null&&!liveHolder.revoked
             &&(guidePanel==null||guidePanel.getVisibility()!=View.VISIBLE);
         if(!available){episodeActionPanel.setVisibility(View.GONE);return;}
@@ -771,6 +794,7 @@ public final class NativePlayerActivity extends Activity {
         if(losingFocus&&tv&&osdVisible&&playButton!=null)playButton.requestFocus();
     }
     private void skipOpening(){
+        if(variantPending())return;
         NativeEpisodeActions.Opening opening=currentOpening();
         if(opening==null)return;
         long delta=opening.target-player.getCurrentPosition();
@@ -1384,7 +1408,7 @@ public final class NativePlayerActivity extends Activity {
      */
     private void switchToItem(JSONObject item){
         if(liveHolder==null||liveHolder.revoked||player==null||item==null
-                ||vodReloading||episodeSwitchPending)return;
+                ||vodReloading||episodeSwitchPending||variantPending())return;
         final NativeLiveSession.Holder holder=liveHolder;
         final JSONObject previous=holder.current();
         final int generation=++episodeGeneration;
@@ -1454,8 +1478,244 @@ public final class NativePlayerActivity extends Activity {
         refreshVodButtons();refreshFavorite();showOsd();
         if(episodesAvailable()&&episodesCache==null)loadEpisodes();
     }
+    private NativeVodVariantSwitch.Checkpoint variantCheckpoint(){
+        return new NativeVodVariantSwitch.Checkpoint(player.getCurrentPosition(),player.getDuration(),
+            playbackSpeed,player.getPlayWhenReady());
+    }
+    private boolean variantCurrent(VariantChange change){
+        return change!=null&&variantChange==change&&player!=null&&!isFinishing()&&
+            liveHolder==change.holder&&!change.holder.revoked&&change.holder.current()==change.previous;
+    }
+    private void openVodVariants(){
+        if(live||liveHolder==null||liveHolder.current()==null||variantPending()||episodeSwitchPending||vodReloading)return;
+        final NativeLiveSession.Holder holder=liveHolder;final JSONObject previous=holder.current();
+        final int generation=episodeGeneration;
+        Toast.makeText(this,"Consultando versões da lista…",Toast.LENGTH_SHORT).show();
+        io.submit(()->{
+            try{
+                JSONObject response=holder.api.vodVariants(holder.session,previous);
+                handler.post(()->{
+                    if(isFinishing()||liveHolder!=holder||holder.revoked||holder.current()!=previous
+                        ||episodeGeneration!=generation||variantPending()||!foreground||trackPanel!=null)return;
+                    JSONObject anchor=response.optJSONObject("anchor");
+                    JSONArray rows=response.optJSONArray("items");
+                    if(anchor==null||rows==null){Toast.makeText(this,"Nenhuma versão identificada.",Toast.LENGTH_SHORT).show();return;}
+                    List<JSONObject> alternatives=new ArrayList<>();List<String> labels=new ArrayList<>();
+                    for(int i=0;i<rows.length();i++){
+                        JSONObject row=rows.optJSONObject(i);
+                        if(row==null||NativeApi.vodRef(holder.session,previous).equals(NativeApi.vodRef(holder.session,row)))continue;
+                        alternatives.add(row);labels.add(variantLabel(row));
+                    }
+                    if(alternatives.isEmpty()){
+                        Toast.makeText(this,"Nenhuma outra versão autorizada encontrada nesta lista.",Toast.LENGTH_LONG).show();return;
+                    }
+                    variantMenuHolder=holder;variantMenuPrevious=previous;variantMenuAnchor=anchor;
+                    variantMenuRows=alternatives;variantMenuGeneration=generation;
+                    closeTrackPanel(false);trackDialog(TRACKS_VARIANTS);
+                });
+            }catch(Exception e){handler.post(()->{
+                if(!isFinishing()&&liveHolder==holder&&holder.current()==previous)
+                    Toast.makeText(this,"Não foi possível consultar versões autorizadas desta lista.",Toast.LENGTH_LONG).show();
+            });}
+        });
+    }
+    private Button addVodVariantSection(LinearLayout rows,int type){
+        if(variantMenuHolder==null||liveHolder!=variantMenuHolder||liveHolder.revoked||
+                liveHolder.current()!=variantMenuPrevious||variantMenuGeneration!=episodeGeneration)return null;
+        if(type==TRACKS_VARIANTS){
+            rows.addView(label("Fontes autorizadas do mesmo título, não faixas internas.",14,0xffcfcae5,false));
+            if(variantMenuRows!=null)for(JSONObject row:variantMenuRows){
+                String title=variantLabel(row);
+                Button button=action(title,false,()->{
+                    if(liveHolder==variantMenuHolder&&liveHolder.current()==variantMenuPrevious&&!liveHolder.revoked)
+                        confirmVodVariant(variantMenuHolder,variantMenuPrevious,variantMenuAnchor,row);
+                });
+                button.setAllCaps(false);button.setSingleLine(false);button.setMinHeight(dp(48));
+                button.setContentDescription("Versão: "+title);rows.addView(button,new LinearLayout.LayoutParams(-1,-2));
+            }
+        }else if(variantMenuCandidate!=null){
+            String warning=variantRecommendation==NativeVodVariantSwitch.Resume.CONFIRM?
+                "Esta é outra fonte da lista. Não foi possível confirmar que as cenas têm os mesmos tempos. A posição pode não corresponder à mesma cena.":
+                "Esta versão tem duração ou edição diferente. Para não retomar na cena errada, ela será aberta do início.";
+            rows.addView(label(warning,15,0xffcfcae5,false));
+            Button restart=action("Do início",false,()->chooseVodVariant(NativeVodVariantSwitch.Resume.RESTART));
+            restart.setContentDescription("Versão: Do início");rows.addView(restart,new LinearLayout.LayoutParams(-1,dp(48)));
+            if(variantRecommendation==NativeVodVariantSwitch.Resume.CONFIRM){
+                Button resume=action("Tentar posição atual",false,()->chooseVodVariant(NativeVodVariantSwitch.Resume.SAME_POSITION));
+                resume.setContentDescription("Versão: Tentar posição atual");rows.addView(resume,new LinearLayout.LayoutParams(-1,dp(48)));
+            }
+            return restart;
+        }
+        return null;
+    }
+    private void chooseVodVariant(NativeVodVariantSwitch.Resume resume){
+        if(variantMenuHolder==null||liveHolder!=variantMenuHolder||liveHolder.revoked||
+                liveHolder.current()!=variantMenuPrevious||variantMenuGeneration!=episodeGeneration||variantMenuCandidate==null)return;
+        beginVodVariant(variantMenuHolder,variantMenuPrevious,variantMenuCandidate,
+            NativeApi.vodSource(variantMenuHolder.session,variantMenuAnchor),
+            NativeApi.vodSource(variantMenuHolder.session,variantMenuCandidate),resume);
+    }
+    private String variantLabel(JSONObject row){
+        List<String> parts=new ArrayList<>();
+        String quality=row.optString("variant_quality");
+        String audio=row.optString("variant_audio");
+        String subtitles=row.optString("variant_subtitles");
+        if(!quality.isEmpty()&&!"unknown".equals(quality))parts.add(quality);
+        if("dub".equals(audio)||"dubbed".equals(audio)||"dublado".equals(audio))parts.add("Dublada");
+        else if("original".equals(audio))parts.add("Áudio original");
+        else if("dual".equals(audio))parts.add("Áudio duplo (rótulo da lista)");
+        if("legendado".equals(subtitles))parts.add("Legendada (versão da lista)");
+        if(parts.isEmpty())parts.add("Fonte da lista");
+        String name=row.optString("name");
+        if(!name.isEmpty())parts.add(name);
+        return android.text.TextUtils.join(" · ",parts);
+    }
+    private void confirmVodVariant(NativeLiveSession.Holder holder,JSONObject previous,JSONObject anchor,JSONObject target){
+        if(player==null||variantPending())return;
+        NativeVodVariantSwitch.Source old=NativeApi.vodSource(holder.session,anchor),next=NativeApi.vodSource(holder.session,target);
+        if(!old.sameWork(next)||old.sameSource(next))return;
+        NativeVodVariantSwitch.Resume recommendation=NativeVodVariantSwitch.recommendation(old,next,player.getDuration());
+        if(recommendation==NativeVodVariantSwitch.Resume.SAME_POSITION){
+            beginVodVariant(holder,previous,target,old,next,recommendation);return;
+        }
+        variantMenuHolder=holder;variantMenuPrevious=previous;variantMenuAnchor=anchor;
+        variantMenuCandidate=target;variantRecommendation=recommendation;variantMenuGeneration=episodeGeneration;
+        closeTrackPanel(false);trackDialog(TRACKS_VARIANT_CONFIRM);
+    }
+    private void beginVodVariant(NativeLiveSession.Holder holder,JSONObject previous,JSONObject candidate,
+            NativeVodVariantSwitch.Source old,NativeVodVariantSwitch.Source target,NativeVodVariantSwitch.Resume choice){
+        if(live||player==null||trackSelector==null||liveHolder!=holder||holder.revoked||holder.current()!=previous
+                ||vodReloading||episodeSwitchPending||variantPending())return;
+        final VariantChange change;
+        try{
+            NativeVodVariantSwitch tx=new NativeVodVariantSwitch(++variantTicket,old,target,choice,variantCheckpoint());
+            change=new VariantChange(holder,previous,candidate,tx,trackSelector.getParameters());
+        }catch(IllegalArgumentException e){return;}
+        variantChange=change;closeTrackPanel(true);refreshEpisodeActions();
+        Toast.makeText(this,"Preparando versão…",Toast.LENGTH_SHORT).show();
+        io.submit(()->{
+            try{
+                String url=holder.api.authorize(holder.session,candidate);
+                handler.post(()->{
+                    if(!variantCurrent(change)||change.tx.phase()!=NativeVodVariantSwitch.Phase.AUTHORIZING)return;
+                    if(!NativeMediaPolicy.https(url)){failVodVariant(change,403);return;}
+                    publishProgress();
+                    if(!change.tx.authorized(change.tx.ticket,change.tx.target,variantCheckpoint()))return;
+                    progressSwitching=true;episodeGeneration++;change.candidateUrl=url;
+                    prepareVodVariant(change,false);
+                });
+            }catch(Exception e){handler.post(()->{if(variantCurrent(change))failVodVariant(change,httpStatus(e));});}
+        });
+        handler.postDelayed(()->{if(variantCurrent(change)&&change.tx.phase()==NativeVodVariantSwitch.Phase.AUTHORIZING)failVodVariant(change,0);},15000);
+    }
+    private void prepareVodVariant(VariantChange change,boolean rollback){
+        if(!variantCurrent(change))return;
+        JSONObject row=rollback?change.previous:change.candidate;
+        String url=rollback?change.rollbackUrl:change.candidateUrl;
+        if(!NativeMediaPolicy.https(url)){failVodVariant(change,403);return;}
+        player.setPlayWhenReady(false);
+        if(rollback)trackSelector.setParameters(change.oldTracks);
+        else {
+            String language=preferences.vodAudioLanguage();
+            DefaultTrackSelector.Parameters.Builder parameters=trackSelector.buildUponParameters()
+                .clearOverridesOfType(C.TRACK_TYPE_AUDIO).clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                .clearOverridesOfType(C.TRACK_TYPE_VIDEO).clearVideoSizeConstraints()
+                .setPreferredAudioLanguage(language.isEmpty()?null:language);
+            if(NativeDisplay.firstGenFire(Build.MANUFACTURER,Build.MODEL))parameters.setMaxVideoSize(1920,1080).setMaxVideoFrameRate(30);
+            trackSelector.setParameters(parameters);
+        }
+        telemetry.reset(SystemClock.elapsedRealtime(),"ExoPlayer","VOD");
+        String id=change.mediaId();
+        player.setMediaItem(vodMediaItem(url,row,null).buildUpon().setMediaId(id).build(),change.tx.position());
+        player.setPlaybackSpeed(change.tx.checkpoint().speed);
+        player.prepare();
+        handler.postDelayed(()->{
+            if(variantCurrent(change)&&variantMediaMatches(change,id))failVodVariant(change,0);
+        },20000);
+        showOsd();
+    }
+    private boolean variantMediaMatches(VariantChange change,String id){
+        MediaItem playing=player==null?null:player.getCurrentMediaItem();
+        return variantCurrent(change)&&playing!=null&&id.equals(change.mediaId())&&id.equals(playing.mediaId);
+    }
+    private void variantReady(){
+        VariantChange change=variantChange;
+        if(!variantCurrent(change)||!variantMediaMatches(change,change.mediaId()))return;
+        boolean rollback=change.tx.phase()==NativeVodVariantSwitch.Phase.ROLLBACK_PREPARING;
+        NativeVodVariantSwitch.Source source=rollback?change.tx.old:change.tx.target;
+        boolean complete=change.tx.ready(change.tx.ticket,source,player.getDuration(),
+            player.getCurrentPosition(),player.isCurrentMediaItemSeekable());
+        if(complete)finishVodVariant(change,rollback);
+        else if(change.tx.phase()==NativeVodVariantSwitch.Phase.ROLLBACK_AUTHORIZING)rollbackVodVariant(change);
+    }
+    private void variantFrame(String mediaId){
+        VariantChange change=variantChange;
+        if(!variantMediaMatches(change,mediaId))return;
+        boolean rollback=change.tx.phase()==NativeVodVariantSwitch.Phase.ROLLBACK_PREPARING;
+        if(change.tx.rendered(change.tx.ticket,rollback?change.tx.old:change.tx.target))
+            finishVodVariant(change,rollback);
+    }
+    private void finishVodVariant(VariantChange change,boolean rollback){
+        if(!variantCurrent(change))return;
+        if(!rollback&&!change.holder.replaceCurrent(change.candidate)){
+            // An invalid holder is terminal; never attach candidate progress to old identity.
+            finish();return;
+        }
+        String url=rollback?change.rollbackUrl:change.candidateUrl;
+        JSONObject row=rollback?change.previous:change.candidate;
+        cacheAuthorized(change.holder.index,url);
+        getIntent().putExtra("url",url).putExtra("title",row.optString("name",getIntent().getStringExtra("title")));
+        hasSwitchedVod=true;
+        if(!rollback){episodesCache=null;episodesRequest++;episodesLoading=false;episodesFailed=false;selectedSeason=-2;}
+        lastSentPosition=-1;lastSentDuration=0;lastSentAt=0;
+        vodRetryUsed=false;vodRejected=false;vodTerminalDetail="";vodTerminalHttp=0;
+        failed=false;progressSwitching=false;variantChange=null;
+        player.setPlaybackSpeed(change.tx.checkpoint().speed);
+        player.setPlayWhenReady(foreground&&change.tx.checkpoint().play);
+        refreshHeader();refreshVodButtons();refreshTrackButtons();refreshEpisodeActions();showOsd();
+        if(!rollback&&episodesAvailable())loadEpisodes();
+        publishProgress();
+        Toast.makeText(this,rollback?"A versão anterior foi restaurada.":"Versão selecionada.",Toast.LENGTH_SHORT).show();
+    }
+    private void failVodVariant(VariantChange change,int status){
+        if(!variantCurrent(change))return;
+        NativeVodVariantSwitch.Phase phase=change.tx.phase();
+        NativeVodVariantSwitch.Source actual=phase==NativeVodVariantSwitch.Phase.ROLLBACK_AUTHORIZING||
+            phase==NativeVodVariantSwitch.Phase.ROLLBACK_PREPARING?change.tx.old:change.tx.target;
+        if(!change.tx.failed(change.tx.ticket,actual))return;
+        if(change.tx.phase()==NativeVodVariantSwitch.Phase.REJECTED&&status!=401&&status!=409){
+            variantChange=null;refreshEpisodeActions();
+            Toast.makeText(this,"Versão indisponível; mantendo a fonte atual.",Toast.LENGTH_LONG).show();return;
+        }
+        if(change.tx.phase()==NativeVodVariantSwitch.Phase.ROLLBACK_AUTHORIZING&&status!=409){
+            rollbackVodVariant(change);return;
+        }
+        // An access denial/revision conflict cannot silently reuse an old URL.
+        authorizedUrl.remove(change.holder.index);authorizedAt.remove(change.holder.index);
+        if(!progressSwitching)publishProgress();
+        variantChange=null;
+        progressSwitching=true;player.stop();
+        terminalVod("Não foi possível confirmar a versão anterior. Volte ao catálogo para atualizar.",status,0);
+    }
+    private void rollbackVodVariant(VariantChange change){
+        if(!variantCurrent(change)||change.tx.phase()!=NativeVodVariantSwitch.Phase.ROLLBACK_AUTHORIZING)return;
+        player.stop();
+        io.submit(()->{
+            try{
+                JSONObject ref=new JSONObject(change.previous.toString());ref.remove("token");ref.remove("item_token");
+                String url=change.holder.api.authorize(change.holder.session,ref);
+                handler.post(()->{
+                    if(!variantCurrent(change)||!change.tx.rollbackAuthorized(change.tx.ticket,change.tx.old))return;
+                    change.rollbackUrl=url;prepareVodVariant(change,true);
+                });
+            }catch(Exception e){handler.post(()->{if(variantCurrent(change))failVodVariant(change,httpStatus(e));});}
+        });
+        handler.postDelayed(()->{
+            if(variantCurrent(change)&&change.tx.phase()==NativeVodVariantSwitch.Phase.ROLLBACK_AUTHORIZING)failVodVariant(change,0);
+        },15000);
+    }
     private void speedDialog(){
-        if(player==null)return;
+        if(player==null||variantPending())return;
         String[] labels=new String[NativeLiveSession.SPEEDS.length];
         for(int i=0;i<labels.length;i++){
             labels[i]=NativeLiveSession.speedLabel(NativeLiveSession.SPEEDS[i])
@@ -1818,6 +2078,7 @@ public final class NativePlayerActivity extends Activity {
     // VOD position preserved; without a session holder, plain re-prepare. ----
     private void reload(){reload(false);}
     private void reload(boolean automatic){
+        if(variantPending())return;
         if(qualitySwitch!=null){Toast.makeText(this,"Aguarde a troca atual.",Toast.LENGTH_SHORT).show();return;}
         if(player==null)return;
         if(live){if(liveThrottled()||liveRejected){if(liveRejected)Toast.makeText(this,"A fonte recusou o acesso. Volte ao catálogo para confirmar a lista.",Toast.LENGTH_LONG).show();return;}liveTerminalDetail="";}
@@ -1848,7 +2109,7 @@ public final class NativePlayerActivity extends Activity {
                     vodReloading=false;liveOutput=grant.output;if(grant.originalFallback)Toast.makeText(this,"Usando o formato original deste canal.",Toast.LENGTH_SHORT).show();
                     cacheAuthorized(index,url);
                     if(live)beginLiveSource(url,liveOutput,false);
-                    else{telemetry.reset(SystemClock.elapsedRealtime(),"ExoPlayer","VOD");player.setMediaItem(vodMediaItem(url,source,null));if(position>0)player.seekTo(position);player.prepare();player.setPlayWhenReady(true);}
+                    else{telemetry.reset(SystemClock.elapsedRealtime(),"ExoPlayer","VOD");player.setMediaItem(vodMediaItem(url,source,null));if(position>0)player.seekTo(position);player.prepare();player.setPlayWhenReady(variantRestoreOnResume?foreground&&resumePlay:true);variantRestoreOnResume=false;}
                     showOsd();refreshProgram();
                 });
             }catch(Exception e){
@@ -1947,7 +2208,7 @@ public final class NativePlayerActivity extends Activity {
         startLiveCandidate(url,new NativeRecoveryPolicy.Candidate(q.engine,output),false);
     }
     private void qualityDialog(){
-        if(player==null||trackSelector==null)return;if(live){liveQualityDialog();return;}
+        if(player==null||trackSelector==null||variantPending())return;if(live){liveQualityDialog();return;}
         List<Integer> heights=new ArrayList<>();
         for(Tracks.Group group:player.getCurrentTracks().getGroups()){
             if(group.getType()!=C.TRACK_TYPE_VIDEO)continue;
@@ -1961,6 +2222,7 @@ public final class NativePlayerActivity extends Activity {
         ScrollView scroll=hiddenScroll();LinearLayout rows=new LinearLayout(this);rows.setOrientation(LinearLayout.VERTICAL);scroll.addView(rows);panel.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         rows.addView(action("Automática (recomendada)",false,()->{dialog.dismiss();resetVideoConstraints();showOsd();}),new LinearLayout.LayoutParams(-1,dp(48)));
         for(int height:options){String title=NativeParity.qualityLabel(height);rows.addView(action(title,false,()->{dialog.dismiss();trackSelector.setParameters(trackSelector.buildUponParameters().setMaxVideoSize(Integer.MAX_VALUE,height));showOsd();}),new LinearLayout.LayoutParams(-1,dp(48)));}
+        if(liveHolder!=null)rows.addView(action("Versões da lista",false,()->{dialog.dismiss();openVodVariants();}),new LinearLayout.LayoutParams(-1,dp(48)));
         panel.addView(action("Voltar",false,dialog::dismiss),new LinearLayout.LayoutParams(-1,dp(48)));
         dialog.setContentView(panel);dialog.setOnDismissListener(d->showOsd());dialog.show();
         if(dialog.getWindow()!=null){dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
@@ -2118,24 +2380,30 @@ public final class NativePlayerActivity extends Activity {
         return trackPanel;
     }
     private void trackDialog(int type){
-        if(stage==null||trackPanel!=null)return;
+        if(stage==null||trackPanel!=null||variantPending())return;
         final boolean combined=type==TRACKS_COMBINED;
+        final boolean variants=type==TRACKS_VARIANTS||type==TRACKS_VARIANT_CONFIRM;
         final boolean audio=type==C.TRACK_TYPE_AUDIO;
         trackPanelType=type;
-        trackReturnFocus=combined?combinedTracksBox:audio?audioBox:subtitleBox;
+        trackReturnFocus=(combined||variants)?combinedTracksBox:audio?audioBox:subtitleBox;
         final ExoPlayer source=player;final DefaultTrackSelector selector=trackSelector;
         final MediaItem item=source==null?null:source.getCurrentMediaItem();
         final int generation=episodeGeneration;
         LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(dp(18),dp(16),dp(18),dp(14));panel.setBackground(shape(0xff181320,18,0xff503c69));
-        panel.addView(label(combined?"Áudios e legendas":audio?"Áudio":"Legendas",tv?24:21,Color.WHITE,true));
+        panel.addView(label(type==TRACKS_VARIANTS?"Versões da lista":type==TRACKS_VARIANT_CONFIRM?"Trocar versão":combined?"Áudios e legendas":audio?"Áudio":"Legendas",tv?24:21,Color.WHITE,true));
         ScrollView scroll=hiddenScroll();scroll.setFillViewport(true);scroll.setVerticalScrollBarEnabled(true);scroll.setScrollbarFadingEnabled(false);scroll.setScrollBarStyle(View.SCROLLBARS_INSIDE_OVERLAY);
         LinearLayout rows=new LinearLayout(this);rows.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(rows);panel.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-        Button preferred=addTrackSection(rows,combined?C.TRACK_TYPE_AUDIO:type,source,selector,item,generation,combined);
+        Button preferred=variants?addVodVariantSection(rows,type):addTrackSection(rows,combined?C.TRACK_TYPE_AUDIO:type,source,selector,item,generation,combined);
         if(combined){
             Button preferredText=addTrackSection(rows,C.TRACK_TYPE_TEXT,source,selector,item,generation,true);
             if(preferred==null)preferred=preferredText;
+            if(liveHolder!=null){
+                rows.addView(label("Versões da lista",tv?19:16,0xffe1c7ff,true));
+                rows.addView(label("Outras fontes autorizadas do mesmo título; não são faixas de áudio ou legenda.",tv?15:13,0xffcfcae5,false));
+                Button versions=action("Consultar versões da lista",false,()->{closeTrackPanel(true);openVodVariants();});versions.setContentDescription("Consultar versões da lista");rows.addView(versions,new LinearLayout.LayoutParams(-1,dp(48)));
+            }
         }
         Button close=action("Voltar",false,()->closeTrackPanel(true));
         panel.addView(close,new LinearLayout.LayoutParams(-1,dp(48)));
@@ -2195,7 +2463,8 @@ public final class NativePlayerActivity extends Activity {
         if(choices.isEmpty()){
             if(waiting)hint="Verificando as faixas da fonte…";
             else if(audio)hint="Nenhuma faixa de áudio separada detectada nesta fonte.";
-            else hint="Nenhuma faixa de legenda detectada nesta fonte. Textos incorporados à imagem não podem ser desligados.";
+            else {hint="Nenhuma faixa de legenda detectada nesta fonte. Textos incorporados à imagem não podem ser desligados.";
+                if(liveHolder!=null&&liveHolder.current()!=null){String notice=NativeVodVariantSwitch.subtitleNotice(liveHolder.current().optString("variant_subtitles"),0);if(!notice.isEmpty())hint=notice;}}
         }else if(!anySupported)hint="A fonte tem faixas, mas elas não são compatíveis com este aparelho.";
         else if(audio)hint=choices.size()==1?"Uma faixa de áudio disponível.":"Escolha uma faixa de áudio da fonte.";
         else hint="Escolha uma legenda da fonte ou deixe desligada.";
@@ -2223,6 +2492,7 @@ public final class NativePlayerActivity extends Activity {
         final FrameLayout open=trackPanel;
         if(open==null)return;
         final int type=trackPanelType;
+        if(type==TRACKS_VARIANTS||type==TRACKS_VARIANT_CONFIRM)return;
         handler.post(()->{
             // Selection and dismissal may already have completed. Never reopen
             // a panel the user closed, and never reload the playing media.
@@ -2564,6 +2834,7 @@ public final class NativePlayerActivity extends Activity {
             .build();
         DataSource.Factory source=fixtureMedia==null?checked:new DefaultDataSource.Factory(this);
         if(BuildConfig.DEBUG&&previewLiveTestSource!=null&&live)source=previewLiveTestSource;
+        if(BuildConfig.DEBUG&&previewVodTestSource!=null&&!live)source=previewVodTestSource;
         player = new ExoPlayer.Builder(this,new androidx.media3.exoplayer.DefaultRenderersFactory(this).setEnableDecoderFallback(true)).setTrackSelector(selector)
             .setLoadControl(loadControl)
             .setMediaSourceFactory(new DefaultMediaSourceFactory(source))
@@ -2574,6 +2845,10 @@ public final class NativePlayerActivity extends Activity {
         player.addAnalyticsListener(new androidx.media3.exoplayer.analytics.AnalyticsListener(){
             @Override public void onRenderedFirstFrame(EventTime e,Object output,long renderTimeMs){if(alternate==null){
                 recordFrame();
+                if(!live&&variantPending()&&e.windowIndex>=0&&e.windowIndex<e.timeline.getWindowCount()){
+                    androidx.media3.common.Timeline.Window w=e.timeline.getWindow(e.windowIndex,new androidx.media3.common.Timeline.Window());
+                    variantFrame(w.mediaItem.mediaId);
+                }
                 QualitySwitch q=qualitySwitch;
                 if(qualityCurrent(q)&&q.candidateUrl!=null&&e.windowIndex>=0&&e.windowIndex<e.timeline.getWindowCount()){
                     androidx.media3.common.Timeline.Window w=e.timeline.getWindow(e.windowIndex,new androidx.media3.common.Timeline.Window());
@@ -2586,6 +2861,13 @@ public final class NativePlayerActivity extends Activity {
         player.addListener(new Player.Listener() {
             @Override public void onPlayerError(PlaybackException error) {
                 if(alternate!=null||recovering||vodReloading)return;
+                if(variantPending()){
+                    if(variantChange.tx.phase()!=NativeVodVariantSwitch.Phase.AUTHORIZING){
+                        if(variantMediaMatches(variantChange,variantChange.mediaId()))failVodVariant(variantChange,httpStatus(error));
+                        return;
+                    }
+                    variantChange=null;refreshEpisodeActions();
+                }
                 if(qualityCurrent(qualitySwitch)&&qualitySwitch.candidateUrl!=null){failQuality(qualitySwitch,httpStatus(error),explicitRetryAfterMs(error));return;}
                 if(live&&fixtureMedia==null&&liveHolder!=null&&!failed){int http=httpStatus(error);NativeRecoveryPolicy.Fault f=error.errorCode>=2000&&error.errorCode<3000?NativeRecoveryPolicy.Fault.NETWORK:NativeRecoveryPolicy.Fault.DECODE;
                     boolean unsafe="ERROR_CODE_IO_CLEARTEXT_NOT_PERMITTED".equals(error.getErrorCodeName());for(Throwable cause=error;cause!=null;cause=cause.getCause())if(cause instanceof javax.net.ssl.SSLException)unsafe=true;
@@ -2607,12 +2889,13 @@ public final class NativePlayerActivity extends Activity {
                 // Badge stays AO VIVO/CINEMA; buffering only drives the
                 // hysteresis loading chip (no CARREGANDO/AO VIVO flicker).
                 if(state==Player.STATE_READY){
-                    progressSwitching=false;
+                    if(variantPending())variantReady();
+                    if(!variantPending()&&!failed)progressSwitching=false;
                     if(!failed&&errorCard!=null)errorCard.setVisibility(View.GONE);
                 }
                 if(alternate==null)telemetry.state(SystemClock.elapsedRealtime(),state==Player.STATE_BUFFERING&&player.getPlayWhenReady(),player.isPlaying());
                 if(state==Player.STATE_ENDED&&live&&alternate==null&&!recovering&&!failed&&fixtureMedia==null&&liveHolder!=null){recoverLive(NativeRecoveryPolicy.Fault.NETWORK,0,false,"SOURCE_ENDED",0);return;}
-                if(state==Player.STATE_ENDED&&!live&&!marathonHandled&&preferences.marathon()&&episodesCache!=null&&liveHolder!=null){
+                if(state==Player.STATE_ENDED&&!live&&!variantPending()&&!marathonHandled&&preferences.marathon()&&episodesCache!=null&&liveHolder!=null){
                     JSONObject next=NativeLiveSession.nextEpisode(episodesCache,liveHolder.current());
                     if(next!=null){marathonHandled=true;publishProgress();handler.post(()->{if(!isFinishing()&&player!=null&&player.getPlaybackState()==Player.STATE_ENDED)playNextEpisode();});}
                 }
@@ -2693,7 +2976,7 @@ public final class NativePlayerActivity extends Activity {
         handler.removeCallbacks(checkpoint);
         boolean pip = Build.VERSION.SDK_INT >= 26 && isInPictureInPictureMode();
         if (player != null) {
-            resumePlay=playingRequested();
+            resumePlay=variantPending()&&progressSwitching?variantChange.tx.checkpoint().play:playingRequested();
             publishProgress();
             if(!pip){if(alternate!=null)alternate.pause();else player.pause();telemetry.state(SystemClock.elapsedRealtime(),false,false);}
         }
@@ -2718,7 +3001,7 @@ public final class NativePlayerActivity extends Activity {
     private void observePlayerPresence(){
         if(playerPresence==null||player==null||liveHolder==null)return;
         boolean pip=Build.VERSION.SDK_INT>=26&&isInPictureInPictureMode();
-        if((!foreground&&!pip)||failed||recovering||vodReloading){playerPresence.stop();return;}
+        if((!foreground&&!pip)||failed||recovering||vodReloading||(!live&&progressSwitching)){playerPresence.stop();return;}
         String state;
         if(alternate!=null){if(alternateState==null||alternateState.state==NativeAlternateLiveEngine.State.ERROR||alternateState.state==NativeAlternateLiveEngine.State.ENDED||alternateState.state==NativeAlternateLiveEngine.State.CLOSED){playerPresence.stop();return;}
             state=actuallyPlaying()?"playing":alternateState.state==NativeAlternateLiveEngine.State.PAUSED?"paused":"buffering";
@@ -2732,6 +3015,11 @@ public final class NativePlayerActivity extends Activity {
         qualitySwitch=null;zapGeneration++;if(!live){episodeGeneration++;episodeSwitchPending=false;vodReloading=false;}
         if(playerPresence!=null)playerPresence.stop();
         if (player != null) {
+            if(variantChange!=null){
+                if(progressSwitching){NativeVodVariantSwitch.Checkpoint cp=variantChange.tx.checkpoint();saved=cp.positionMs;lastDuration=cp.durationMs;resumePlay=cp.play;
+                    authorizedUrl.remove(variantChange.holder.index);authorizedAt.remove(variantChange.holder.index);variantRestoreOnResume=true;}
+                variantChange=null;
+            }
             publishProgress();
             view.setPlayer(null);
             player.release();
@@ -2770,7 +3058,7 @@ public final class NativePlayerActivity extends Activity {
     }
 
     private void togglePlay() {
-        if(player==null)return;
+        if(player==null||variantPending())return;
         if(alternate!=null){if(playingRequested())alternate.pause();else if(failed)reload();else alternate.resume();showOsd();return;}
         if (player.getPlayWhenReady()) {
             player.pause();
@@ -2782,6 +3070,7 @@ public final class NativePlayerActivity extends Activity {
     }
 
     private void seek(boolean forward, int repeats) {
+        if(variantPending())return;
         long now = SystemClock.elapsedRealtime();
         if (repeats > 0 && now - lastSeekAt < 180L) return;
         lastSeekAt = now;
@@ -2925,7 +3214,7 @@ public final class NativePlayerActivity extends Activity {
     }
 
     @Override protected void onSaveInstanceState(Bundle out) {
-        if (player != null && !live) {
+        if (player != null && !live && !progressSwitching) {
             long duration = player.getDuration();
             if (NativeMediaPolicy.validProgress(false,
                     player.isCurrentMediaItemSeekable(), duration)) {
@@ -2938,7 +3227,7 @@ public final class NativePlayerActivity extends Activity {
         out.putLong("progress_sequence",progressSequence);
         out.putBoolean("switched_vod",hasSwitchedVod);
         out.putBoolean("resume_play",
-            foreground && player != null ? playingRequested() : resumePlay);
+            variantPending()&&progressSwitching?variantChange.tx.checkpoint().play:foreground && player != null ? playingRequested() : resumePlay);
         out.putBoolean("fill_screen", fillScreen);
         out.putFloat("playback_speed", playbackSpeed);
         super.onSaveInstanceState(out);

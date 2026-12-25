@@ -444,6 +444,73 @@ final class NativeApi {
         if(s.mode.equals("xtream")){JSONObject d=call(s,"xtream/resolve","kind","series","category",item.optString("category"),"id",item.optString("id"),"artwork_thumbs",true);String grant=d.optString("token");if(grant.isEmpty())throw new IOException("Temporadas indisponíveis");return call(s,"xtream/episodes","item_token",grant,"artwork_thumbs",true);}
         return call(s,"catalog/episodes","seq",item.optInt("seq",-1),"artwork_thumbs",true);
     }
+    /** Variant rows are catalogue references, never playable grants. */
+    static String vodRef(Session s,JSONObject item){
+        if(item==null)return "";
+        if("m3u".equals(s.mode)){int seq=item.optInt("seq",-1);return seq<0?"":"m3u:"+seq;}
+        String category=item.optString("category"),id=item.optString("id"),series=item.optString("series_id");
+        if(category.isEmpty()||id.isEmpty()||("episode".equals(item.optString("kind"))&&series.isEmpty()))return "";
+        return "xtream:"+json("category",category,"id",id,"series_id",series).toString();
+    }
+    static NativeVodVariantSwitch.Source vodSource(Session s,JSONObject item){
+        String alignment=item.optString("alignment");
+        NativeVodVariantSwitch.Alignment align="exact".equalsIgnoreCase(alignment)?NativeVodVariantSwitch.Alignment.EXACT:
+            "distinct".equalsIgnoreCase(alignment)?NativeVodVariantSwitch.Alignment.DISTINCT:NativeVodVariantSwitch.Alignment.UNKNOWN;
+        return new NativeVodVariantSwitch.Source(s.revision,item.optString("work_key"),item.optString("episode_key"),
+            item.optString("kind"),vodRef(s,item),item.optLong("duration_ms",-1),align);
+    }
+    JSONObject vodVariants(Session s,JSONObject item)throws Exception {
+        String kind=item.optString("kind");
+        if(!"movie".equals(kind)&&!"episode".equals(kind))throw new IOException("Título inválido");
+        String ref=vodRef(s,item);if(ref.isEmpty())throw new IOException("Título sem identificação");
+        JSONArray rows=new JSONArray();JSONObject anchor=null;java.util.HashSet<String> seen=new java.util.HashSet<>();
+        int offset=0;
+        for(int page=0;page<5;page++){
+            JSONObject response=call(s,"catalog/vod-variants","kind",kind,
+                "seq","m3u".equals(s.mode)?item.optInt("seq",-1):null,
+                "category","xtream".equals(s.mode)?item.optString("category"):null,
+                "id","xtream".equals(s.mode)?item.optString("id"):null,
+                "series_id","xtream".equals(s.mode)&&"episode".equals(kind)?item.optString("series_id"):null,
+                "parental_filter",s.parentalFilter(),"offset",offset,"limit",100);
+            if(!response.optBoolean("vod_groups")||!s.revision.equals(response.optString("version")))
+                throw new IOException("Versões indisponíveis nesta revisão");
+            JSONObject candidateAnchor=response.optJSONObject("anchor");
+            if(candidateAnchor==null||!ref.equals(vodRef(s,candidateAnchor))||
+                    !kind.equals(candidateAnchor.optString("kind"))||!vodSource(s,candidateAnchor).valid()||
+                    !candidateAnchor.optString("work_key").matches("[a-f0-9]{64}")||
+                    ("episode".equals(kind)&&!candidateAnchor.optString("episode_key").matches("[a-f0-9]{64}"))||
+                    !response.optString("work_key").equals(candidateAnchor.optString("work_key"))||
+                    ("episode".equals(kind)&&!response.optString("episode_key").equals(candidateAnchor.optString("episode_key")))||
+                    (candidateAnchor.optBoolean("adult")&&s.parentalFilter()))
+                throw new IOException("Identidade do título alterada");
+            if(anchor==null)anchor=candidateAnchor;
+            if(!vodSource(s,anchor).sameSource(vodSource(s,candidateAnchor)))throw new IOException("Identidade do título alterada");
+            JSONArray items=array(response,"items");
+            for(int i=0;i<items.length();i++){
+                JSONObject row=items.optJSONObject(i);
+                if(row!=null&&(!row.optBoolean("adult")||!s.parentalFilter())&&
+                    vodSource(s,anchor).sameWork(vodSource(s,row))&&seen.add(vodRef(s,row)))rows.put(row);
+            }
+            if(response.isNull("next"))break;
+            int next=response.optInt("next",-1);if(next<=offset)break;offset=next;
+        }
+        return json("anchor",anchor,"items",rows);
+    }
+    /** Target a single real episode; never depend on the grouped representative or first page. */
+    private String resolveEpisodeGrant(Session s,JSONObject item)throws Exception {
+        JSONObject series=call(s,"xtream/resolve","kind","series","category",item.optString("category"),
+            "id",item.optString("series_id"),"artwork_thumbs",true);
+        String seriesGrant=series.optString("token");
+        if(seriesGrant.isEmpty())throw new IOException("Temporada indisponível");
+        JSONArray es=array(call(s,"xtream/episodes","item_token",seriesGrant,
+            "episode_id",item.optString("id"),"artwork_thumbs",true),"episodes","items");
+        for(int n=0;n<es.length();n++){
+            JSONObject ep=es.optJSONObject(n);
+            if(ep!=null&&item.optString("id").equals(ep.optString("id")))
+                return ep.optString("token",ep.optString("item_token"));
+        }
+        return "";
+    }
     static final class LiveGrant {
         final String url,output;final boolean originalFallback;
         LiveGrant(String url,String output,boolean fallback){this.url=url;this.output=output;this.originalFallback=fallback;}
@@ -465,9 +532,7 @@ final class NativeApi {
         if(s.mode.equals("xtream")){
             String grant=item.optString("token");if(grant.isEmpty())grant=item.optString("item_token");
             if(grant.isEmpty()&&kind.equals("episode")){
-                JSONObject series=json("category",item.optString("category"),"id",item.optString("series_id"));
-                JSONArray es=array(episodes(s,series),"episodes","items");
-                for(int n=0;n<es.length();n++){JSONObject ep=es.optJSONObject(n);if(ep!=null&&item.optString("id").equals(ep.optString("id"))){grant=ep.optString("token",ep.optString("item_token"));break;}}
+                grant=resolveEpisodeGrant(s,item);
             }else if(grant.isEmpty())grant=call(s,"xtream/resolve","kind",kind,"category",item.optString("category"),"id",item.optString("id")).optString("token");
             if(grant.isEmpty())throw new IOException("Não foi possível autorizar o título");
             String output=NativeRecoveryPolicy.normalize(format);

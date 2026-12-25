@@ -476,7 +476,7 @@ public final class NativePlayerSmokeTest {
             byte[] b=new byte[4096];int n;while((n=in.read(b))!=-1)out.write(b,0,n);return out.toByteArray();
         }
     }
-    private static boolean awaitQuality(Instrumentation instrumentation,NativePlayerActivity activity,int height,String key)throws Exception{
+    private boolean awaitQuality(Instrumentation instrumentation,NativePlayerActivity activity,int height,String key)throws Exception{
         java.lang.reflect.Field selected=NativePlayerActivity.class.getDeclaredField("selectedLiveSources"),pending=NativePlayerActivity.class.getDeclaredField("qualitySwitch");
         selected.setAccessible(true);pending.setAccessible(true);final boolean[] ok={false};
         long end=SystemClock.elapsedRealtime()+18000;
@@ -748,4 +748,107 @@ public final class NativePlayerSmokeTest {
         }
     }
 
+    @Test public void realVodVariantAuthorizationCommitsAndRollsBackAtSamePausedPosition() throws Exception {
+        Instrumentation instrumentation=InstrumentationRegistry.getInstrumentation();Context target=instrumentation.getTargetContext();
+        byte[] fixture;
+        try(InputStream in=instrumentation.getContext().getAssets().open("wv-vod-tracks-fixture.mp4");ByteArrayOutputStream out=new ByteArrayOutputStream()){
+            byte[] bytes=new byte[4096];int n;while((n=in.read(bytes))!=-1)out.write(bytes,0,n);fixture=out.toByteArray();
+        }
+        String revision="0123456789abcdef0123456789abcdef";
+        String work="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        JSONObject first=NativeApi.json("kind","movie","seq",91,"name","Fixture original","work_key",work,
+            "variant_quality","HD","alignment","unknown");
+        JSONObject second=NativeApi.json("kind","movie","seq",92,"name","Fixture alternativa","work_key",work,
+            "variant_quality","FHD","variant_subtitles","legendado","alignment","unknown");
+        JSONObject broken=NativeApi.json("kind","movie","seq",93,"name","Fixture inválida","work_key",work,
+            "variant_quality","4K","alignment","unknown");
+        JSONArray items=new JSONArray().put(first).put(second).put(broken);
+        java.util.List<Integer> grants=java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+        NativeApi fake=new NativeApi((path,body,bearer)->{
+            if(path.endsWith("/catalog/vod-variants")){
+                assertEquals(revision,body.optString("version"));
+                int seq=body.optInt("seq");
+                JSONObject anchor=seq==91?first:seq==92?second:broken;
+                return NativeApi.json("version",revision,"vod_groups",true,"work_key",work,"anchor",anchor,"items",items,"next",JSONObject.NULL);
+            }
+            if(path.endsWith("/catalog/play")){
+                int seq=body.optInt("seq");grants.add(seq);
+                return NativeApi.json("url","https://fixture.invalid/vod/"+seq+".mp4");
+            }
+            if(path.endsWith("/player-presence"))return NativeApi.json("ok",true);
+            if(path.contains("profile-cloud"))return NativeApi.json("records",new JSONArray());
+            return new JSONObject();
+        });
+        NativeApi.Session session=new NativeApi.Session("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            NativeApi.json("status","active","catalog_v3",true,"revision",revision,"catalog_mode","m3u","code","VODTEST223","expires",4102444800L));
+        NativeLiveSession.install(fake,session,new JSONArray().put(first),0);
+        NativePlayerActivity.installTestVodSource(()->new androidx.media3.datasource.DataSource(){
+            private androidx.media3.datasource.ByteArrayDataSource delegate;
+            public void addTransferListener(androidx.media3.datasource.TransferListener listener){}
+            public long open(androidx.media3.datasource.DataSpec spec)throws IOException{
+                String path=spec.uri.getPath();
+                if(path!=null&&path.endsWith("/93.mp4"))throw new IOException("Synthetic broken source");
+                delegate=new androidx.media3.datasource.ByteArrayDataSource(fixture);
+                return delegate.open(spec);
+            }
+            public int read(byte[] buffer,int offset,int length)throws IOException{return delegate==null?-1:delegate.read(buffer,offset,length);}
+            public android.net.Uri getUri(){return delegate==null?null:delegate.getUri();}
+            public void close()throws IOException{if(delegate!=null){delegate.close();delegate=null;}}
+        });
+        NativePlayerActivity created=null;
+        try{
+            created=(NativePlayerActivity)instrumentation.startActivitySync(new Intent(target,NativePlayerActivity.class)
+              .putExtra("title","Fixture original").putExtra("url","https://fixture.invalid/vod/91.mp4").putExtra("live",false).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            final NativePlayerActivity activity=created;
+            assertTrue("Decode initial VOD",waitPlayer(instrumentation,18000,()->{
+                PlayerView view=findPlayer(activity.getWindow().getDecorView());Player player=view==null?null:view.getPlayer();
+                return player!=null&&player.getPlaybackState()==Player.STATE_READY&&player.getDuration()>5000;
+            }));
+            instrumentation.runOnMainSync(()->{
+                Player player=findPlayer(activity.getWindow().getDecorView()).getPlayer();
+                player.pause();player.seekTo(4000);
+            });
+            assertTrue("Initial paused seek",waitPlayer(instrumentation,8000,()->{
+                Player player=findPlayer(activity.getWindow().getDecorView()).getPlayer();
+                return player.getPlaybackState()==Player.STATE_READY&&!player.getPlayWhenReady()&&Math.abs(player.getCurrentPosition()-4000)<1000;
+            }));
+            instrumentation.runOnMainSync(()->{
+                View controls=findByDescription(activity.getWindow().getDecorView(),"Áudios e legendas");assertNotNull(controls);controls.performClick();
+            });
+            variantClick(instrumentation,activity,"Consultar versões da lista");
+            variantClick(instrumentation,activity,"Versão: FHD");
+            variantClick(instrumentation,activity,"Versão: Tentar posição atual");
+            assertTrue("New actual VOD source committed only after decode, position and pause retained",awaitVodVariant(instrumentation,activity,92,4000));
+            instrumentation.runOnMainSync(()->findByDescription(activity.getWindow().getDecorView(),"Áudios e legendas").performClick());
+            variantClick(instrumentation,activity,"Consultar versões da lista");
+            variantClick(instrumentation,activity,"Versão: 4K");
+            variantClick(instrumentation,activity,"Versão: Tentar posição atual");
+            assertTrue("Broken variant actually authorized",waitPlayer(instrumentation,8000,()->grants.contains(93)));
+            assertTrue("Previous source newly authorized and decoded after failure",waitPlayer(instrumentation,35000,()->grants.size()>=3)
+                &&awaitVodVariant(instrumentation,activity,92,4000));
+            assertEquals(java.util.Arrays.asList(92,93,92),new java.util.ArrayList<>(grants));
+        }finally{
+            if(created!=null){final NativePlayerActivity closing=created;instrumentation.runOnMainSync(closing::finish);instrumentation.waitForIdleSync();}
+            NativePlayerActivity.installTestVodSource(null);NativeLiveSession.clear(NativeLiveSession.get());
+        }
+    }
+    private void variantClick(Instrumentation instrumentation,NativePlayerActivity activity,String prefix){
+        assertTrue("Actual visible VOD variant control: "+prefix,waitPlayer(instrumentation,10000,()->{
+            View modal=activity.trackDialogDecorForTest(), row=trackRow(modal,prefix);
+            if(modal==null||row==null||!row.isShown()||!row.isEnabled()||row.getWidth()<=0||row.getHeight()<=0)return false;
+            android.graphics.Rect visible=new android.graphics.Rect();
+            if(!row.getGlobalVisibleRect(visible)||visible.height()<row.getHeight()-2){activity.revealTrackRow(row);return false;}
+            return row.performAccessibilityAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK,null);
+        }));
+    }
+    private boolean awaitVodVariant(Instrumentation instrumentation,NativePlayerActivity activity,int seq,long position)throws Exception {
+        java.lang.reflect.Field pending=NativePlayerActivity.class.getDeclaredField("variantChange");pending.setAccessible(true);
+        return waitPlayer(instrumentation,25000,()->{
+            PlayerView view=findPlayer(activity.getWindow().getDecorView());Player player=view==null?null:view.getPlayer();
+            NativeLiveSession.Holder holder=NativeLiveSession.get();
+            return player!=null&&holder!=null&&holder.current().optInt("seq")==seq&&pending.get(activity)==null
+                &&player.getPlaybackState()==Player.STATE_READY&&!player.getPlayWhenReady()
+                &&Math.abs(player.getCurrentPosition()-position)<=2000L&&player.getVideoSize().height>0;
+        });
+    }
 }
