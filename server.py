@@ -19659,9 +19659,12 @@ class Handler(BaseHTTPRequestHandler):
                 classic=parse_qs(urlsplit(self.path).query).get('classic')==['1']
                 asset='msx-classic.html' if classic else 'msx-cinema.html'
                 etag='"'+(MSX_CLASSIC_BUILD if classic else MSX_CINEMA_BUILD)+'"'
+                # Shell sempre revalidado: atalho iOS/PWA não pode ficar preso
+                # num bundle antigo sem a abertura atual.
+                shell_cache={'ETag':etag,'Cache-Control':'no-cache, must-revalidate'}
                 if http_delivery.matches_etag(self.headers.get('If-None-Match'),etag):
-                    return self.send(304,b'','text/html; charset=utf-8',headers={'ETag':etag})
-                return self.send(200,ASSETS[asset],'text/html; charset=utf-8',headers={'ETag':etag})
+                    return self.send(304,b'','text/html; charset=utf-8',headers=shell_cache)
+                return self.send(200,ASSETS[asset],'text/html; charset=utf-8',headers=shell_cache)
             if path=='/tv' and tv_known_native_only(self.headers.get('User-Agent','')):
                 # These old engines cannot render the full shell; no legacy
                 # catalogue or host entry is exposed as a fallback.
@@ -19679,9 +19682,10 @@ class Handler(BaseHTTPRequestHandler):
                         'text/html; charset=utf-8',headers=cache or None)
                 if path=='/tv':
                     etag='"'+TV_BUILD+'"'
+                    shell_cache={'ETag':etag,'Cache-Control':'no-cache, must-revalidate'}
                     if http_delivery.matches_etag(self.headers.get('If-None-Match'),etag):
-                        return self.send(304,b'','text/html; charset=utf-8',headers={'ETag':etag})
-                    return self.send(200,ASSETS[files[path]],'text/html; charset=utf-8',headers={'ETag':etag})
+                        return self.send(304,b'','text/html; charset=utf-8',headers=shell_cache)
+                    return self.send(200,ASSETS[files[path]],'text/html; charset=utf-8',headers=shell_cache)
                 return self.send(200,ASSETS[files[path]],'text/html; charset=utf-8')
             return self.send(404,{'error':'Não encontrado'})
         except PermissionError:return self.send(403,{'error':'Acesso não autorizado'})
