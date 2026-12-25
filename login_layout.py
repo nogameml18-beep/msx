@@ -238,7 +238,7 @@ SCRIPT = """
   }else if(Date.now()<checkingUntil||/verificando o dispositivo/i.test(stateText)){
    state='checking';label='Verificando ativação…';
   }else if(/falha|erro|bloqueado|vencida|indisponível|não foi possível|sem conexão/i.test(stateText)){
-   state='error';label='Verificar novamente';
+   state='error';label='Tentar novamente';
   }
   if(check.getAttribute('data-state')!==state)check.setAttribute('data-state',state);
   var dot=check.querySelector('.wvActivationDot'),labelNode=check.querySelector('.wvActivationLabel');
@@ -250,7 +250,9 @@ SCRIPT = """
    check.appendChild(dot);check.appendChild(labelNode);
   }
   text(labelNode,label);
-  check.setAttribute('aria-label',label+'. Verificar ativação agora');
+  var diag=$('wvEntryDiagnostic');
+  if(diag&&stateText&&/demorou demais|não foi possível verificar|tempo limite/i.test(stateText)){diag.textContent='';diag.hidden=true}
+  check.setAttribute('aria-label',state==='error'?'Tentar novamente':label+'. Verificar ativação agora');
   check.setAttribute('aria-live','polite');
  }
 

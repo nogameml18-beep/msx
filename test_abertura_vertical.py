@@ -146,3 +146,13 @@ class AberturaImersiva(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class VerificacaoLoginRetry(unittest.TestCase):
+    def test_timeout_retry_automatico_mensagem_unica(self):
+        html = server.ASSETS["msx-tv.html"]
+        self.assertNotIn("Reconecte ou tente novamente", html)
+        self.assertIn("Tentando novamente automaticamente", html)
+        self.assertIn("wvStatusRetrySchedule", html)
+        self.assertIn("Math.max(0,18000-", html)
+        self.assertIn("Tentar novamente", html)
