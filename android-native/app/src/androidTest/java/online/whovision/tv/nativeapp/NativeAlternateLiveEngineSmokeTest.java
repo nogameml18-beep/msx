@@ -29,7 +29,7 @@ public class NativeAlternateLiveEngineSmokeTest {
         NativeMainActivity.installTestTransport((path,body,bearer)->{throw new NativeApi.ApiError(404,"pending");});
         Context target=instrumentation.getTargetContext();
         NativeMainActivity screen=(NativeMainActivity)instrumentation.startActivitySync(new Intent(target,NativeMainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TASK));
-        // The real startup dialog owns the foreground window and a decoder.
+        // The real startup surface owns the foreground and a decoder.
         // Directly injecting a player before it finishes is not a user-reachable
         // flow: it can interrupt WebView.play() and starve VLC of its surface.
         // Wait for the actual opening to release resources, not a fixed sleep,

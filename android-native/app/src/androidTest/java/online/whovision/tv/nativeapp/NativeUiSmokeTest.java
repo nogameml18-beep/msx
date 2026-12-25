@@ -43,6 +43,7 @@ public final class NativeUiSmokeTest {
     private volatile String activeRevision=REV;
     private volatile boolean staleRejected=false;
     private final java.util.concurrent.atomic.AtomicInteger macOpens=new java.util.concurrent.atomic.AtomicInteger(),statusChecks=new java.util.concurrent.atomic.AtomicInteger();
+    private final java.util.concurrent.atomic.AtomicInteger startupCatalogRequests=new java.util.concurrent.atomic.AtomicInteger();
     private volatile boolean temporaryProfileWaitSent=false;
     private volatile boolean stalePresenceRejected=false;
     private volatile boolean claimedFreshProfile=false;
@@ -97,6 +98,7 @@ public final class NativeUiSmokeTest {
     }
     private JSONObject fixture(String path,JSONObject b,String bearer) throws Exception {
         lastFixtureRoute=path;
+        if(path.startsWith("/api/device/catalog/"))startupCatalogRequests.incrementAndGet();
         if(path.equals("/api/android/device/session")){
             assertNotNull(b);String proof=b.optString("installation_proof");
             assertTrue("Installation proof must be present",NativeApi.BEARER.matcher(proof).matches());
@@ -498,7 +500,7 @@ public final class NativeUiSmokeTest {
                 assertEquals("Correct height",layout[2],Integer.parseInt(probe.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)));
             }finally{probe.release();}
         }
-        int previousChecks=statusChecks.get();
+        int previousChecks=statusChecks.get(), previousCatalog=startupCatalogRequests.get();
         activity=(NativeMainActivity)instrumentation.startActivitySync(new Intent(target,NativeMainActivity.class)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TASK));
         assertTrue("Opening video is displayed",ui.wait(Until.hasObject(By.desc("Abertura WhoVision, toque ou OK para pular")),5000));
@@ -509,18 +511,22 @@ public final class NativeUiSmokeTest {
             NativeStartupIntro intro=(NativeStartupIntro)f.get(activity);assertNotNull(intro);assertEquals(expectedResource,intro.resourceId());
         }catch(ReflectiveOperationException e){throw new AssertionError(e);}});
         long started=android.os.SystemClock.elapsedRealtime(),deadline=started+8000;
-        final int[] position={0};final boolean[] playing={false};
+        final int[] position={0};final boolean[] playing={false},firstFrame={false};
         while(android.os.SystemClock.elapsedRealtime()<deadline){
             instrumentation.runOnMainSync(()->{try{
                 java.lang.reflect.Field f=NativeMainActivity.class.getDeclaredField("startupIntro");f.setAccessible(true);
                 NativeStartupIntro intro=(NativeStartupIntro)f.get(activity);
-                if(intro!=null){position[0]=intro.position();playing[0]=intro.isPlaying();}
+                if(intro!=null){position[0]=intro.position();playing[0]=intro.isPlaying();firstFrame[0]=intro.hasFirstFrame();}
             }catch(ReflectiveOperationException e){throw new AssertionError(e);}});
-            if(position[0]>4750&&playing[0]&&statusChecks.get()>previousChecks)break;
+            if(position[0]>4750&&playing[0]&&statusChecks.get()>previousChecks&&startupCatalogRequests.get()>previousCatalog)break;
             android.os.SystemClock.sleep(100);
         }
         assertTrue("Real video progresses to the branding sequence",playing[0]&&position[0]>4750);
+        assertTrue("Hardware video produced its first frame",firstFrame[0]);
         assertTrue("Authentication continues while the intro is visible",statusChecks.get()>previousChecks);
+        assertTrue("Authorized catalogue requests begin while the intro plays on a returning device",startupCatalogRequests.get()>previousCatalog);
+        assertFalse("No profile/login layout is exposed during the opening",ui.hasObject(By.text("Quem está assistindo?")));
+        assertFalse(ui.hasObject(By.text("Entrar")));
         screenshot("startupintro");
         assertTrue("Intro finishes without a click",ui.wait(Until.hasObject(By.text("Quem está assistindo?")),18000));
         assertFalse(ui.hasObject(By.desc("Abertura WhoVision, toque ou OK para pular")));

@@ -1,11 +1,9 @@
 package online.whovision.tv.nativeapp;
 
 import android.app.Activity;
-import android.app.Dialog;
 import android.app.UiModeManager;
 import android.content.Context;
 import android.content.res.Configuration;
-import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
@@ -13,10 +11,17 @@ import android.os.Looper;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
-import android.view.Window;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
-import android.widget.VideoView;
+import androidx.media3.common.AudioAttributes;
+import androidx.media3.common.C;
+import androidx.media3.common.MediaItem;
+import androidx.media3.common.PlaybackException;
+import androidx.media3.common.Player;
+import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.DefaultRenderersFactory;
+import androidx.media3.ui.AspectRatioFrameLayout;
+import androidx.media3.ui.PlayerView;
 
 /** Local opening from the supplied WhoVision animation. Never blocks authentication. */
 final class NativeStartupIntro {
@@ -24,8 +29,11 @@ final class NativeStartupIntro {
     private final Runnable completed;
     private final Handler main=new Handler(Looper.getMainLooper());
     private final Runnable deadline=this::finish;
-    private Dialog dialog;
-    private VideoView video;
+    private PlayerView video;
+    private ExoPlayer player;
+    private boolean firstFrame;
+    private boolean fullscreenAdded;
+    private long preparedAt;
     private boolean done;
     private int resourceId;
     NativeStartupIntro(Activity activity,Runnable completed){this.activity=activity;this.completed=completed;}
@@ -55,63 +63,78 @@ final class NativeStartupIntro {
         return resourceForLayout(width,height,television(activity));
     }
     int resourceId(){return resourceId;}
+    @androidx.media3.common.util.UnstableApi
     void show(){
         if(done||activity.isFinishing()){finish();return;}
         try{
-            dialog=new Dialog(activity,android.R.style.Theme_Material_NoActionBar_Fullscreen);
-            dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+            // Keep one Activity window: no second splash, dialog animation,
+            // status-bar relayout, or competing surface behind the intro.
             FrameLayout box=new FrameLayout(activity);
-            box.setBackgroundColor(0xff080810);
+            box.setBackgroundColor(0xff000000);
             box.setContentDescription("Abertura WhoVision, toque ou OK para pular");
             box.setFocusable(true);box.setFocusableInTouchMode(true);box.setClickable(true);
             box.setOnClickListener(v->finish());
-            resourceId=resourceForActivity(activity);
-            final boolean portrait=resourceId==R.raw.wv_startup_intro_portrait;
-            video=new VideoView(activity);
-            video.setFocusable(false);
-            video.setImportantForAccessibility(android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            if(Build.VERSION.SDK_INT>=26)video.setAudioFocusRequest(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT);
-            box.addView(video,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
-            // The new portrait source is framed vertically (540x1170) with the mark
-            // entirely inside the safe center; fill tall screens without
-            // stretching, affecting device orientation, or moving the UI.
-            if(portrait)box.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
-                if(video==null)return;
-                int w=r-l,h=b-t;if(w<=0||h<=0)return;
-                float scale=Math.max(w/540f,h/1170f);
-                int vw=(int)Math.ceil(540*scale),vh=(int)Math.ceil(1170*scale);
-                FrameLayout.LayoutParams params=(FrameLayout.LayoutParams)video.getLayoutParams();
-                if(params.width!=vw||params.height!=vh){params.width=vw;params.height=vh;video.setLayoutParams(params);}
-            });
-            video.setOnTouchListener((v,event)->{if(event.getAction()==MotionEvent.ACTION_UP)finish();return true;});
-            dialog.setContentView(box);
-            dialog.setOnDismissListener(d->finish());
-            dialog.setOnKeyListener((d,key,event)->{
-                if(key==KeyEvent.KEYCODE_BACK||key==KeyEvent.KEYCODE_DPAD_CENTER||key==KeyEvent.KEYCODE_ENTER||key==KeyEvent.KEYCODE_BUTTON_A){
+            box.setOnKeyListener((v,key,event)->{
+                if(key==KeyEvent.KEYCODE_DPAD_CENTER||key==KeyEvent.KEYCODE_ENTER||key==KeyEvent.KEYCODE_BUTTON_A){
                     if(event.getAction()==KeyEvent.ACTION_UP)finish();
                     return true;
                 }
                 return false;
             });
-            dialog.show();
-            Window window=dialog.getWindow();
-            if(window!=null){window.setLayout(WindowManager.LayoutParams.MATCH_PARENT,WindowManager.LayoutParams.MATCH_PARENT);window.setFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN,WindowManager.LayoutParams.FLAG_FULLSCREEN);}
+            resourceId=resourceForActivity(activity);
+            video=new PlayerView(activity);
+            video.setUseController(false);
+            video.setFocusable(false);
+            video.setImportantForAccessibility(android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            video.setShutterBackgroundColor(0xff000000);
+            // Media3's hardware SurfaceView and aspect-ratio layout own the
+            // video geometry; avoid the layout listener resizing VideoView
+            // repeatedly while its decoder is preparing.
+            video.setResizeMode(resourceId==R.raw.wv_startup_intro_portrait?
+                AspectRatioFrameLayout.RESIZE_MODE_ZOOM:AspectRatioFrameLayout.RESIZE_MODE_FIT);
+            video.setOnTouchListener((v,event)->{if(event.getAction()==MotionEvent.ACTION_UP)finish();return true;});
+            box.addView(video,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
+            fullscreenAdded=(activity.getWindow().getAttributes().flags&WindowManager.LayoutParams.FLAG_FULLSCREEN)==0;
+            if(fullscreenAdded)activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+            activity.setContentView(box);
             box.requestFocus();
-            video.setOnPreparedListener(player->{if(!done){player.setVolume(1f,1f);player.setLooping(false);video.start();}});
-            video.setOnCompletionListener(player->finish());
-            video.setOnErrorListener((player,what,extra)->{finish();return true;});
+            player=new ExoPlayer.Builder(activity,new DefaultRenderersFactory(activity).setEnableDecoderFallback(true)).build();
+            video.setPlayer(player);
+            player.setAudioAttributes(new AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),true);
+            player.addListener(new Player.Listener(){
+                @Override public void onRenderedFirstFrame(){
+                    firstFrame=true;
+                    android.util.Log.i("WhoVisionStartup","First intro frame ms="+(android.os.SystemClock.elapsedRealtime()-preparedAt));
+                }
+                @Override public void onPlaybackStateChanged(int state){if(state==Player.STATE_ENDED)finish();}
+                @Override public void onPlayerError(PlaybackException error){finish();}
+            });
+            player.setRepeatMode(Player.REPEAT_MODE_OFF);
             main.postDelayed(deadline,9000L);
-            video.setVideoURI(Uri.parse("android.resource://"+activity.getPackageName()+"/"+resourceId));
-            video.start();
+            player.setMediaItem(MediaItem.fromUri(Uri.parse("android.resource://"+activity.getPackageName()+"/"+resourceId)));
+            preparedAt=android.os.SystemClock.elapsedRealtime();
+            player.prepare();
+            player.play();
         }catch(RuntimeException e){finish();}
     }
-    int position(){return video==null?0:video.getCurrentPosition();}
-    boolean isPlaying(){return video!=null&&video.isPlaying();}
+    int position(){return player==null?0:(int)player.getCurrentPosition();}
+    boolean isPlaying(){return player!=null&&player.isPlaying();}
+    boolean hasFirstFrame(){return firstFrame;}
+    @androidx.media3.common.util.UnstableApi
     void finish(){
         if(done)return;done=true;
         main.removeCallbacks(deadline);
-        if(video!=null){try{video.stopPlayback();}catch(RuntimeException ignored){}video=null;}
-        if(dialog!=null){dialog.setOnDismissListener(null);try{dialog.dismiss();}catch(RuntimeException ignored){}dialog=null;}
+        if(video!=null){video.setPlayer(null);video=null;}
+        if(player!=null){
+            try{
+                androidx.media3.exoplayer.DecoderCounters counters=player.getVideoDecoderCounters();
+                if(counters!=null){counters.ensureUpdated();android.util.Log.i("WhoVisionStartup",
+                    "Intro frames rendered="+counters.renderedOutputBufferCount+" dropped="+counters.droppedBufferCount);}
+            }catch(RuntimeException ignored){}
+            try{player.release();}catch(RuntimeException ignored){}player=null;
+        }
+        if(fullscreenAdded)activity.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
         completed.run();
     }
 }
