@@ -474,15 +474,28 @@ public final class NativeUiSmokeTest {
         activity=(NativeMainActivity)instrumentation.startActivitySync(new Intent(target,NativeMainActivity.class)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TASK));
         assertTrue("Opening video is displayed",ui.wait(Until.hasObject(By.desc("Abertura WhoVision, toque ou OK para pular")),5000));
-        // Verify the packaged, offline asset, not a network URL.
-        android.media.MediaMetadataRetriever probe=new android.media.MediaMetadataRetriever();
-        try(android.content.res.AssetFileDescriptor f=target.getResources().openRawResourceFd(R.raw.wv_startup_intro)){
-            probe.setDataSource(f.getFileDescriptor(),f.getStartOffset(),f.getLength());
-            assertEquals("yes",probe.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO));
-            assertNotEquals("The opening clip must not contain an audio track","yes",probe.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO));
-            long duration=Long.parseLong(probe.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION));
-            assertTrue("Original ten-second duration",duration>=9900&&duration<=10100);
-        }finally{probe.release();}
+        // Each orientation uses a separately framed, silent offline asset.
+        int orientation=activity.getResources().getConfiguration().orientation;
+        int expectedResource=NativeStartupIntro.resourceForOrientation(orientation);
+        assertEquals(R.raw.wv_startup_intro_portrait,NativeStartupIntro.resourceForOrientation(Configuration.ORIENTATION_PORTRAIT));
+        assertEquals(R.raw.wv_startup_intro,NativeStartupIntro.resourceForOrientation(Configuration.ORIENTATION_LANDSCAPE));
+        instrumentation.runOnMainSync(()->{try{
+            java.lang.reflect.Field f=NativeMainActivity.class.getDeclaredField("startupIntro");f.setAccessible(true);
+            NativeStartupIntro intro=(NativeStartupIntro)f.get(activity);assertNotNull(intro);assertEquals(expectedResource,intro.resourceId());
+        }catch(ReflectiveOperationException e){throw new AssertionError(e);}});
+        for(int id:new int[]{R.raw.wv_startup_intro,R.raw.wv_startup_intro_portrait}){
+            android.media.MediaMetadataRetriever probe=new android.media.MediaMetadataRetriever();
+            try(android.content.res.AssetFileDescriptor f=target.getResources().openRawResourceFd(id)){
+                probe.setDataSource(f.getFileDescriptor(),f.getStartOffset(),f.getLength());
+                assertEquals("yes",probe.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO));
+                assertNotEquals("No audio track","yes",probe.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO));
+                long duration=Long.parseLong(probe.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION));
+                assertTrue("Original ten-second duration",duration>=9900&&duration<=10100);
+                int width=Integer.parseInt(probe.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH));
+                int height=Integer.parseInt(probe.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT));
+                assertEquals("Correct aspect ratio",id==R.raw.wv_startup_intro_portrait,height>width);
+            }finally{probe.release();}
+        }
         long started=android.os.SystemClock.elapsedRealtime(),deadline=started+6000;
         final int[] position={0};final boolean[] playing={false};
         while(android.os.SystemClock.elapsedRealtime()<deadline){
@@ -499,6 +512,7 @@ public final class NativeUiSmokeTest {
         screenshot("startup-intro");
         assertTrue("Intro finishes without a click",ui.wait(Until.hasObject(By.text("Quem está assistindo?")),18000));
         assertFalse(ui.hasObject(By.desc("Abertura WhoVision, toque ou OK para pular")));
+        assertEquals("Device orientation must not change",orientation,activity.getResources().getConfiguration().orientation);
         assertEquals(1,macOpens.get());assertNull(failure.get());
     }
     @Test public void premiumActivationShowsOnlyLoginAndMacAndPreservesDraft() throws Exception {
