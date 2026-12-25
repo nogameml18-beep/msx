@@ -2,6 +2,8 @@ package online.whovision.tv.nativeapp;
 
 import android.app.Activity;
 import android.app.Dialog;
+import android.app.UiModeManager;
+import android.content.Context;
 import android.content.res.Configuration;
 import android.media.AudioManager;
 import android.net.Uri;
@@ -27,8 +29,30 @@ final class NativeStartupIntro {
     private boolean done;
     private int resourceId;
     NativeStartupIntro(Activity activity,Runnable completed){this.activity=activity;this.completed=completed;}
-    static int resourceForOrientation(int orientation){
-        return orientation==Configuration.ORIENTATION_PORTRAIT?R.raw.wv_startup_intro_portrait:R.raw.wv_startup_intro;
+    static boolean television(Activity activity){
+        UiModeManager mode=(UiModeManager)activity.getSystemService(Context.UI_MODE_SERVICE);
+        return (mode!=null&&mode.getCurrentModeType()==Configuration.UI_MODE_TYPE_TELEVISION)
+            ||NativeDisplay.fire(Build.MANUFACTURER,Build.MODEL)
+            ||activity.getPackageManager().hasSystemFeature("android.software.leanback");
+    }
+    static int resourceForLayout(int width,int height,boolean television){
+        if(width<=0||height<=0)return television?R.raw.wv_startup_intro:R.raw.wv_startup_intro_portrait;
+        // Near-square windows (foldables/tablets) use the authored square
+        // composition. Landscape phones use the short horizontal clip;
+        // large TV screens use the separate 720p horizontal source.
+        float ratio=width/(float)height;
+        if(ratio>=0.84f&&ratio<=1.19f)return R.raw.wv_startup_intro_square;
+        if(width<height)return R.raw.wv_startup_intro_portrait;
+        return television?R.raw.wv_startup_intro:R.raw.wv_startup_intro_short_landscape;
+    }
+    static int resourceForActivity(Activity activity){
+        Configuration config=activity.getResources().getConfiguration();
+        int width=config.screenWidthDp,height=config.screenHeightDp;
+        if(width<=0||height<=0){
+            android.util.DisplayMetrics display=activity.getResources().getDisplayMetrics();
+            width=display.widthPixels;height=display.heightPixels;
+        }
+        return resourceForLayout(width,height,television(activity));
     }
     int resourceId(){return resourceId;}
     void show(){
@@ -41,14 +65,14 @@ final class NativeStartupIntro {
             box.setContentDescription("Abertura WhoVision, toque ou OK para pular");
             box.setFocusable(true);box.setFocusableInTouchMode(true);box.setClickable(true);
             box.setOnClickListener(v->finish());
-            resourceId=resourceForOrientation(activity.getResources().getConfiguration().orientation);
+            resourceId=resourceForActivity(activity);
             final boolean portrait=resourceId==R.raw.wv_startup_intro_portrait;
             video=new VideoView(activity);
             video.setFocusable(false);
             video.setImportantForAccessibility(android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             if(Build.VERSION.SDK_INT>=26)video.setAudioFocusRequest(AudioManager.AUDIOFOCUS_NONE);
             box.addView(video,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
-            // Portrait is authored vertically (540x1170) with the mark
+            // The new portrait source is framed vertically (540x1170) with the mark
             // entirely inside the safe center; fill tall screens without
             // stretching, affecting device orientation, or moving the UI.
             if(portrait)box.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
@@ -76,7 +100,7 @@ final class NativeStartupIntro {
             video.setOnPreparedListener(player->{if(!done){player.setVolume(0f,0f);player.setLooping(false);video.start();}});
             video.setOnCompletionListener(player->finish());
             video.setOnErrorListener((player,what,extra)->{finish();return true;});
-            main.postDelayed(deadline,12000L);
+            main.postDelayed(deadline,9000L);
             video.setVideoURI(Uri.parse("android.resource://"+activity.getPackageName()+"/"+resourceId));
             video.start();
         }catch(RuntimeException e){finish();}
