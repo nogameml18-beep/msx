@@ -135,16 +135,15 @@ public final class NativeMainActivity extends Activity {
     private final int heroWatchId=View.generateViewId(),heroInfoId=View.generateViewId(),heroHeartId=View.generateViewId();
     private final int[] heroDotIds=new int[12];private int activeNavId=View.NO_ID;
     {for(int i=0;i<heroDotIds.length;i++)heroDotIds[i]=View.generateViewId();}
-    private TextView clockView,titleClockView,activationClockView;
+    private TextView clockView,titleClockView;
     private final Runnable clockTick=new Runnable(){public void run(){refreshClock();}};
     private void refreshClock(){
         main.removeCallbacks(clockTick);
         String label=clockLabel();
         if(clockView!=null)clockView.setText(label);
         if(titleClockView!=null)titleClockView.setText(label);
-        if(activationClockView!=null)activationClockView.setText(label);
         // Align to the next local minute, without touching the login fields.
-        if(foreground&&!isFinishing()&&(session!=null||activationClockView!=null))
+        if(foreground&&!isFinishing()&&session!=null)
             main.postDelayed(clockTick,60000L-System.currentTimeMillis()%60000L+50L);
     }
     private String clockLabel(){
@@ -235,7 +234,7 @@ public final class NativeMainActivity extends Activity {
     private LinearLayout linear(int direction){LinearLayout l=new LinearLayout(this);l.setOrientation(direction);return l;}
     private void gap(LinearLayout l,int height){View g=new View(this);l.addView(g,new LinearLayout.LayoutParams(1,dp(height)));}
     private void padding(View v,int n){v.setPadding(dp(n),dp(n),dp(n),dp(n));}
-    private void buildRoot(){main.removeCallbacks(clockTick);activationClockView=null;clockView=null;titleClockView=null;stopLivePages();releaseEmbeddedPreview();liveMiniPlayer=null;liveMiniStatus=null;liveMiniLogo=null;liveMiniFavorite=null;root=linear(LinearLayout.VERTICAL);root.setBackgroundColor(BG);
+    private void buildRoot(){main.removeCallbacks(clockTick);clockView=null;titleClockView=null;stopLivePages();releaseEmbeddedPreview();liveMiniPlayer=null;liveMiniStatus=null;liveMiniLogo=null;liveMiniFavorite=null;root=linear(LinearLayout.VERTICAL);root.setBackgroundColor(BG);
         // Home: arte do hero encosta no topo (só o inset da status
         // bar); o header flutua SOBRE a arte, sem empurrá-la.
         boolean homeHero=session!=null&&"home".equals(tab)&&!profilePickerVisible&&!entryVisible;
@@ -267,110 +266,123 @@ public final class NativeMainActivity extends Activity {
         else v.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
         return v;
     }
-    private TextView fieldLabel(String value){
-        TextView v=text(value.toUpperCase(java.util.Locale.forLanguageTag("pt-BR")),11,PURPLE,true);
-        if(Build.VERSION.SDK_INT>=21)v.setLetterSpacing(0.18f);
-        v.setPadding(dp(4),0,0,dp(6));return v;
+    private void loginFeedback(String value){
+        if(message==null)return;
+        message.setText(value==null?"":value);
+        message.setContentDescription(value);
+        message.setVisibility(TextUtils.isEmpty(value)?View.GONE:View.VISIBLE);
     }
-    private TextView footerLink(String title,Runnable click){
-        TextView v=text(title,12,0xff8d84a8,false);v.setGravity(Gravity.CENTER);
-        v.setPadding(dp(10),dp(12),dp(10),dp(12));v.setFocusable(true);
-        StateListDrawable bgd=new StateListDrawable();
-        bgd.addState(new int[]{android.R.attr.state_focused},bg(0x66422668,PURPLE,10));
-        bgd.addState(new int[]{},bg(0x00000000,0,10));v.setBackground(bgd);
-        if(tv)v.setFocusableInTouchMode(true);
-        v.setOnClickListener(x->click.run());return v;
+    // Background polling is invisible in the clean login. Only actionable
+    // account problems or an explicit login attempt merit a short message.
+    private String actionableActivation(String state){
+        if(state==null)return "";
+        if(state.startsWith("Licença vencida"))return "Licença vencida. Solicite a renovação.";
+        if(state.startsWith("Dispositivo bloqueado"))return "Dispositivo bloqueado.";
+        if(state.startsWith("Código inválido"))return "Código inválido ou expirado.";
+        return "";
     }
     private void showActivation(String state){
         closeSearch();stopEntrySync();profileChoiceEpoch++;profileChoosing=false;profileRetryId="";authenticatedWaitVisible=false;activationVisible=true;profilePickerVisible=false;tv=isTv();scheduleActivationPoll(ACTIVATION_POLL_MS);buildRoot();
-        root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{0xff1d1034,0xff110d1c,BG}));
-        ScrollView scroll=hiddenScroll();scroll.setFillViewport(true);scroll.setVerticalScrollBarEnabled(false);
-        LinearLayout box=linear(LinearLayout.VERTICAL);box.setPadding(dp(10),dp(20),dp(10),dp(18));scroll.addView(box,new ViewGroup.LayoutParams(-1,-2));
-        root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        root.setBackgroundColor(0xff080810);
         boolean wide=tv||widthDp()>=720;
-        LinearLayout top=linear(LinearLayout.HORIZONTAL);top.setGravity(Gravity.CENTER_VERTICAL);
-        TextView logo=text("WhoVision",wide?44:widthDp()<350?30:34,WHITE,true);
+        boolean compact=getResources().getConfiguration().screenHeightDp<470;
+        FrameLayout stage=new FrameLayout(this);
+        root.addView(stage,new LinearLayout.LayoutParams(-1,0,1));
+        NativeLoginAmbience ambience=new NativeLoginAmbience(this,!playbackPrefs().enabled("performance"));
+        stage.addView(ambience,new FrameLayout.LayoutParams(-1,-1));
+        ScrollView scroll=hiddenScroll();scroll.setFillViewport(true);
+        stage.addView(scroll,new FrameLayout.LayoutParams(-1,-1));
+        LinearLayout box=linear(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER);box.setPadding(dp(8),dp(compact?6:20),dp(8),dp(compact?6:20));
+        scroll.addView(box,new ScrollView.LayoutParams(-1,-2));
+
+        TextView logo=text("WhoVision",wide?46:widthDp()<350?33:40,WHITE,true);
         SpannableString mark=new SpannableString("WhoVision");
         mark.setSpan(new ForegroundColorSpan(WHITE),0,3,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        mark.setSpan(new ForegroundColorSpan(PURPLE),3,9,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        logo.setText(mark);logo.setTypeface(Typeface.create("sans-serif-black",Typeface.BOLD_ITALIC));logo.setIncludeFontPadding(false);logo.setSingleLine(true);
-        top.addView(logo,new LinearLayout.LayoutParams(0,-2,1));
-        activationClockView=text(clockLabel(),18,0xffe6d5ff,true);activationClockView.setMaxLines(2);activationClockView.setGravity(Gravity.END);activationClockView.setContentDescription("Relógio e data da ativação");top.addView(activationClockView);refreshClock();
-        box.addView(top);gap(box,18);
-        LinearLayout sides=linear(wide?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);
-        LinearLayout intro=linear(LinearLayout.VERTICAL);intro.addView(text("Vincule sua lista",wide?30:24,WHITE,true));gap(intro,12);
-        LinearLayout instructions=linear(LinearLayout.HORIZONTAL);instructions.setGravity(Gravity.CENTER_VERTICAL);
-        NativePortalQr qr=new NativePortalQr(this);
-        instructions.addView(qr,new LinearLayout.LayoutParams(dp(wide?112:82),dp(wide?112:82)));
-        LinearLayout steps=linear(LinearLayout.VERTICAL);String[] lines={"Confira o MAC exibido abaixo.","No portal, vincule uma lista a esse MAC.","Volte aqui para verificar o acesso."};
-        for(int n=0;n<lines.length;n++){LinearLayout line=linear(LinearLayout.HORIZONTAL);line.setGravity(Gravity.CENTER_VERTICAL);
-            TextView count=text(String.valueOf(n+1),13,PURPLE,true);count.setGravity(Gravity.CENTER);count.setBackground(bg(0x00000000,0xff8261a8,99));
-            line.addView(count,new LinearLayout.LayoutParams(dp(24),dp(24)));
-            TextView label=text(lines[n],wide?16:13,WHITE,false);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);lp.leftMargin=dp(7);line.addView(label,lp);
-            steps.addView(line);if(n<lines.length-1)gap(steps,6);
-        }
-        LinearLayout.LayoutParams isp=new LinearLayout.LayoutParams(0,-2,1);isp.leftMargin=dp(12);instructions.addView(steps,isp);intro.addView(instructions);
-        sides.addView(intro,wide?new LinearLayout.LayoutParams(0,-2,1):new LinearLayout.LayoutParams(-1,-2));
+        mark.setSpan(new ForegroundColorSpan(0xffb680ff),3,9,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        logo.setText(mark);logo.setTypeface(Typeface.create("sans-serif-black",Typeface.BOLD_ITALIC));
+        logo.setGravity(Gravity.CENTER);logo.setIncludeFontPadding(false);logo.setSingleLine(true);
+        box.addView(logo,new LinearLayout.LayoutParams(-1,-2));gap(box,compact?12:32);
+
+        int formWidth=Math.max(dp(190),Math.min(dp(wide?460:400),dp(widthDp()-2*contentPad()-28)));
+        int fieldHeight=dp(compact?44:54);
         LinearLayout form=linear(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams fp=wide?new LinearLayout.LayoutParams(0,-2,1):new LinearLayout.LayoutParams(-1,-2);
-        if(wide)fp.leftMargin=dp(24);else fp.topMargin=dp(24);sides.addView(form,fp);box.addView(sides);
+        box.addView(form,new LinearLayout.LayoutParams(formWidth,-2));
         EditText provider=loginField("Provedor ou código",false),username=loginField("Usuário",false),password=loginField("Senha",true);
         provider.setContentDescription("Provedor ou código do provedor");username.setContentDescription("Usuário da lista");password.setContentDescription("Senha da lista");
-        form.addView(fieldLabel("Provedor"));form.addView(provider,new LinearLayout.LayoutParams(-1,dp(48)));gap(form,12);
-        form.addView(fieldLabel("Usuário"));form.addView(username,new LinearLayout.LayoutParams(-1,dp(48)));gap(form,12);
-        form.addView(fieldLabel("Senha"));LinearLayout secret=linear(LinearLayout.HORIZONTAL);
-        secret.addView(password,new LinearLayout.LayoutParams(0,dp(48),1));
+        form.addView(provider,new LinearLayout.LayoutParams(-1,fieldHeight));gap(form,compact?7:12);
+        form.addView(username,new LinearLayout.LayoutParams(-1,fieldHeight));gap(form,compact?7:12);
+        LinearLayout secret=linear(LinearLayout.HORIZONTAL);
+        secret.addView(password,new LinearLayout.LayoutParams(0,fieldHeight,1));
+        final Button[] eyeRef=new Button[1];
         Button eye=button("Mostrar",false,()->{
             boolean hidden=(password.getInputType()&android.text.InputType.TYPE_MASK_VARIATION)==android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD;
             password.setInputType(android.text.InputType.TYPE_CLASS_TEXT|(hidden?android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD:android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD));
-            password.setSelection(password.getText().length());});
-        eye.setContentDescription("Mostrar ou ocultar senha");LinearLayout.LayoutParams ep=new LinearLayout.LayoutParams(dp(74),dp(48));ep.leftMargin=dp(6);secret.addView(eye,ep);form.addView(secret);gap(form,12);
+            eyeRef[0].setText(hidden?"Ocultar":"Mostrar");password.setSelection(password.getText().length());});
+        eyeRef[0]=eye;eye.setContentDescription("Mostrar ou ocultar senha");
+        LinearLayout.LayoutParams ep=new LinearLayout.LayoutParams(dp(76),fieldHeight);ep.leftMargin=dp(6);secret.addView(eye,ep);form.addView(secret);gap(form,compact?9:18);
         Button[] submitRef=new Button[1];Button submit=button("Entrar",true,()->providerLogin(provider,username,password,submitRef[0]));submitRef[0]=submit;
-        submit.setTextSize(16);form.addView(submit,new LinearLayout.LayoutParams(-1,dp(52)));gap(form,8);
-        message=text(state,14,0xffe3d0ff,false);message.setLineSpacing(0,1.2f);form.addView(message);
-        gap(box,wide?26:18);
-        TextView macText=text(mac.isEmpty()?"MAC indisponível":"MAC:  "+mac,widthDp()<350?14:17,WHITE,true);
-        macText.setGravity(Gravity.CENTER);macText.setTypeface(Typeface.MONOSPACE,Typeface.BOLD);macText.setContentDescription("MAC fixo deste aparelho: "+mac+". Toque para copiar.");
-        macText.setFocusable(true);macText.setClickable(true);macText.setPadding(dp(8),dp(10),dp(8),dp(10));
+        StateListDrawable actionBg=new StateListDrawable();
+        GradientDrawable focused=bg(0xff8955db,WHITE,14);focused.setStroke(dp(3),WHITE);
+        actionBg.addState(new int[]{android.R.attr.state_focused},focused);
+        actionBg.addState(new int[]{android.R.attr.state_pressed},bg(0xff8955db,0xffbd9aff,14));
+        GradientDrawable normal=new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,new int[]{0xff632bd3,0xff8c42e8});normal.setCornerRadius(dp(14));
+        actionBg.addState(new int[]{},normal);submit.setBackground(actionBg);
+        submit.setTextSize(17);form.addView(submit,new LinearLayout.LayoutParams(-1,dp(compact?46:54)));
+        message=text("",13,0xffe3d0ff,false);message.setGravity(Gravity.CENTER);message.setPadding(0,dp(8),0,0);message.setMaxLines(3);message.setEllipsize(TextUtils.TruncateAt.END);
+        message.setOnClickListener(v->{if(message!=null&&!TextUtils.isEmpty(message.getText()))new AlertDialog.Builder(this).setTitle("Conexão").setMessage(message.getText()).setPositiveButton("Voltar",null).show();});
+        form.addView(message);loginFeedback(actionableActivation(state));
+
+        gap(box,compact?8:24);
+        TextView macText=text(mac.isEmpty()?"MAC indisponível":"MAC:  "+mac,widthDp()<350?12:14,0xffb3acc7,true);
+        macText.setGravity(Gravity.CENTER);macText.setTypeface(Typeface.MONOSPACE,Typeface.NORMAL);
+        macText.setContentDescription("MAC fixo deste aparelho: "+mac+". Toque para copiar; mantenha pressionado para opções de acesso.");
+        macText.setFocusable(true);macText.setClickable(true);if(tv)macText.setFocusableInTouchMode(true);
+        macText.setBackground(cardBg());macText.setPadding(dp(8),dp(8),dp(8),dp(8));
         macText.setOnClickListener(v->{android.content.ClipboardManager clip=(android.content.ClipboardManager)getSystemService(Context.CLIPBOARD_SERVICE);
             if(clip!=null){clip.setPrimaryClip(android.content.ClipData.newPlainText("MAC WhoVision",mac));Toast.makeText(this,"MAC copiado",Toast.LENGTH_SHORT).show();}});
-        box.addView(macText);gap(box,8);
-        LinearLayout footer=linear(LinearLayout.HORIZONTAL);
-        Button macPassword=button("Senha do MAC",false,()->new AlertDialog.Builder(this).setTitle("Senha do MAC")
-            .setMessage("Esta senha protege alterações no painel. Não é necessária para abrir o aparelho. A senha atual não pode ser exibida.").setPositiveButton("Voltar",null).show());
-        footer.addView(macPassword,new LinearLayout.LayoutParams(0,dp(48),1));
-        Button retry=button("Tentar novamente",false,()->connect(true));
-        LinearLayout.LayoutParams rp=new LinearLayout.LayoutParams(0,dp(48),1);rp.leftMargin=dp(8);footer.addView(retry,rp);box.addView(footer);
-        TextView recovery=footerLink("Recuperar acesso",this::recoveryRestoreDialog);recovery.setGravity(Gravity.CENTER);box.addView(recovery);
-        provider.setId(View.generateViewId());username.setId(View.generateViewId());password.setId(View.generateViewId());eye.setId(View.generateViewId());submit.setId(View.generateViewId());macText.setId(View.generateViewId());macPassword.setId(View.generateViewId());retry.setId(View.generateViewId());recovery.setId(View.generateViewId());
-        provider.setNextFocusDownId(username.getId());username.setNextFocusDownId(password.getId());password.setNextFocusRightId(eye.getId());password.setNextFocusDownId(submit.getId());eye.setNextFocusDownId(submit.getId());submit.setNextFocusDownId(macText.getId());macText.setNextFocusDownId(macPassword.getId());macPassword.setNextFocusRightId(retry.getId());retry.setNextFocusDownId(recovery.getId());
+        macText.setOnLongClickListener(v->{showLoginAccessOptions();return true;});
+        box.addView(macText,new LinearLayout.LayoutParams(formWidth,-2));
+        provider.setId(View.generateViewId());username.setId(View.generateViewId());password.setId(View.generateViewId());eye.setId(View.generateViewId());submit.setId(View.generateViewId());macText.setId(View.generateViewId());
+        provider.setNextFocusDownId(username.getId());username.setNextFocusUpId(provider.getId());username.setNextFocusDownId(password.getId());password.setNextFocusUpId(username.getId());password.setNextFocusRightId(eye.getId());eye.setNextFocusLeftId(password.getId());password.setNextFocusDownId(submit.getId());eye.setNextFocusDownId(submit.getId());submit.setNextFocusUpId(password.getId());submit.setNextFocusDownId(macText.getId());macText.setNextFocusUpId(submit.getId());
         provider.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_NEXT);username.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_NEXT);password.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
         password.setOnEditorActionListener((v,action,event)->{if(action==android.view.inputmethod.EditorInfo.IME_ACTION_DONE){submit.performClick();return true;}return false;});
         if(tv)provider.requestFocus();
+    }
+    // Recovery and explicit re-entry remain available without cluttering
+    // the screen or silently overriding a user's intentional logout.
+    private void showLoginAccessOptions(){
+        new AlertDialog.Builder(this).setTitle("Opções de acesso")
+            .setItems(new String[]{"Verificar vínculo","Recuperar acesso","Senha do MAC"},(dialog,index)->{
+                if(index==0)connect(true);
+                else if(index==1)recoveryRestoreDialog();
+                else new AlertDialog.Builder(this).setTitle("Senha do MAC")
+                    .setMessage("Esta senha protege alterações no painel. Não é necessária para abrir o aparelho. A senha atual não pode ser exibida.").setPositiveButton("Voltar",null).show();
+            }).setNegativeButton("Voltar",null).show();
     }
     private void providerLogin(EditText provider,EditText username,EditText password,Button submit){
         if(busy||session!=null)return;
         String code=provider.getText().toString().trim();
         String user=username.getText().toString().trim();
         String pass=password.getText().toString();
-        if(code.isEmpty()){message.setText("Informe o código do provedor ou o DNS da sua lista.");provider.requestFocus();return;}
-        if(user.trim().isEmpty()){message.setText("Informe o usuário da sua lista.");username.requestFocus();return;}
-        if(pass.isEmpty()){message.setText("Informe a senha da sua lista.");password.requestFocus();return;}
+        if(code.isEmpty()){loginFeedback("Informe o código do provedor ou o DNS da sua lista.");provider.requestFocus();return;}
+        if(user.trim().isEmpty()){loginFeedback("Informe o usuário da sua lista.");username.requestFocus();return;}
+        if(pass.isEmpty()){loginFeedback("Informe a senha da sua lista.");password.requestFocus();return;}
         // Re-mask on submit: preserving the value is not displaying it.
         password.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
         store.resume();busy=true;submit.setEnabled(false);submit.setText("Conectando…");
-        message.setText("Etapa: verificando servidores do provedor…");
+        loginFeedback("Conectando…");
         final int mark=++generation;
         io.submit(()->{
             try{
                 String token=api.providerLogin(mac,code,user,pass,
-                    stage->main.post(()->{if(mark==generation&&message!=null)message.setText(stage);}));
+                    stage->main.post(()->{if(mark==generation&&message!=null)loginFeedback("Conectando…");}));
                 if(mark!=generation||isFinishing())return;
                 store.save(token);rememberInstallation(token);
                 main.post(()->{
                     if(mark!=generation||isFinishing())return;
                     password.setText("");busy=false;store.resume();
-                    message.setText("Lista encontrada! Carregando…");connect(true);
+                    loginFeedback("Lista encontrada! Carregando…");connect(true);
                 });
             }catch(Exception e){
                 NativeParity.LoginFailure failure=e instanceof NativeApi.ApiError
@@ -381,7 +393,7 @@ public final class NativeMainActivity extends Activity {
                     busy=false;submit.setEnabled(true);submit.setText("Tentar novamente");
                     if(failure.clearPassword)password.setText("");
                     password.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
-                    message.setText(failure.message);
+                    loginFeedback(failure.message);
                     if("provider".equals(failure.focus))provider.requestFocus();
                     else if("username".equals(failure.focus))username.requestFocus();
                     else if("password".equals(failure.focus))password.requestFocus();
@@ -417,7 +429,7 @@ public final class NativeMainActivity extends Activity {
     private void connect(boolean explicit){connect(explicit,false);}
     private void connect(boolean explicit,boolean quiet){
         if(busy)return;if(explicit)store.resume();else if(store.paused())return;
-        final int mark=++generation;busy=true;if(message!=null&&!quiet)message.setText("Confirmando licença e lista…");
+        final int mark=++generation;busy=true;if(message!=null&&!quiet&&(explicit||authenticatedWaitVisible))loginFeedback("Confirmando acesso…");
         io.submit(()->{try{
             NativeApi.Session s;String cached=store.read();String proof=store.installationProof();
             boolean opened=false;
@@ -446,7 +458,7 @@ public final class NativeMainActivity extends Activity {
             main.post(()->{if(mark!=generation||isFinishing())return;busy=false;session=null;
                 if(waiting){if(!authenticatedWaitVisible)showAuthenticatedWait(state);else if(message!=null)message.setText(state);}
                 else if(authenticatedWaitVisible||!activationVisible||message==null){images.clear();showActivation(state);}
-                else message.setText(state);
+                else if(explicit||!actionableActivation(state).isEmpty())loginFeedback(explicit&&actionableActivation(state).isEmpty()?"Não foi possível conectar. Confira o login.":actionableActivation(state));
                 main.removeCallbacks(activationPoll);
                 if(retry){activationRetryAt=android.os.SystemClock.elapsedRealtime()+nextDelay;scheduleActivationPoll(nextDelay);}
             });
