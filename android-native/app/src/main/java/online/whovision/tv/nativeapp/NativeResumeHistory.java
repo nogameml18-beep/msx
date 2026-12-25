@@ -105,7 +105,7 @@ final class NativeResumeHistory {
             String title=copy.optString("title",copy.optString("series_name",copy.optString("series_title")));
             if(!title.trim().isEmpty())copy.put("name",title);
         }
-        return copy;
+        return NativeVodGroups.copyVerifiedFields(item,copy);
     }
     static JSONObject reportedItem(NativeApi.Session session,JSONObject original,JSONObject report)throws Exception {
         JSONObject actual=playbackItem(report);
@@ -122,7 +122,7 @@ final class NativeResumeHistory {
             if(prior.optBoolean("adult"))actual.put("adult",true);
         }
         NativeProfiles.ref(session,actual);
-        return actual;
+        return NativeVodGroups.keepPlaybackGroup(original,report,actual);
     }
     Entry record(NativeApi.Session s,String profile,NativeProfiles cloud,JSONObject item,long position,long duration){
         if(!scope(s,cloud)||!cloud.names.containsKey(profile)||item==null||position<3000
@@ -180,6 +180,7 @@ final class NativeResumeHistory {
                     result.put(k,localItem.get(k));
             }
             if(localItem.optBoolean("adult"))result.put("adult",true);
+            NativeVodGroups.copyVerifiedFields(localItem,result);
             if(!result.optString("name").trim().isEmpty())result.put("_locally_played",true);
             return result;
         }catch(Exception ignored){return cloudItem;}
@@ -213,7 +214,7 @@ final class NativeResumeHistory {
                 if(allowed(s,merged))result.put(merged);
             }catch(IOException invalid){/* no invalid reference in a resume rail */}
         }
-        return result;
+        return NativeVodGroups.distinctGroups(result);
     }
     long resume(NativeApi.Session s,String profile,NativeProfiles cloud,JSONObject item)throws IOException{
         if(!scope(s,cloud)||!cloud.names.containsKey(profile)||!allowed(s,item))return 0;

@@ -52,7 +52,8 @@ public final class NativeMainActivity extends Activity {
     private final ExecutorService visibleDetailsIo=Executors.newFixedThreadPool(2);
     private final ExecutorService artworkIo=Executors.newFixedThreadPool(4);private final android.util.LruCache<String,java.util.List<String>> fallbackArt=new android.util.LruCache<>(256);private final java.util.Map<String,Long> artAttempt=new java.util.HashMap<>();private final java.util.Map<String,Integer> artRetries=new java.util.HashMap<>();private final java.util.Map<String,java.util.List<Runnable>> artWaiters=new java.util.HashMap<>();
     private final ExecutorService homeIo=Executors.newFixedThreadPool(2);
-    private int homeRefreshAttempts=0;private Runnable homeRetry;private ScrollView pendingHomeScroll;private int pendingHomeOffset;private final java.util.Set<String> continueTried=new java.util.HashSet<>();
+    private int homeRefreshAttempts=0;private Runnable homeRetry;
+    private Runnable groupedRetry;private String groupedRetryScope="";private int groupedRetryAttempts;private ScrollView pendingHomeScroll;private int pendingHomeOffset;private final java.util.Set<String> continueTried=new java.util.HashSet<>();
     private final java.util.Map<String,JSONObject> continueEnriched=new java.util.HashMap<>();
     // Catalog gets its own pool: a slow home/profile/settings call on the
     // shared single thread used to queue Filmes/Séries behind it with no
@@ -76,13 +77,13 @@ public final class NativeMainActivity extends Activity {
     private final java.util.concurrent.ConcurrentHashMap<String,FutureTask<JSONObject>> vodFlights=new java.util.concurrent.ConcurrentHashMap<>();
     private volatile long catalogScopeEpoch;
     private String catalogScope(){return session==null?"":NativeArtwork.identity(session.code,profile,session.playlist,session.mode,session.revision,session.parentalUnlocked()?"u":"f",String.valueOf(catalogScopeEpoch));}
-    private void clearCatalogCache(){homeRefreshAttempts=0;pendingHomeScroll=null;pendingHomeOffset=0;if(homeRetry!=null){main.removeCallbacks(homeRetry);homeRetry=null;}stopLivePages();fallbackArt.evictAll();artAttempt.clear();artRetries.clear();artWaiters.clear();pages.evictAll();pageTimes.evictAll();catalogScopeEpoch++;if(images!=null&&session!=null)images.scope(artScope(session));cachedHome=null;cachedHomeAt=0;catalogTotal=-1;cacheCreated=System.currentTimeMillis();}
+    private void clearCatalogCache(){cancelGroupedRetry();homeRefreshAttempts=0;pendingHomeScroll=null;pendingHomeOffset=0;if(homeRetry!=null){main.removeCallbacks(homeRetry);homeRetry=null;}stopLivePages();fallbackArt.evictAll();artAttempt.clear();artRetries.clear();artWaiters.clear();pages.evictAll();pageTimes.evictAll();catalogScopeEpoch++;if(images!=null&&session!=null)images.scope(artScope(session));cachedHome=null;cachedHomeAt=0;catalogTotal=-1;cacheCreated=System.currentTimeMillis();}
     private void putPage(String key,JSONObject page){pages.put(key,page);pageTimes.put(key,System.currentTimeMillis());}
     // First page + categories survive relaunch (same revision/profile/
     // parental scope only) so Filmes/Séries/Ao vivo open instantly and
     // then refresh; purged on logout/session loss. Never adult-filtered
     // content beyond what the server already sent for this scope.
-    private String diskKey(String family){return session==null?"":NativeArtwork.identity(family,session.code,session.revision,session.playlist,session.mode,profile,session.parentalUnlocked()?"u":"f");}
+    private String diskKey(String family){return session==null?"":NativeArtwork.identity(("home".equals(family)||"movie".equals(family)||"series".equals(family))?"vod-groups-v1:"+family:family,session.code,session.revision,session.playlist,session.mode,profile,session.parentalUnlocked()?"u":"f");}
     private void persistFirstPage(String family,JSONObject page){
         try{if(session==null||session.parentalUnlocked())return;String raw=page.toString();if(raw.length()>524288)return;
             getSharedPreferences("wv_catalog_cache",MODE_PRIVATE).edit().putString(diskKey(family),raw).apply();
@@ -1444,7 +1445,7 @@ public final class NativeMainActivity extends Activity {
         final NativeApi.Session owner;final String pid,historyKey;final boolean unlocked;
         final Dialog dialog=new Dialog(NativeMainActivity.this);
         final NativeSearchState state=new NativeSearchState();
-        final Future<?>[] tasks=new Future<?>[3];final boolean[] fetching=new boolean[3];
+        final Future<?>[] tasks=new Future<?>[3];final boolean[] fetching=new boolean[3];final int[] groupRetries=new int[3];
         final LinearLayout[] sections=new LinearLayout[3];final Button[] filters=new Button[4];
         LinearLayout surface,body,recentBox;HorizontalScrollView filterRail;ScrollView scroll;
         EditText input;TextView status;Runnable debounce;int selected=-1;boolean closed,started;
@@ -1506,7 +1507,7 @@ public final class NativeMainActivity extends Activity {
         }
         void cancel(){
             if(debounce!=null)main.removeCallbacks(debounce);debounce=null;
-            for(int i=0;i<3;i++){if(tasks[i]!=null)tasks[i].cancel(true);tasks[i]=null;fetching[i]=false;}searchIo.purge();
+            for(int i=0;i<3;i++){if(tasks[i]!=null)tasks[i].cancel(true);tasks[i]=null;fetching[i]=false;groupRetries[i]=0;}searchIo.purge();
         }
         void showRecent(){
             recentBox.removeAllViews();recentBox.setVisibility(View.VISIBLE);JSONArray list=history();
@@ -1541,7 +1542,12 @@ public final class NativeMainActivity extends Activity {
             tasks[i]=searchIo.submit(()->{try{
                 JSONObject page=api.searchPage(owner,NativeSearchState.KINDS[i],term,cursor);
                 main.post(()->{if(!valid()||!state.active(mark))return;fetching[i]=false;tasks[i]=null;
-                    if(state.accept(mark,i,cursor,page)){updateFilters();paint(i);updateStatus();}});
+                    if(state.accept(mark,i,cursor,page)){updateFilters();paint(i);updateStatus();
+                        if(state.groupPending(i)&&groupRetries[i]<5){
+                            long[] delays={2000,3500,6000,10000,15000};long wait=delays[groupRetries[i]++];
+                            main.postDelayed(()->{if(valid()&&state.active(mark)&&state.groupPending(i))fetch(i,null,mark);},wait);
+                        }
+                    }});
             }catch(Exception e){main.post(()->{if(!valid()||!state.active(mark))return;fetching[i]=false;tasks[i]=null;
                 if(e instanceof NativeApi.ApiError){NativeApi.ApiError apiError=(NativeApi.ApiError)e;
                     if(apiError.revisionConflict()||apiError.status==401||apiError.status==403){dialog.dismiss();recoverRevision();return;}}
@@ -1563,6 +1569,7 @@ public final class NativeMainActivity extends Activity {
             }
             section.setVisibility(View.VISIBLE);gap(section,13);
             section.addView(text(NativeSearchState.LABELS[i].toUpperCase(java.util.Locale.forLanguageTag("pt-BR")),14,MUTED,true));gap(section,9);
+            if(state.groupPending(i))section.addView(text("Organizando versões…",13,MUTED,false));
             if(count==0&&!state.failed(i)){section.addView(text("Nenhum resultado nesta categoria.",14,MUTED,false));}
             int visible=selected==-1?Math.min(count,i==0?5:12):count;
             if(i==0){
@@ -1629,7 +1636,7 @@ public final class NativeMainActivity extends Activity {
             });}catch(Exception e){main.post(()->{if(session==s)Toast.makeText(this,"Não foi possível sincronizar o perfil.",Toast.LENGTH_LONG).show();});}});
     }
     private String collectionKey(JSONObject item){
-        return item.optString("kind")+":"+NativeApi.homeIdentity(item)+":"+item.optInt("seq",0);
+        return NativeVodGroups.rawIdentity(item);
     }
     /** Borrow real name/art for bare profile references: home payload
      *  first, then the bounded metadata cache. Nothing is invented. */
@@ -1643,13 +1650,16 @@ public final class NativeMainActivity extends Activity {
                     for(int j=0;j<items.length()&&known==null;j++){JSONObject candidate=items.optJSONObject(j);
                         if(candidate!=null&&sameTitle(item,candidate))known=candidate;}}}
             if(known==null){out.put(item);continue;}
-            try{JSONObject merged=new JSONObject(known.toString());
-                for(String field:new String[]{"kind","seq","id","category","series_id","season","episode","_position","_duration","group","category_name"})
-                    if(item.has(field))merged.put(field,item.opt(field));
-                if(merged.optString("name").trim().isEmpty())merged.put("name",item.optString("name"));
+            try{JSONObject merged=new JSONObject(item.toString());
+                // A canonical work can supply display metadata, never the
+                // representative's token, seq, category, ID or episode grant.
+                for(String field:new String[]{"name","title","year","group","category_name","thumb","poster_thumb","poster_url","poster","logo","cover","tmdb_poster","backdrop_thumb","backdrop_url","backdrop","tmdb_backdrop","snapshot_logo","snapshot_backdrop"})
+                    if(merged.optString(field).trim().isEmpty()&&known.has(field)&&!known.isNull(field))merged.put(field,known.opt(field));
+                if(known.optBoolean("adult"))merged.put("adult",true);
+                NativeVodGroups.copyVerifiedFields(known,merged);
                 out.put(merged);
             }catch(JSONException ignored){out.put(item);}}
-        return out;
+        return NativeVodGroups.distinctGroups(out);
     }
     private void enrichCollectionAsync(JSONArray favorites,JSONArray progress,Runnable rerender){
         final NativeApi.Session s=session;final String pid=profile;if(s==null)return;
@@ -1924,6 +1934,22 @@ public final class NativeMainActivity extends Activity {
         }
         return result;
     }
+    private void cancelGroupedRetry(){if(groupedRetry!=null)main.removeCallbacks(groupedRetry);groupedRetry=null;groupedRetryScope="";groupedRetryAttempts=0;}
+    private void scheduleGroupedRefresh(NativeApi.Session s,String family,String selected,String key,String search,String order,JSONObject response){
+        if(!"movie".equals(family)&&!"series".equals(family))return;
+        if(session!=s||!family.equals(tab)||!selected.equals(category)||!key.equals(categoryKey)||!search.equals(query)||!order.equals(sortOrder(family)))return;
+        String signature=NativeArtwork.identity(catalogScope(),family,selected,key,search,order);
+        if(!signature.equals(groupedRetryScope)){cancelGroupedRetry();groupedRetryScope=signature;}
+        if(NativeVodGroups.supported(response)||!response.optBoolean("vod_groups_pending")){cancelGroupedRetry();return;}
+        if(groupedRetry!=null||groupedRetryAttempts>=5)return;
+        long[] delays={2000,3500,6000,10000,15000};long wait=delays[groupedRetryAttempts++];
+        groupedRetry=()->{
+            groupedRetry=null;
+            if(session!=s||isFinishing()||!signature.equals(groupedRetryScope)||!signature.equals(NativeArtwork.identity(catalogScope(),family,category,categoryKey,query,sortOrder(family)))||!family.equals(tab))return;
+            refreshCatalog(s,family,selected,key,search,0,pageKey(family,selected,key,search,0,order),true,order);
+        };
+        main.postDelayed(groupedRetry,wait);
+    }
     private void refreshCatalog(NativeApi.Session s,String family,String selected,String key,String search,int page,String cacheKey,boolean quiet,String order){
         final String scope=catalogScope();
         if(family.equals("home")){
@@ -1935,6 +1961,14 @@ public final class NativeMainActivity extends Activity {
             return;}
         catalogRequest(family,()->fetchCatalog(s,family,selected,key,search,page,order),r->{
             if(session!=s||!scope.equals(catalogScope()))return;
+            if(page==0&&r.optBoolean("vod_groups_pending")&&
+                    (NativeVodGroups.supported(pages.get(cacheKey))||
+                     vodPager!=null&&vodPager.groupedContract()&&family.equals(tab)&&selected.equals(category)&&search.equals(query))){
+                // Keep an already confirmed grouped snapshot for this exact
+                // page while its replacement index is being prepared.
+                scheduleGroupedRefresh(s,family,selected,key,search,order,r);
+                return;
+            }
             String storeKey=cacheKey;
             if(family.equals("sport")){
                 categories=NativeApi.family(NativeApi.array(r,"categories"),s.parentalUnlocked());
@@ -1944,13 +1978,14 @@ public final class NativeMainActivity extends Activity {
                 storeKey=pageKey(family,category,categoryKey,search,page,order);
             }else categories=NativeApi.family(NativeApi.array(r,"categories"),s.parentalUnlocked());
             putPage(storeKey,r);
+            if(page==0)scheduleGroupedRefresh(s,family,selected,key,search,order,r);
             if(selected.isEmpty()&&search.isEmpty()&&page==0&&!family.equals("sport")
                     &&order.equals(NativeParity.defaultOrder(family,s.mode)))persistFirstPage(family,r);
             // Quiet refresh only repaints if the user is still on this page.
             if(!quiet||(tab.equals(family)&&after==page&&category.equals(selected)&&query.equals(search)
                     &&order.equals(sortOrder(family)))){
                 // Same revision, keep a visible continuous grid and its scroll/focus.
-                if(!(quiet&&vodPager!=null&&("movie".equals(family)||"series".equals(family))))renderPage(r,family.equals("live")||family.equals("sport"));
+                if(!(quiet&&vodPager!=null&&vodPager.sameContract(r)&&("movie".equals(family)||"series".equals(family))))renderPage(r,family.equals("live")||family.equals("sport"));
             }
         },quiet);
     }
@@ -2130,8 +2165,8 @@ public final class NativeMainActivity extends Activity {
             JSONObject item=ordered.get(i);if(item==null)continue;
             if(item.optString("name").trim().isEmpty()
                     ||NativeImages.allowed(art(item,true)).isEmpty())continue;
-            String key=item.optString("kind")+":"+NativeApi.homeIdentity(item)+":"+item.optInt("seq",0);
-            if(!seen.add(key))continue;
+            String key=NativeVodGroups.presentationIdentity(item);
+            if(key.isEmpty()||!seen.add(key))continue;
             heroItems.add(item);
             heroBadges.add(NativeParity.heroBadge(ranks.get(i),
                 "series".equals(item.optString("kind"))));}
@@ -2346,12 +2381,13 @@ public final class NativeMainActivity extends Activity {
             JSONObject item=rows.optJSONObject(i);if(item==null)continue;
             try{JSONObject merged=new JSONObject(item.toString());
                 JSONObject found=null;for(JSONObject p:payload){JSONArray items=NativeApi.array(p,"items");for(int j=0;j<items.length()&&found==null;j++){JSONObject candidate=items.optJSONObject(j);if(candidate!=null&&sameTitle(item,candidate))found=candidate;}}
-                JSONObject known=continueEnriched.get(item.optString("kind")+":"+NativeApi.homeIdentity(item)+":"+item.optInt("seq",0));
+                JSONObject known=continueEnriched.get(NativeVodGroups.rawIdentity(item));
                 for(JSONObject source:new JSONObject[]{found,known})if(source!=null){
                     if(merged.optString("name").trim().isEmpty()||"episode".equals(item.optString("kind"))){String n=source.optString("name");if(!n.isEmpty())merged.put("name",n);}
                     for(String field:new String[]{"thumb","poster_url","poster","logo","cover","tmdb_poster","backdrop_thumb","backdrop_url","backdrop","tmdb_backdrop","snapshot_logo","snapshot_backdrop"}){
                         String value=source.optString(field);if(!NativeImages.allowed(value,field.contains("backdrop")).isEmpty()&&(merged.optString(field).isEmpty()||(source==known&&field.contains("backdrop"))))merged.put(field,value);}
                     for(String k:new String[]{"_season","_episode"})if(merged.optInt(k,0)<=0&&source.optInt(k,0)>0)merged.put(k,source.optInt(k));
+                    NativeVodGroups.copyVerifiedFields(source,merged);
                 }
                 // Keep the exact episode/movie reference and progress from the cloud record.
                 if(!hasLandscapeArt(merged)&&known!=null&&known.optString("backdrop_url").length()>0)merged.put("backdrop_url",known.optString("backdrop_url"));
@@ -2359,16 +2395,9 @@ public final class NativeMainActivity extends Activity {
                 if(!merged.optString("poster_url").isEmpty()&&"none".equals(merged.optString("poster_source")))merged.remove("poster_source");
                 out.put(merged);
             }catch(Exception ignored){out.put(item);}
-        }return out;
+        }return NativeVodGroups.distinctGroups(out);
     }
-    private boolean sameTitle(JSONObject a,JSONObject b){
-        String kind=a.optString("kind");
-        if(!kind.isEmpty()&&!kind.equals(b.optString("kind"))
-                &&!("episode".equals(kind)&&"series".equals(b.optString("kind"))))return false;
-        String ai=NativeApi.homeIdentity(a),bi=NativeApi.homeIdentity(b);
-        if(!ai.isEmpty()&&ai.equals(bi))return true;
-        return a.optInt("seq",-1)>0&&a.optInt("seq",-2)==b.optInt("seq",-1);
-    }
+    private boolean sameTitle(JSONObject a,JSONObject b){return NativeVodGroups.sameWork(a,b);}
     /** Titles not in the home payloads: fetch real metadata once (bounded)
      *  so Continue can show its cover; until then the card stays hidden
      *  instead of rendering black and empty. */
@@ -2382,7 +2411,7 @@ public final class NativeMainActivity extends Activity {
             String kind=item.optString("kind");
             if(!"movie".equals(kind)&&!"series".equals(kind)
                     &&!"episode".equals(kind))continue;
-            String key=kind+":"+NativeApi.homeIdentity(item)+":"+item.optInt("seq",0);
+            String key=NativeVodGroups.rawIdentity(item);
             if(continueTried.add(key))missing.add(item);
         }
         if(missing.isEmpty())return;
@@ -2432,7 +2461,7 @@ public final class NativeMainActivity extends Activity {
                         JSONObject enriched=NativeApi.json("name",name,"poster_url",poster,"backdrop_url",backdrop);
                         if(season>0)enriched.put("_season",season);
                         if(episode>0)enriched.put("_episode",episode);
-                        updates.put(item.optString("kind")+":"+NativeApi.homeIdentity(item)+":"+item.optInt("seq",0),enriched);}
+                        updates.put(NativeVodGroups.rawIdentity(item),enriched);}
                 }catch(Exception ignored){}
             }
             if(!updates.isEmpty())main.post(()->{
@@ -2714,12 +2743,13 @@ public final class NativeMainActivity extends Activity {
             }
         }
         else{name.setMinLines(2);name.setPadding(dp(1),dp(7),dp(1),dp(3));card.addView(name,new LinearLayout.LayoutParams(-1,-2));
+            String versions=NativeVodGroups.countLabel(item);if(!versions.isEmpty()){TextView versionLabel=text(versions,11,MUTED,false);versionLabel.setSingleLine(true);card.addView(versionLabel,new LinearLayout.LayoutParams(-1,-2));}
             double fraction=NativeParity.progressFraction(item.optDouble("_position",0),item.optDouble("_duration",0));
             if(fraction>0){android.widget.ProgressBar bar=new android.widget.ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
                 bar.setMax(1000);bar.setProgress((int)Math.round(fraction*1000));
                 bar.setProgressTintList(android.content.res.ColorStateList.valueOf(PURPLE));
                 card.addView(bar,new LinearLayout.LayoutParams(-1,dp(5)));}}
-        card.setContentDescription(name.getText());card.setOnClickListener(v->details(item));return card;
+        String versions=live?"":NativeVodGroups.countLabel(item);card.setContentDescription(name.getText()+(versions.isEmpty()?"":", "+versions));card.setOnClickListener(v->details(item));return card;
     }
     /** Chip/botão de categoria da réplica (sidebar TV ou faixa mobile):
      *  nome + contagem real, selecionado em roxo WhoVision. */
@@ -2821,11 +2851,12 @@ public final class NativeMainActivity extends Activity {
         liveIndexedCount=live?NativeLiveGroups.indexedCount(d):-1;if(liveIndexedCount>=0)total=liveIndexedCount;
         catalogTotal=d.optInt("catalog_total",category.isEmpty()?total:catalogTotal);
         data=NativeApi.family(NativeApi.array(d,"items"),session!=null&&session.parentalUnlocked());
-        if(live){liveGroups=new NativeLiveGroups();liveGroups.add(data);data=liveGroups.items;}else{liveGroups=null;vodPager=new NativeVodPager(data,d.opt("next"));data=vodPager.items;}
+        if(live){liveGroups=new NativeLiveGroups();liveGroups.add(data);data=liveGroups.items;}else{liveGroups=null;vodPager=new NativeVodPager(data,d.opt("next"),NativeVodGroups.supported(d));data=vodPager.items;}
         if(live)warmArt(data);
+        else if(session!=null)scheduleGroupedRefresh(session,tab,category,categoryKey,query,sortOrder(tab),d);
         LinearLayout titleRow=linear(LinearLayout.HORIZONTAL);titleRow.setGravity(Gravity.CENTER_VERTICAL);
         titleRow.addView(text(title,tv?27:widthDp()<350?23:26,WHITE,true),new LinearLayout.LayoutParams(-2,-2));
-        String countText=NativeReplicaB.countLabel(catalogTotal>=0?catalogTotal:total,live);
+        String countText=(!live&&d.optBoolean("vod_groups_pending"))?(catalogTotal>=0?NativeReplicaB.grouped(catalogTotal)+" itens":""):NativeReplicaB.countLabel(catalogTotal>=0?catalogTotal:total,live);
         if(!countText.isEmpty()){
             TextView countChip=text(countText,13,MUTED,false);
             countChip.setPadding(0,dp(3),0,dp(3));
@@ -2837,6 +2868,7 @@ public final class NativeMainActivity extends Activity {
         titleClockView=tv?text(clockLabel(),15,MUTED,true):null;
         if(titleClockView!=null)titleRow.addView(titleClockView);
         if(tv||!live){mainArea.addView(titleRow);gap(mainArea,tv?8:14);}
+        if(!live&&d.optBoolean("vod_groups_pending")){mainArea.addView(text("Organizando versões…",13,MUTED,false));gap(mainArea,8);}
         // Busca inline (campo + botão) e organizar, na mesma barra.
         LinearLayout bar=linear(LinearLayout.HORIZONTAL);bar.setGravity(Gravity.CENTER_VERTICAL);
         EditText searchField=new EditText(this);searchField.setSingleLine(true);
@@ -2886,7 +2918,7 @@ public final class NativeMainActivity extends Activity {
             LinearLayout results=linear(LinearLayout.HORIZONTAL);results.setGravity(Gravity.CENTER_VERTICAL);
             LinearLayout copy=linear(LinearLayout.VERTICAL);
             TextView current=text(displayCategory(categoryName),15,WHITE,true);current.setMaxLines(2);current.setEllipsize(TextUtils.TruncateAt.END);copy.addView(current);
-            String resultCount=NativeReplicaB.countLabel(total,false);
+            String resultCount=d.optBoolean("vod_groups_pending")?(total>=0?NativeReplicaB.grouped(total)+" itens":""):NativeReplicaB.countLabel(total,false);
             if(!resultCount.isEmpty())copy.addView(text(resultCount,13,MUTED,false));
             if(!query.isEmpty()){TextView q=text("Busca: "+query,12,PURPLE,true);q.setMaxLines(1);q.setEllipsize(TextUtils.TruncateAt.END);copy.addView(q);}
             results.addView(copy,new LinearLayout.LayoutParams(0,-2,1));
@@ -2989,7 +3021,14 @@ public final class NativeMainActivity extends Activity {
         final String cacheKey=pageKey(family,selected,key,search,cursor,order);final String scope=catalogScope();
         if(nearEnd&&vodStatus!=null){vodStatus.setText("Carregando mais títulos…");vodStatus.setOnClickListener(null);vodStatus.setVisibility(View.VISIBLE);}
         Done<JSONObject> append=page->{if(session!=s||!scope.equals(catalogScope())||vodPager!=pager||grid!=target||!family.equals(tab)||!selected.equals(category)||!key.equals(categoryKey)||!search.equals(query)||!pid.equals(profile)||!order.equals(sortOrder(tab))||s.parentalUnlocked()!=unlocked||isFinishing())return;
-            putPage(cacheKey,page);JSONArray rows=NativeApi.family(NativeApi.array(page,"items"),unlocked);if(!pager.append(cursor,rows,page.opt("next")))return;
+            if(!pager.sameContract(page)){
+                // A deployment changed cursor semantics; restart from the
+                // first authorized window instead of combining raw/grouped pages.
+                pager.stop(cursor);pages.remove(cacheKey);after=0;
+                refreshCatalog(s,family,selected,key,search,0,pageKey(family,selected,key,search,0,order),true,order);
+                return;
+            }
+            putPage(cacheKey,page);scheduleGroupedRefresh(s,family,selected,key,search,order,page);JSONArray rows=NativeApi.family(NativeApi.array(page,"items"),unlocked);if(!pager.append(cursor,rows,page.opt("next")))return;
             if(vodStatus!=null)vodStatus.setVisibility(View.GONE);warmVodWindow(pager,target.getFirstVisiblePosition(),target.getChildCount());if(target.getAdapter() instanceof BaseAdapter)((BaseAdapter)target.getAdapter()).notifyDataSetChanged();
             main.post(()->{if(vodPager==pager&&grid==target&&pager.shouldPrefetch(target.getFirstVisiblePosition(),target.getChildCount()))requestNextVodPage(false);});};
         JSONObject cached=pages.get(cacheKey);if(cached!=null){main.post(()->append.done(cached));return;}
@@ -3661,6 +3700,7 @@ public final class NativeMainActivity extends Activity {
             fallback.optString("category_name"));
         java.util.List<String> chips=NativeFrenteC.metaChips(
             year,rating,duration,genre,category);
+        String versions=NativeVodGroups.variantLabel(fallback);if(!versions.isEmpty())chips.add("Fonte: "+versions);
         for(String chip:chips){
             TextView view=text(chip,13,0xffddd6f2,false);
             view.setSingleLine(true);
@@ -3739,49 +3779,56 @@ public final class NativeMainActivity extends Activity {
     private void loadDetailsSeasons(LinearLayout box,JSONObject item,Dialog dialog,
             Button watch,JSONObject[] firstEpisode){
         final NativeApi.Session s=session;final String pid=profile;
-        box.removeAllViews();
-        gap(box,16);
+        box.removeAllViews();gap(box,16);
         box.addView(text("TEMPORADAS E EPISÓDIOS",13,PURPLE,true));gap(box,8);
         TextView status=text("Carregando temporadas…",14,MUTED,false);
         box.addView(status);
-        detailsIo.submit(()->{
-            try{
-                JSONObject payload=api.episodes(s,item);
-                JSONArray list=NativeApi.family(
-                    NativeApi.array(payload,"episodes","items"),
-                    s.parentalUnlocked());
-                main.post(()->{
-                    if(session!=s||!pid.equals(profile)||!dialog.isShowing()
-                            ||isFinishing())return;
-                    if(list.length()==0){
-                        status.setText("Temporadas indisponíveis nesta lista.");
-                        return;}
-                    java.util.TreeMap<Integer,java.util.List<JSONObject>> seasons=
-                        groupSeasons(list);
-                    status.setText(NativeFrenteC.episodesSummary(
-                        seasons.size(),list.length()));
-                    renderSeasonPicker(box,item,dialog,seasons);
-                    java.util.List<JSONObject> first=seasons.get(seasons.firstKey());
-                    if(first!=null&&!first.isEmpty()){
-                        firstEpisode[0]=first.get(0);
-                        String ep=first.get(0).optString("episode",
-                            first.get(0).optString("episode_num","")).trim();
-                        if(!ep.isEmpty())watch.setText(NativeFrenteC.watchLabel(
-                            true,0,"T"+seasons.firstKey()+":E"+ep));
-                    }
-                });
-            }catch(Exception failure){
-                main.post(()->{
-                    if(session!=s||!dialog.isShowing()||isFinishing())return;
-                    status.setText("Não foi possível carregar as temporadas agora.");
-                    Button again=button("Tentar novamente",false,()->{});
-                    again.setOnClickListener(v->loadDetailsSeasons(
-                        box,item,dialog,watch,firstEpisode));
-                    LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,dp(49));
-                    lp.topMargin=dp(8);box.addView(again,lp);
-                });
+        final int headerCount=box.getChildCount();
+        final Done<JSONObject>[] display=new Done[1];
+        display[0]=payload->{
+            if(session!=s||!pid.equals(profile)||!dialog.isShowing()||isFinishing())return;
+            JSONArray list=NativeVodGroups.distinctGroups(NativeApi.family(
+                NativeApi.array(payload,"episodes","items"),s.parentalUnlocked()));
+            boolean pending=payload.optBoolean("vod_groups_pending")&&!NativeVodGroups.supported(payload);
+            if(list.length()==0){
+                if(firstEpisode[0]==null)status.setText(pending?"Organizando versões…":"Temporadas indisponíveis nesta lista.");
+            }else{
+                java.util.TreeMap<Integer,java.util.List<JSONObject>> seasons=groupSeasons(list);
+                status.setText(NativeFrenteC.episodesSummary(seasons.size(),list.length())+(pending?" · Organizando versões…":""));
+                while(box.getChildCount()>headerCount)box.removeViewAt(box.getChildCount()-1);
+                renderSeasonPicker(box,item,dialog,seasons);
+                java.util.List<JSONObject> first=seasons.get(seasons.firstKey());
+                if(first!=null&&!first.isEmpty()){
+                    firstEpisode[0]=first.get(0);
+                    String ep=first.get(0).optString("episode",first.get(0).optString("episode_num","")).trim();
+                    if(!ep.isEmpty())watch.setText(NativeFrenteC.watchLabel(true,0,"T"+seasons.firstKey()+":E"+ep));
+                }
             }
+            if(pending)retryEpisodeGrouping(s,pid,item,dialog,display[0],0);
+        };
+        detailsIo.submit(()->{
+            try{JSONObject payload=api.episodes(s,item);main.post(()->display[0].done(payload));}
+            catch(Exception failure){main.post(()->{
+                if(session!=s||!pid.equals(profile)||!dialog.isShowing()||isFinishing())return;
+                status.setText("Não foi possível carregar as temporadas agora.");
+                Button again=button("Tentar novamente",false,()->loadDetailsSeasons(box,item,dialog,watch,firstEpisode));
+                LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,dp(49));lp.topMargin=dp(8);box.addView(again,lp);
+            });}
         });
+    }
+    private void retryEpisodeGrouping(NativeApi.Session s,String pid,JSONObject item,Dialog dialog,Done<JSONObject> ready,int attempt){
+        if(attempt>=5)return;
+        long[] delays={2000,3500,6000,10000,15000};
+        main.postDelayed(()->{
+            if(session!=s||!pid.equals(profile)||!dialog.isShowing()||isFinishing())return;
+            detailsIo.submit(()->{
+                try{JSONObject response=api.episodes(s,item);main.post(()->{
+                    if(session!=s||!pid.equals(profile)||!dialog.isShowing()||isFinishing())return;
+                    if(NativeVodGroups.supported(response))ready.done(response);
+                    else if(response.optBoolean("vod_groups_pending"))retryEpisodeGrouping(s,pid,item,dialog,ready,attempt+1);
+                });}catch(Exception ignored){/* Keep last authorized rows; do not retry a denial. */}
+            });
+        },delays[attempt]);
     }
     private java.util.TreeMap<Integer,java.util.List<JSONObject>> groupSeasons(JSONArray list){
         java.util.TreeMap<Integer,java.util.List<JSONObject>> seasons=new java.util.TreeMap<>();
@@ -3850,6 +3897,7 @@ public final class NativeMainActivity extends Activity {
         name.setMaxLines(2);name.setEllipsize(TextUtils.TruncateAt.END);
         copy.addView(name);
         String meta=e.optString("duration",e.optString("runtime",""));
+        String variant=NativeVodGroups.variantLabel(e);if(!variant.isEmpty())meta+=(meta.isEmpty()?"":" · ")+"Fonte: "+variant;
         String plot=e.optString("plot",e.optString("overview",""));
         if(!meta.isEmpty())copy.addView(text(meta,13,MUTED,false));
         if(!plot.isEmpty()){TextView syn=text(plot,13,MUTED,false);syn.setMaxLines(2);
@@ -3892,7 +3940,7 @@ public final class NativeMainActivity extends Activity {
     private void addRelatedRails(LinearLayout box,JSONObject item,JSONObject info,Dialog dialog){
         box.removeAllViews();
         java.util.Set<String> seen=new java.util.HashSet<>();
-        seen.add(item.optString("kind")+":"+NativeApi.homeIdentity(item)+":"+item.optInt("seq",0));
+        seen.add(NativeVodGroups.rawIdentity(item));seen.add(NativeVodGroups.presentationIdentity(item));
         String category=info.optString("category_name",item.optString("category_name","")).trim();
         String year=info.optString("year",item.optString("year","")).trim();
         String[][] rails={
@@ -3907,8 +3955,9 @@ public final class NativeMainActivity extends Activity {
                 if(row.optString("name").trim().isEmpty())continue;
                 if(row.optString("kind").isEmpty()){
                     try{row.put("kind",item.optString("kind"));}catch(JSONException ignored){}}
-                String key=row.optString("kind")+":"+NativeApi.homeIdentity(row)+":"+row.optInt("seq",0);
-                if(!seen.add(key))continue;
+                String key=NativeVodGroups.presentationIdentity(row),rawKey=NativeVodGroups.rawIdentity(row);
+                if(key.isEmpty()||seen.contains(rawKey)||!seen.add(key))continue;
+                seen.add(rawKey);
                 visible.put(row);}
             if(visible.length()==0)continue;
             warmArt(visible);
@@ -3929,8 +3978,8 @@ public final class NativeMainActivity extends Activity {
     private void showSeasons(JSONObject item){
         final NativeApi.Session s=session;
         request(()->api.episodes(s,item),r->{
-            JSONArray list=NativeApi.family(NativeApi.array(r,"episodes","items"),s.parentalUnlocked());
-            if(list.length()==0){Toast.makeText(this,"Temporadas indisponíveis nesta lista.",Toast.LENGTH_LONG).show();return;}
+            JSONArray list=NativeVodGroups.distinctGroups(NativeApi.family(NativeApi.array(r,"episodes","items"),s.parentalUnlocked()));
+            if(list.length()==0&&!r.optBoolean("vod_groups_pending")){Toast.makeText(this,"Temporadas indisponíveis nesta lista.",Toast.LENGTH_LONG).show();return;}
             java.util.TreeMap<Integer,java.util.List<JSONObject>> seasons=groupSeasons(list);
             Dialog dialog=new Dialog(this);dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
             ScrollView sc=hiddenScroll();LinearLayout content=linear(LinearLayout.VERTICAL);
@@ -3944,10 +3993,12 @@ public final class NativeMainActivity extends Activity {
             LinearLayout.LayoutParams hcp=new LinearLayout.LayoutParams(0,-2,1);hcp.leftMargin=dp(14);
             headCopy.addView(text("SÉRIE",12,PURPLE,true));
             headCopy.addView(text(item.optString("name"),tv?27:22,WHITE,true));
-            headCopy.addView(text(NativeFrenteC.episodesSummary(
-                seasons.size(),list.length()),14,MUTED,false));
+            boolean grouping=r.optBoolean("vod_groups_pending")&&!NativeVodGroups.supported(r);
+            TextView summary=text(NativeFrenteC.episodesSummary(seasons.size(),list.length())+(grouping?" · Organizando versões…":""),14,MUTED,false);
+            headCopy.addView(summary);
             head.addView(headCopy,hcp);content.addView(head);gap(content,14);
-            renderSeasonPicker(content,item,dialog,seasons);
+            LinearLayout seasonContent=linear(LinearLayout.VERTICAL);content.addView(seasonContent);
+            if(!seasons.isEmpty())renderSeasonPicker(seasonContent,item,dialog,seasons);
             gap(content,12);content.addView(button("Voltar",false,dialog::dismiss));
             dialog.setContentView(sc);
             Window win=dialog.getWindow();
@@ -3956,6 +4007,14 @@ public final class NativeMainActivity extends Activity {
             dialog.show();
             if(win!=null)win.setLayout(tv?Math.min(dp(760),getResources().getDisplayMetrics().widthPixels-dp(36)):-1,
                 (int)(getResources().getDisplayMetrics().heightPixels*(tv?.88:.92)));
+            if(grouping)retryEpisodeGrouping(s,profile,item,dialog,next->{
+                JSONArray verified=NativeVodGroups.distinctGroups(NativeApi.family(NativeApi.array(next,"items","episodes"),s.parentalUnlocked()));
+                if(verified.length()==0)return;
+                java.util.TreeMap<Integer,java.util.List<JSONObject>> grouped=groupSeasons(verified);
+                int scrollY=sc.getScrollY();summary.setText(NativeFrenteC.episodesSummary(grouped.size(),verified.length()));
+                seasonContent.removeAllViews();renderSeasonPicker(seasonContent,item,dialog,grouped);
+                sc.post(()->sc.scrollTo(0,scrollY));
+            },0);
         });
     }
     private void openLive(JSONObject item){
@@ -4134,5 +4193,5 @@ public final class NativeMainActivity extends Activity {
         if(session==null&&activationVisible)scheduleActivationPoll(busy?ACTIVATION_POLL_MS:0);
         if(session!=null&&(tab.equals("live")||tab.equals("sport"))&&liveMiniPlayer!=null&&livePreviewItem!=null)startEmbeddedPreview(livePreviewItem);if(session!=null&&profileChosen&&!profilePickerVisible&&!entryVisible)maybeShowExpiry(session);flushResumeUi();}
     @Override protected void onPause(){foreground=false;main.removeCallbacks(startStartupIntro);if(startupIntroShown&&startupIntro!=null)startupIntro.finish();main.removeCallbacks(activationPoll);main.removeCallbacks(clockTick);releaseEmbeddedPreview();super.onPause();}
-    @Override protected void onDestroy(){main.removeCallbacks(startStartupIntro);startupDestroyed=true;resumeHistory.clear();pendingStartupScreen=null;if(startupIntro!=null)startupIntro.finish();closeSearch();searchIo.shutdownNow();if(nativeUpdater!=null)nativeUpdater.close();stopEntrySync();entryIo.shutdownNow();stopLivePages();releaseEmbeddedPreview();previewIo.shutdownNow();generation++;session=null;refreshingPlaylist=false;main.removeCallbacks(presenceTick);main.removeCallbacks(revalidateTick);main.removeCallbacks(activationPoll);main.removeCallbacks(clockTick);main.removeCallbacks(heroTick);if(homeRetry!=null)main.removeCallbacks(homeRetry);io.shutdownNow();guideIo.shutdownNow();detailsIo.shutdownNow();visibleDetailsIo.shutdownNow();artworkIo.shutdownNow();homeIo.shutdownNow();profileChoiceEpoch++;profileIo.shutdownNow();profileFetchIo.shutdownNow();catalogIo.shutdownNow();vodPageIo.shutdownNow();if(images!=null)images.close();super.onDestroy();}
+    @Override protected void onDestroy(){cancelGroupedRetry();main.removeCallbacks(startStartupIntro);startupDestroyed=true;resumeHistory.clear();pendingStartupScreen=null;if(startupIntro!=null)startupIntro.finish();closeSearch();searchIo.shutdownNow();if(nativeUpdater!=null)nativeUpdater.close();stopEntrySync();entryIo.shutdownNow();stopLivePages();releaseEmbeddedPreview();previewIo.shutdownNow();generation++;session=null;refreshingPlaylist=false;main.removeCallbacks(presenceTick);main.removeCallbacks(revalidateTick);main.removeCallbacks(activationPoll);main.removeCallbacks(clockTick);main.removeCallbacks(heroTick);if(homeRetry!=null)main.removeCallbacks(homeRetry);io.shutdownNow();guideIo.shutdownNow();detailsIo.shutdownNow();visibleDetailsIo.shutdownNow();artworkIo.shutdownNow();homeIo.shutdownNow();profileChoiceEpoch++;profileIo.shutdownNow();profileFetchIo.shutdownNow();catalogIo.shutdownNow();vodPageIo.shutdownNow();if(images!=null)images.close();super.onDestroy();}
 }

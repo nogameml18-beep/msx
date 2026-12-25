@@ -338,21 +338,51 @@ final class NativeApi {
         if(s.mode.equals("xtream"))return call(s,"xtream/epg","kind","live","category",item.optString("category"),"id",item.optString("id"),"day",true,"days",7,"timezone",zone.getID(),"offset_minutes",offsetMinutes);
         return call(s,"catalog/epg","seq",item.optInt("seq",-1),"day",true,"days",7,"timezone",zone.getID(),"offset_minutes",offsetMinutes);
     }
-    JSONObject home(Session s,String kind)throws Exception {return call(s,"catalog/home","kind",kind,"home_fast",true,"artwork_thumbs",true,"parental_filter",true);}
+    /** Opt-in only: old servers keep legacy rows. Never downgrade a license,
+     * PIN, revision, rate-limit or upstream denial to another request. */
+    private JSONObject groupedVodCall(Session s,String path,Object... args)throws Exception {
+        return groupedVodCallWithCategory(s,path,null,args);
+    }
+    private JSONObject groupedVodCallWithCategory(Session s,String path,String category,Object... args)throws Exception {
+        int extra=category==null?2:4;
+        Object[] grouped=java.util.Arrays.copyOf(args,args.length+extra);
+        grouped[args.length]="vod_groups";grouped[args.length+1]=true;
+        if(category!=null){grouped[args.length+2]="category";grouped[args.length+3]=category;}
+        JSONObject payload;
+        try{payload=call(s,path,grouped);}
+        catch(ApiError error){
+            boolean pending=error.status==503&&("vod_groups_pending".equals(error.state)||"vod_groups_pending".equals(error.errorCode));
+            String denial=java.text.Normalizer.normalize(error.state+" "+error.errorCode+" "+error.serverMessage,java.text.Normalizer.Form.NFD)
+                .replaceAll("\\p{M}","").toLowerCase(java.util.Locale.ROOT);
+            boolean refused=denial.matches("(?s).*(parental|\\bpin\\b|senha|credencial|bloquead|restrit|proibid|licenca|unauthoriz|forbidden|access denied|autorizacao negada|nao autorizado).*");
+            if((!pending&&error.status!=400&&error.status!=422)||error.revisionConflict()||error.upstream!=0||refused)throw error;
+            payload=call(s,path,args);
+            // The server is preparing a real index. Keep the old, authorized
+            // rows functional and retry from offset zero, never pretend grouped.
+            if(pending){payload.put("vod_groups_pending",true);payload.put("refreshing",true);}
+        }
+        if((NativeVodGroups.supported(payload)||payload.has("version")&&!payload.isNull("version"))&&!s.revision.equals(payload.optString("version")))
+            throw new ApiError(409,"","revision_conflict");
+        return NativeVodGroups.confirm(payload);
+    }
+    JSONObject home(Session s,String kind)throws Exception {return groupedVodCall(s,"catalog/home","kind",kind,"home_fast",true,"artwork_thumbs",true,"parental_filter",true);}
     /** Use authorized, already indexed catalogue rows, never another
      * playlist, when editorial Home generation has not returned titles yet. */
     JSONObject homeFallback(Session s,String kind)throws Exception{
         if(!kind.equals("movie")&&!kind.equals("series"))throw new IOException("Tipo inválido");
-        JSONObject page=call(s,"catalog/vod-browse","kind",kind,"query","","offset",0,"order","recent",
+        JSONObject page=groupedVodCall(s,"catalog/vod-browse","kind",kind,"query","","offset",0,"order","recent",
             "limit",36,"artwork_thumbs",true,"category_keys",true,"parental_filter",true);
         Object revision=page.opt("version");
         if(revision!=null&&!s.revision.equals(String.valueOf(revision)))throw new ApiError(409,"","revision_conflict");
         JSONArray rows=ranked(page,"top",kind);
-        return json("items",rows,"refreshing",true,"cache","stale");
+        return json("items",rows,"version",page.opt("version"),"vod_groups",NativeVodGroups.supported(page)?true:null,"vod_groups_pending",page.optBoolean("vod_groups_pending")?true:null,"refreshing",true,"cache","stale");
     }
     static JSONObject retainPopulatedHome(JSONObject next,JSONObject prior,String kind){
+        if(prior!=null&&next.optBoolean("vod_groups_pending")&&NativeVodGroups.supported(prior)
+                &&prior.optString("version").equals(next.optString("version"))&&ranked(prior,"top",kind).length()>0)
+            return json("items",array(prior,"items"),"shelves",prior.optJSONObject("shelves"),"version",prior.opt("version"),"vod_groups",true,"vod_groups_pending",true,"refreshing",true,"cache","stale");
         if(ranked(next,"top",kind).length()>0||prior==null||ranked(prior,"top",kind).length()==0)return next;
-        return json("items",array(prior,"items"),"shelves",prior.optJSONObject("shelves"),"refreshing",true,"cache","stale");
+        return json("items",array(prior,"items"),"shelves",prior.optJSONObject("shelves"),"version",prior.opt("version"),"vod_groups",NativeVodGroups.supported(prior)?true:null,"refreshing",true,"cache","stale");
     }
     JSONObject vod(Session s,String kind,String category,String catKey,String query,int after)throws Exception {
         return vod(s,kind,category,catKey,query,after,"az");
@@ -362,7 +392,7 @@ final class NativeApi {
     JSONObject vod(Session s,String kind,String category,String catKey,String query,int after,String order)throws Exception {
         if(!kind.equals("movie")&&!kind.equals("series"))throw new IOException("Tipo inválido");
         if(!order.matches("az|za|recent"))throw new IOException("Ordenação inválida");
-        return call(s,"catalog/vod-browse","kind",kind,"category",emptyToNull(category),"cat_key",emptyToNull(catKey),"query",query,"offset",Math.max(0,after),"order",order,"limit",36,"artwork_thumbs",true,"category_keys",true,"parental_filter",s.parentalFilter());
+        return groupedVodCall(s,"catalog/vod-browse","kind",kind,"category",emptyToNull(category),"cat_key",emptyToNull(catKey),"query",query,"offset",Math.max(0,after),"order",order,"limit",36,"artwork_thumbs",true,"category_keys",true,"parental_filter",s.parentalFilter());
     }
     JSONObject live(Session s,String category,String catKey,int after)throws Exception {
         return live(s,category,catKey,after,"provider");
@@ -441,8 +471,8 @@ final class NativeApi {
         result.put("categories",groups);result.put("sports_category",choice);return result;
     }
     JSONObject episodes(Session s,JSONObject item)throws Exception {
-        if(s.mode.equals("xtream")){JSONObject d=call(s,"xtream/resolve","kind","series","category",item.optString("category"),"id",item.optString("id"),"artwork_thumbs",true);String grant=d.optString("token");if(grant.isEmpty())throw new IOException("Temporadas indisponíveis");return call(s,"xtream/episodes","item_token",grant,"artwork_thumbs",true);}
-        return call(s,"catalog/episodes","seq",item.optInt("seq",-1),"artwork_thumbs",true);
+        if(s.mode.equals("xtream")){JSONObject d=call(s,"xtream/resolve","kind","series","category",item.optString("category"),"id",item.optString("id"),"artwork_thumbs",true);String grant=d.optString("token");if(grant.isEmpty())throw new IOException("Temporadas indisponíveis");return groupedVodCallWithCategory(s,"xtream/episodes",item.optString("category"),"item_token",grant,"artwork_thumbs",true);}
+        return groupedVodCall(s,"catalog/episodes","seq",item.optInt("seq",-1),"artwork_thumbs",true);
     }
     /** Variant rows are catalogue references, never playable grants. */
     static String vodRef(Session s,JSONObject item){
@@ -579,7 +609,7 @@ final class NativeApi {
                     if(value!=null&&value!=JSONObject.NULL
                             &&ref.equals(String.valueOf(value).trim())){match=true;break;}
                 }
-                if(match&&seen.add(homeIdentity(r))){out.put(r);break;}
+                if(match&&seen.add(NativeVodGroups.presentationIdentity(r).isEmpty()?homeIdentity(r):NativeVodGroups.presentationIdentity(r))){out.put(r);break;}
             }
         }
         if(out.length()==0&&"top".equals(shelf)){
@@ -590,7 +620,7 @@ final class NativeApi {
             for(int j=0;j<all.length()&&out.length()<10;j++){
                 JSONObject r=all.optJSONObject(j);if(r==null)continue;
                 if(!kind.isEmpty()&&!kind.equals(r.optString("kind")))continue;
-                String identity=homeIdentity(r);
+                String identity=NativeVodGroups.presentationIdentity(r).isEmpty()?homeIdentity(r):NativeVodGroups.presentationIdentity(r);
                 if(identity.isEmpty()||r.optString("name").trim().isEmpty())continue;
                 if(seen.add(identity))out.put(r);
             }

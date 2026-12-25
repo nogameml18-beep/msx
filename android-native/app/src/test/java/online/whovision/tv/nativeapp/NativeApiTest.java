@@ -284,4 +284,90 @@ public class NativeApiTest {
         JSONArray actual=api.liveVariants(session,current);
         assertEquals(2,calls[0]);assertEquals(1,actual.length());assertEquals("3",actual.getJSONObject(0).optString("id"));
     }
+
+    @Test public void groupedVodOptInRequiresExactRevisionAndRetainsAuthorizedRawReference() throws Exception {
+        NativeApi.Session session=new NativeApi.Session(TOKEN,status("m3u"));
+        String work="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        final int[] calls={0};
+        NativeApi api=new NativeApi((path,b,bearer)->{
+            calls[0]++;assertTrue(b.optBoolean("vod_groups"));
+            assertEquals(session.revision,b.optString("version"));assertEquals(TOKEN,b.optString("token"));
+            String kind=path.endsWith("/episodes")?"episode":b.optString("kind");
+            if(path.endsWith("/episodes"))assertEquals(51,b.optInt("seq"));
+            JSONObject row=NativeApi.json("kind",kind,"seq",12,"name","Verified","work_key",work,
+                    "episode_key","episode".equals(kind)?work:null,"variants_count",3);
+            return NativeApi.json("version",session.revision,"vod_groups",true,"items",new JSONArray().put(row),"total",801,"catalog_total",900,"next",36);
+        });
+        JSONObject movie=api.vod(session,"movie","","","",0);
+        JSONObject row=movie.getJSONArray("items").getJSONObject(0);
+        assertTrue(NativeVodGroups.grouped(row));assertEquals(12,NativeProfiles.ref(session,row).getInt("seq"));
+        assertEquals(801,movie.getInt("total"));assertEquals(36,movie.getInt("next"));
+        assertTrue(NativeVodGroups.supported(api.home(session,"movie")));
+        assertTrue(NativeVodGroups.supported(api.searchPage(session,"series","verified",null)));
+        JSONObject ep=api.episodes(session,NativeApi.json("kind","series","seq",51));
+        assertTrue(NativeVodGroups.grouped(ep.getJSONArray("items").getJSONObject(0)));assertEquals(4,calls[0]);
+    }
+    @Test public void oldServerFallbackNeverInventsGroupsOrRetriesDenials() throws Exception {
+        NativeApi.Session session=new NativeApi.Session(TOKEN,status("m3u"));int[] calls={0};
+        NativeApi old=new NativeApi((path,b,bearer)->{
+            calls[0]++;if(b.has("vod_groups"))throw new NativeApi.ApiError(400,"","");
+            return NativeApi.json("version",session.revision,"items",new JSONArray().put(NativeApi.json("kind","movie","seq",7,"name","Real", "work_key","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","variants_count",99)),"total",200);
+        });
+        JSONObject page=old.vod(session,"movie","","","",0);
+        assertEquals(2,calls[0]);assertFalse(NativeVodGroups.supported(page));
+        JSONObject row=page.getJSONArray("items").getJSONObject(0);
+        assertFalse(NativeVodGroups.grouped(row));assertEquals(0,NativeVodGroups.variants(row));assertEquals(200,page.getInt("total"));
+        for(int status:new int[]{401,403,409,429,502}){
+            final int[] attempts={0};
+            NativeApi denied=new NativeApi((path,b,bearer)->{attempts[0]++;throw new NativeApi.ApiError(status,"");});
+            try{denied.home(session,"movie");fail("must reject "+status);}
+            catch(NativeApi.ApiError error){assertEquals(status,error.status);}
+            assertEquals(1,attempts[0]);
+        }
+        final int[] restrictedCalls={0};
+        NativeApi restricted=new NativeApi((path,b,bearer)->{restrictedCalls[0]++;throw new NativeApi.ApiError(400,"parental_locked");});
+        try{restricted.home(session,"movie");fail("parental denial fallback");}
+        catch(NativeApi.ApiError error){assertEquals("parental_locked",error.state);}
+        assertEquals(1,restrictedCalls[0]);
+        NativeApi wrong=new NativeApi((path,b,bearer)->NativeApi.json("version","wrong","vod_groups",true,"items",new JSONArray()));
+        try{wrong.home(session,"series");fail("wrong revision accepted");}
+        catch(NativeApi.ApiError error){assertTrue(error.revisionConflict());}
+    }
+    @Test public void xtreamGroupedEpisodeRetainsOriginalSeriesAndEpisodeRef() throws Exception {
+        NativeApi.Session session=new NativeApi.Session(TOKEN,status("xtream"));
+        String work="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        NativeApi api=new NativeApi((path,b,bearer)->{
+            if(path.endsWith("/resolve")){
+                assertEquals("77",b.optString("id"));assertFalse(b.has("vod_groups"));
+                return NativeApi.json("token","signed-fixture");
+            }
+            assertTrue(path.endsWith("/episodes"));assertEquals("signed-fixture",b.optString("item_token"));
+            assertTrue(b.optBoolean("vod_groups"));assertEquals("9",b.optString("category"));
+            return NativeApi.json("vod_groups",true,"version",session.revision,"items",new JSONArray().put(
+                NativeApi.json("kind","episode","category","9","id","101","series_id","77","work_key",work,"episode_key",work)));
+        });
+        JSONObject ep=api.episodes(session,NativeApi.json("kind","series","category","9","id","77")).getJSONArray("items").getJSONObject(0);
+        assertTrue(NativeVodGroups.grouped(ep));assertEquals("101",NativeProfiles.ref(session,ep).getString("id"));
+        assertEquals("77",NativeProfiles.ref(session,ep).getString("series_id"));
+    }
+
+    @Test public void explicitPendingUsesRawAuthorizedFallbackButOther503DoesNot()throws Exception{
+        NativeApi.Session session=new NativeApi.Session(TOKEN,status("m3u"));
+        final int[] calls={0};
+        NativeApi warming=new NativeApi((path,b,bearer)->{
+            calls[0]++;
+            if(b.optBoolean("vod_groups"))throw new NativeApi.ApiError(503,"vod_groups_pending");
+            return NativeApi.json("version",session.revision,"items",new JSONArray().put(NativeApi.json("kind","series","seq",11,"name","Real series")),"total",800);
+        });
+        JSONObject page=warming.vod(session,"series","","","",0);
+        assertEquals(2,calls[0]);assertTrue(page.optBoolean("vod_groups_pending"));assertTrue(page.optBoolean("refreshing"));
+        assertFalse(NativeVodGroups.supported(page));assertEquals(800,page.optInt("total"));
+        NativeSearchState search=new NativeSearchState();long mark=search.start("real");
+        assertTrue(search.accept(mark,2,null,page));assertTrue(search.groupPending(2));assertEquals("800 itens",search.count(2));
+        JSONObject ready=NativeVodGroups.confirm(NativeApi.json("version",session.revision,"vod_groups",true,"items",new JSONArray().put(NativeApi.json("kind","series","seq",11,"name","Real series","work_key","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")),"total",100));
+        assertTrue(search.accept(mark,2,null,ready));assertFalse(search.groupPending(2));assertEquals("100",search.count(2));
+        NativeApi unrelated=new NativeApi((path,b,bearer)->{throw new NativeApi.ApiError(503,"temporary");});
+        try{unrelated.vod(session,"series","","","",0);fail("unrelated 503 fallback");}
+        catch(NativeApi.ApiError error){assertEquals("temporary",error.state);}
+    }
 }
