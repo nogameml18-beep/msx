@@ -125,7 +125,10 @@ public final class NativePlayerActivity extends Activity {
     private PlayerView view;
     private LinearLayout playerHeader,errorCard,osdBar,guidePanel,loadingChip;
     private View panelScrim,audioBox,subtitleBox,previousBox;
-    private android.app.Dialog trackPanel;
+    private FrameLayout trackPanel;
+    private View trackReturnFocus;
+    private final java.util.ArrayList<Button> trackFocusRows=new java.util.ArrayList<>();
+    private final java.util.HashMap<View,Integer> trackAccessibility=new java.util.HashMap<>();
     private View episodesBox,nextBox,relatedBox,seekHint;
     private LinearLayout episodeActionPanel;
     private Button skipOpeningButton,nextEpisodeButton;
@@ -185,7 +188,7 @@ public final class NativePlayerActivity extends Activity {
 
     private final Runnable hideOsd=new Runnable(){public void run(){
         if(guidePanel!=null&&guidePanel.getVisibility()==View.VISIBLE)return;
-        if(trackPanel!=null&&trackPanel.isShowing())return;
+        if(trackPanel!=null)return;
         if(episodeActionPanel!=null&&episodeActionPanel.hasFocus())return;
         if(player!=null&&!playingRequested()&&!failed)return; // paused: keep controls
         setOsdVisible(false);
@@ -929,7 +932,7 @@ public final class NativePlayerActivity extends Activity {
             return;
         }
         // Video only in PiP: no OSD/controller inside the small window.
-        closePanels();handler.removeCallbacks(hideOsd);setOsdVisible(false);
+        closeTrackPanel(false);closePanels();handler.removeCallbacks(hideOsd);setOsdVisible(false);
         if(loadingChip!=null)loadingChip.setVisibility(View.GONE);
         if(seekHint!=null)seekHint.setVisibility(View.GONE);
         if(episodeActionPanel!=null)episodeActionPanel.setVisibility(View.GONE);
@@ -942,7 +945,7 @@ public final class NativePlayerActivity extends Activity {
     @Override public void onPictureInPictureModeChanged(boolean inPip,Configuration config){
         super.onPictureInPictureModeChanged(inPip,config);
         if(inPip){
-            wasInPip=true;closePanels();setOsdVisible(false);
+            wasInPip=true;closeTrackPanel(false);closePanels();setOsdVisible(false);
             if(loadingChip!=null)loadingChip.setVisibility(View.GONE);
             if(seekHint!=null)seekHint.setVisibility(View.GONE);
             if(episodeActionPanel!=null)episodeActionPanel.setVisibility(View.GONE);
@@ -1970,17 +1973,16 @@ public final class NativePlayerActivity extends Activity {
         // selected tracks even if a decoder or a source subsequently fails.
     }
     View trackDialogDecorForTest(){
-        return trackPanel!=null&&trackPanel.isShowing()&&trackPanel.getWindow()!=null?trackPanel.getWindow().getDecorView():null;
+        return trackPanel;
     }
     private void trackDialog(int type){
-        if(trackPanel!=null&&trackPanel.isShowing())return;
+        if(stage==null||trackPanel!=null)return;
         final boolean audio=type==C.TRACK_TYPE_AUDIO;
+        trackReturnFocus=audio?audioBox:subtitleBox;
         final ExoPlayer source=player;final DefaultTrackSelector selector=trackSelector;
         final MediaItem item=source==null?null:source.getCurrentMediaItem();
         final int generation=episodeGeneration;
         final List<TrackChoice> choices=currentChoices(source,type);
-        final android.app.Dialog dialog=new android.app.Dialog(this);
-        trackPanel=dialog;dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
         LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(dp(18),dp(16),dp(18),dp(14));panel.setBackground(shape(0xff181320,18,0xff503c69));
         panel.addView(label(audio?"Áudio":"Legendas",tv?24:21,Color.WHITE,true));
@@ -1998,9 +2000,9 @@ public final class NativePlayerActivity extends Activity {
         LinearLayout rows=new LinearLayout(this);rows.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(rows);panel.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         Button preferred=null;
-        if(audio&&anySupported)addTrackRow(rows,"Automático",false,true,audio,()->{chooseTrack(source,selector,item,generation,type,null,false);dialog.dismiss();});
+        if(audio&&anySupported)addTrackRow(rows,"Automático",false,true,audio,()->{chooseTrack(source,selector,item,generation,type,null,false);closeTrackPanel(true);});
         if(!audio&&anySupported){
-            Button off=addTrackRow(rows,"Desligadas",!anySelected,true,audio,()->{chooseTrack(source,selector,item,generation,type,null,true);dialog.dismiss();});
+            Button off=addTrackRow(rows,"Desligadas",!anySelected,true,audio,()->{chooseTrack(source,selector,item,generation,type,null,true);closeTrackPanel(true);});
             if(!anySelected)preferred=off;
         }
         Map<String,Integer> counts=new HashMap<>();
@@ -2009,44 +2011,64 @@ public final class NativePlayerActivity extends Activity {
             String title=NativeTrackLabels.disambiguate(choice.label,choice.ordinal,counts.get(choice.label)>1);
             if(!choice.supported)title+=" · Incompatível";
             Button button=addTrackRow(rows,title,choice.selected,choice.supported,audio,()->{
-                chooseTrack(source,selector,item,generation,type,choice,false);dialog.dismiss();
+                chooseTrack(source,selector,item,generation,type,choice,false);closeTrackPanel(true);
             });
             if(choice.selected&&choice.supported)preferred=button;
         }
-        Button close=action("Voltar",false,dialog::dismiss);panel.addView(close,new LinearLayout.LayoutParams(-1,dp(48)));
-        dialog.setContentView(panel);
-        if(dialog.getWindow()!=null){
-            dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
-            dialog.getWindow().setWindowAnimations(0);
-            dialog.getWindow().setGravity(Gravity.CENTER);
-            dialog.getWindow().getDecorView().setSystemUiVisibility(getWindow().getDecorView().getSystemUiVisibility());
-            if(Build.VERSION.SDK_INT>=30)dialog.getWindow().setDecorFitsSystemWindows(false);
-        }
-        dialog.setOnDismissListener(d->{
-            if(trackPanel==dialog)trackPanel=null;
-            if(isFinishing())return;
-            showOsd();
-            View control=audio?audioBox:subtitleBox;
-            if(tv&&control instanceof LinearLayout&&((LinearLayout)control).getChildCount()>0)
-                ((LinearLayout)control).getChildAt(0).requestFocus();
-        });
-        handler.removeCallbacks(hideOsd);
-        dialog.show();
-        if(dialog.getWindow()!=null){
-            dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
-            dialog.getWindow().setLayout(Math.min(dp(520),getResources().getDisplayMetrics().widthPixels-dp(32)),
-                Math.min(dp(420),getResources().getDisplayMetrics().heightPixels-dp(24)));
-            if(Build.VERSION.SDK_INT>=30){
-                WindowInsetsController controller=dialog.getWindow().getInsetsController();
-                if(controller!=null){
-                    controller.hide(WindowInsets.Type.systemBars());
-                    controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-                }
+        Button close=action("Voltar",false,()->closeTrackPanel(true));
+        panel.addView(close,new LinearLayout.LayoutParams(-1,dp(48)));
+        trackFocusRows.clear();
+        for(int i=0;i<rows.getChildCount();i++){
+            View child=rows.getChildAt(i);
+            if(child instanceof Button&&child.isEnabled()){
+                Button button=(Button)child;button.setFocusableInTouchMode(true);trackFocusRows.add(button);
             }
         }
-        if(preferred!=null)preferred.requestFocus();
-        else if(rows.getChildCount()>0&&rows.getChildAt(0).isEnabled())rows.getChildAt(0).requestFocus();
-        else close.requestFocus();
+        close.setFocusableInTouchMode(true);trackFocusRows.add(close);
+        // Keep the menu inside the existing immersive player window.
+        // A separately measured Dialog can shift under rotation/system bars.
+        final FrameLayout overlay=new FrameLayout(this){
+            @Override protected void onMeasure(int w,int h){
+                FrameLayout.LayoutParams lp=(FrameLayout.LayoutParams)panel.getLayoutParams();
+                lp.width=Math.min(dp(520),Math.max(1,View.MeasureSpec.getSize(w)-dp(24)));
+                lp.height=Math.min(dp(420),Math.max(1,View.MeasureSpec.getSize(h)-dp(16)));
+                super.onMeasure(w,h);
+            }
+        };
+        overlay.setBackgroundColor(0xc9000000);
+        overlay.setClickable(true);overlay.setOnClickListener(v->closeTrackPanel(true));
+        overlay.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        panel.setClickable(true);panel.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        overlay.addView(panel,new FrameLayout.LayoutParams(1,1,Gravity.CENTER));
+        trackPanel=overlay;trackAccessibility.clear();
+        for(int i=0;i<stage.getChildCount();i++){
+            View sibling=stage.getChildAt(i);
+            trackAccessibility.put(sibling,sibling.getImportantForAccessibility());
+            sibling.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        }
+        stage.addView(overlay,new FrameLayout.LayoutParams(-1,-1));overlay.bringToFront();
+        handler.removeCallbacks(hideOsd);
+        Button initial=preferred!=null?preferred:trackFocusRows.get(0);
+        initial.requestFocus();
+        overlay.post(()->{
+            if(trackPanel==overlay){
+                initial.requestFocus();
+                initial.requestRectangleOnScreen(new android.graphics.Rect(0,0,initial.getWidth(),initial.getHeight()),true);
+            }
+        });
+    }
+    private void closeTrackPanel(boolean restoreFocus){
+        if(trackPanel==null)return;
+        FrameLayout old=trackPanel;trackPanel=null;
+        if(stage!=null)stage.removeView(old);
+        for(java.util.Map.Entry<View,Integer> entry:trackAccessibility.entrySet())
+            entry.getKey().setImportantForAccessibility(entry.getValue());
+        trackAccessibility.clear();trackFocusRows.clear();
+        View control=trackReturnFocus;trackReturnFocus=null;
+        if(!restoreFocus||isFinishing())return;
+        showOsd();
+        if(tv&&control instanceof LinearLayout&&((LinearLayout)control).getChildCount()>0)
+            ((LinearLayout)control).getChildAt(0).requestFocus();
     }
     private TextView diagnosticFact(LinearLayout parent,String key){
         LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);row.setGravity(Gravity.CENTER_VERTICAL);row.setPadding(dp(10),dp(7),dp(10),dp(7));row.setBackground(shape(0xcc211a30,8,0xff3e3150));
@@ -2441,7 +2463,7 @@ public final class NativePlayerActivity extends Activity {
     }
 
     @Override protected void onPause() {
-        foreground = false;
+        closeTrackPanel(false);foreground = false;
         handler.removeCallbacks(checkpoint);
         boolean pip = Build.VERSION.SDK_INT >= 26 && isInPictureInPictureMode();
         if (player != null) {
@@ -2479,7 +2501,7 @@ public final class NativePlayerActivity extends Activity {
         playerPresence.observe(live?NativePlayerPresence.Surface.FULLSCREEN:NativePlayerPresence.Surface.VOD,liveHolder.current(),state,pos,duration>0?duration:-1);
     }
     private void release() {
-        if(trackPanel!=null){trackPanel.setOnDismissListener(null);trackPanel.dismiss();trackPanel=null;}
+        closeTrackPanel(false);
         handler.removeCallbacks(checkpoint);engineEpoch++;recovering=false;closeAlternate(()->{});
         zapGeneration++;if(!live){episodeGeneration++;episodeSwitchPending=false;vodReloading=false;}
         if(playerPresence!=null)playerPresence.stop();
@@ -2566,6 +2588,28 @@ public final class NativePlayerActivity extends Activity {
     }
 
     @Override public boolean dispatchKeyEvent(KeyEvent key) {
+        if(trackPanel!=null){
+            int code=key.getKeyCode();boolean down=key.getAction()==KeyEvent.ACTION_DOWN;
+            if(code==KeyEvent.KEYCODE_BACK||code==KeyEvent.KEYCODE_ESCAPE){
+                if(!down)closeTrackPanel(true);return true;
+            }
+            int count=trackFocusRows.size();
+            if(count==0)return true;
+            int current=trackFocusRows.indexOf(getCurrentFocus());
+            if(code==KeyEvent.KEYCODE_DPAD_UP||code==KeyEvent.KEYCODE_DPAD_DOWN||code==KeyEvent.KEYCODE_TAB){
+                if(down){
+                    int delta=(code==KeyEvent.KEYCODE_DPAD_UP||(code==KeyEvent.KEYCODE_TAB&&key.isShiftPressed()))?-1:1;
+                    Button target=trackFocusRows.get(current<0?0:(current+delta+count)%count);
+                    target.requestFocus();target.requestRectangleOnScreen(new android.graphics.Rect(0,0,target.getWidth(),target.getHeight()),true);
+                }
+                return true;
+            }
+            if(code==KeyEvent.KEYCODE_DPAD_CENTER||code==KeyEvent.KEYCODE_ENTER||code==KeyEvent.KEYCODE_NUMPAD_ENTER){
+                if(down&&key.getRepeatCount()==0){interceptedDpadKey=code;trackFocusRows.get(current<0?0:current).performClick();}
+                return true;
+            }
+            return true;
+        }
         if (player != null) {
             int code = key.getKeyCode(), repeats = key.getRepeatCount();
             boolean down = key.getAction() == KeyEvent.ACTION_DOWN;
@@ -2645,6 +2689,7 @@ public final class NativePlayerActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
+        if(trackPanel!=null){closeTrackPanel(true);return;}
         if(guidePanel!=null&&guidePanel.getVisibility()==View.VISIBLE){
             closePanels();return;
         }
