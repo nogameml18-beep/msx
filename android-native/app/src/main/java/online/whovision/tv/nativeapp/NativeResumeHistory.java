@@ -113,7 +113,8 @@ final class NativeResumeHistory {
         if(!actual.optString("kind").matches("movie|episode"))throw new IOException("Referência de reprodução inválida");
         if(original!=null&&ref.toString().equals(NativeProfiles.ref(session,original).toString())){
             JSONObject prior=playbackItem(original);
-            for(String field:prior.keySet()){
+            for(java.util.Iterator<String> fields=prior.keys();fields.hasNext();){
+                String field=fields.next();
                 if("adult".equals(field))continue;
                 if(!actual.has(field)||actual.isNull(field)||actual.optString(field).trim().isEmpty())
                     actual.put(field,prior.get(field));
@@ -171,7 +172,8 @@ final class NativeResumeHistory {
         try{
             JSONObject result=new JSONObject(cloudItem.toString());
             if(localItem==null)return result;
-            for(String k:localItem.keySet()) {
+            for(java.util.Iterator<String> fields=localItem.keys();fields.hasNext();) {
+                String k=fields.next();
                 if("adult".equals(k))continue; // never relax/override server classification
                 if(k.startsWith("_"))continue;
                 if((!result.has(k)||result.isNull(k)||result.optString(k).trim().isEmpty())&&!localItem.isNull(k))
