@@ -545,6 +545,31 @@ body #settingsModal #wvLiveBufferMode button,
 body #settingsModal .playerbar button{
  flex:1 1 140px;min-width:0;white-space:normal;overflow-wrap:break-word;
  text-align:center;box-sizing:border-box}
+
+/* ===== Layout iPhone proporcional pos-#284: compacto, safe-area,
+   video sem deformar (contain) no preview e na tela cheia ===== */
+@media (max-width:480px) and (orientation:portrait){
+ body.wvPhoneDevice .wvLiveTouchPremium .liveCinema,
+ body.wvPhoneDevice .wvUnifiedShell .liveCinema{
+  padding:calc(8px + env(safe-area-inset-top,0px)) 10px 0!important;
+  grid-gap:8px!important;box-sizing:border-box}
+ body.wvPhoneDevice .wvPreviewStage{margin:0!important;border-radius:12px;overflow:hidden}
+ body.wvPhoneDevice .wvPreviewStage #video,
+ body.wvPhoneDevice #play.wvLiveDocked #video,
+ body.wvPhoneDevice #play.wvFsTarget #video{
+  object-fit:contain!important;transform:none;background:#000}
+ body.wvPhoneDevice .wvUnifiedShell .livePreview h2{font-size:18px!important;margin:4px 0!important}
+ body.wvPhoneDevice .wvUnifiedShell .channelButton{
+  padding:7px 10px!important;min-height:54px!important;box-sizing:border-box}
+ body.wvPhoneDevice .wvUnifiedShell .channelButton img{width:34px!important;height:34px!important}
+ body.wvPhoneDevice .wvUnifiedShell .categoryButton{padding:7px 10px!important;min-height:44px!important}
+ body.wvPhoneDevice .mobileNav{
+  padding:4px 4px calc(4px + env(safe-area-inset-bottom,0px))!important;box-sizing:border-box}
+ body.wvPhoneDevice .mobileNav .nav span:last-child{font-size:11px!important}
+ body.wvPhoneDevice .wvmd.wvmdTouch .wvmdPoster{
+  width:min(46vw,176px)!important;margin:0 auto!important}
+ body.wvPhoneDevice .wvmd.wvmdTouch h1{font-size:26px!important;line-height:1.15!important}
+}
 </style>
 """
 
