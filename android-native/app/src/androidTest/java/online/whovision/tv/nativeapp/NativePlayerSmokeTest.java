@@ -782,14 +782,15 @@ public final class NativePlayerSmokeTest {
         try(InputStream in=instrumentation.getContext().getAssets().open("wv-vod-tracks-fixture.mp4");ByteArrayOutputStream out=new ByteArrayOutputStream()){
             byte[] bytes=new byte[4096];int n;while((n=in.read(bytes))!=-1)out.write(bytes,0,n);fixture=out.toByteArray();
         }
+        final byte[] englishOnly=englishOnlySyntheticMp4(fixture);
         String revision="0123456789abcdef0123456789abcdef";
         String work="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         JSONObject first=NativeApi.json("kind","movie","seq",91,"name","Fixture original","work_key",work,
-            "variant_quality","HD","alignment","unknown");
+            "variant_quality","HD","variant_audio","original","variant_subtitles","legendado","variants_count",3,"_wv_grouped",true,"alignment","unknown");
         JSONObject second=NativeApi.json("kind","movie","seq",92,"name","Fixture alternativa","work_key",work,
-            "variant_quality","FHD","variant_subtitles","legendado","alignment","unknown");
+            "variant_quality","FHD","variant_audio","dub","variants_count",3,"_wv_grouped",true,"alignment","unknown");
         JSONObject broken=NativeApi.json("kind","movie","seq",93,"name","Fixture inválida","work_key",work,
-            "variant_quality","4K","alignment","unknown");
+            "variant_quality","4K","variants_count",3,"_wv_grouped",true,"alignment","unknown");
         JSONArray items=new JSONArray().put(first).put(second).put(broken);
         java.util.List<Integer> grants=java.util.Collections.synchronizedList(new java.util.ArrayList<>());
         NativeApi fake=new NativeApi((path,body,bearer)->{
@@ -816,7 +817,7 @@ public final class NativePlayerSmokeTest {
             public long open(androidx.media3.datasource.DataSpec spec)throws IOException{
                 String path=spec.uri.getPath();
                 if(path!=null&&path.endsWith("/93.mp4"))throw new IOException("Synthetic broken source");
-                delegate=new androidx.media3.datasource.ByteArrayDataSource(fixture);
+                delegate=new androidx.media3.datasource.ByteArrayDataSource(path!=null&&path.endsWith("/91.mp4")?englishOnly:fixture);
                 return delegate.open(spec);
             }
             public int read(byte[] buffer,int offset,int length)throws IOException{return delegate==null?-1:delegate.read(buffer,offset,length);}
@@ -830,7 +831,7 @@ public final class NativePlayerSmokeTest {
             final NativePlayerActivity activity=created;
             assertTrue("Decode initial VOD",waitPlayer(instrumentation,18000,()->{
                 PlayerView view=findPlayer(activity.getWindow().getDecorView());Player player=view==null?null:view.getPlayer();
-                return player!=null&&player.getPlaybackState()==Player.STATE_READY&&player.getDuration()>5000;
+                return player!=null&&player.getPlaybackState()==Player.STATE_READY&&player.getDuration()>5000&&hasOnlyEnglishAudio(player);
             }));
             instrumentation.runOnMainSync(()->{
                 Player player=findPlayer(activity.getWindow().getDecorView()).getPlayer();
@@ -840,15 +841,22 @@ public final class NativePlayerSmokeTest {
                 Player player=findPlayer(activity.getWindow().getDecorView()).getPlayer();
                 return player.getPlaybackState()==Player.STATE_READY&&!player.getPlayWhenReady()&&Math.abs(player.getCurrentPosition()-4000)<1000;
             }));
+            AtomicReference<View> opened=new AtomicReference<>(), focused=new AtomicReference<>();
             instrumentation.runOnMainSync(()->{
                 View controls=findByDescription(activity.getWindow().getDecorView(),"Áudios e legendas");assertNotNull(controls);controls.performClick();
+                opened.set(activity.trackDialogDecorForTest());focused.set(activity.getCurrentFocus());
             });
-            variantClick(instrumentation,activity,"Consultar versões da lista");
-            variantClick(instrumentation,activity,"Versão: FHD");
+            assertTrue("Verified group fetches dubbed version inline, without replacing modal or inventing a Portuguese track",
+                waitPlayer(instrumentation,10000,()->{
+                    View modal=activity.trackDialogDecorForTest();
+                    return modal==opened.get()&&trackRow(modal,"Áudio: Inglês")!=null&&trackRow(modal,"Áudio: Português")==null
+                        &&trackRow(modal,"Versão: HD")!=null&&String.valueOf(trackRow(modal,"Versão: HD").getContentDescription()).contains("selecionada")
+                        &&trackRow(modal,"Versão: FHD · Dublada")!=null&&activity.getCurrentFocus()==focused.get();
+                }));
+            variantClick(instrumentation,activity,"Versão: FHD · Dublada");
             variantClick(instrumentation,activity,"Versão: Tentar posição atual");
             assertTrue("New actual VOD source committed only after decode, position and pause retained",awaitVodVariant(instrumentation,activity,92,4000));
             instrumentation.runOnMainSync(()->findByDescription(activity.getWindow().getDecorView(),"Áudios e legendas").performClick());
-            variantClick(instrumentation,activity,"Consultar versões da lista");
             variantClick(instrumentation,activity,"Versão: 4K");
             variantClick(instrumentation,activity,"Versão: Tentar posição atual");
             assertTrue("Broken variant actually authorized",waitPlayer(instrumentation,8000,()->grants.contains(93)));
@@ -859,6 +867,53 @@ public final class NativePlayerSmokeTest {
             if(created!=null){final NativePlayerActivity closing=created;instrumentation.runOnMainSync(closing::finish);instrumentation.waitForIdleSync();}
             NativePlayerActivity.installTestVodSource(null);NativeLiveSession.clear(NativeLiveSession.get());
         }
+    }
+    /** Fixture-only ISO-BMFF edit: hide non-English audio and text trak atoms using
+     * same-size free atoms; offsets, actual media bytes and video timing stay intact. */
+    private static byte[] englishOnlySyntheticMp4(byte[] source){
+        byte[] result=source.clone();java.nio.ByteBuffer b=java.nio.ByteBuffer.wrap(result);
+        int moov=mp4Child(b,0,result.length,"moov");
+        assertTrue("Synthetic fixture moov",moov>=0);
+        int end=moov+b.getInt(moov),audio=0,video=0,masked=0;
+        for(int at=moov+8;at+8<=end;){
+            int size=b.getInt(at);assertTrue("Fixture atom size",size>=8&&size<=end-at);
+            if(mp4Type(b,at).equals("trak")){
+                int mdia=mp4Child(b,at+8,at+size,"mdia");
+                assertTrue(mdia>=0);
+                int mediaEnd=mdia+b.getInt(mdia),hdlr=mp4Child(b,mdia+8,mediaEnd,"hdlr");
+                int mdhd=mp4Child(b,mdia+8,mediaEnd,"mdhd");assertTrue(hdlr>=0&&mdhd>=0);
+                String handler=mp4Fourcc(b,hdlr+16);
+                int language=b.getShort(mdhd+(b.get(mdhd+8)==1?40:28))&0xffff;
+                int english=(('e'-96)<<10)|(('n'-96)<<5)|('g'-96);
+                if("vide".equals(handler))video++;
+                else if("soun".equals(handler)&&language==english)audio++;
+                else {b.putInt(at+4,0x66726565);masked++;}
+            }
+            at+=size;
+        }
+        assertEquals("Exactly one English audio track retained",1,audio);
+        assertEquals("Exactly one video retained",1,video);
+        assertTrue("Other actual tracks removed from the fixture only",masked>0);
+        return result;
+    }
+    private static int mp4Child(java.nio.ByteBuffer b,int start,int end,String type){
+        for(int at=start;at+8<=end;){int size=b.getInt(at);if(size<8||size>end-at)return -1;
+            if(type.equals(mp4Type(b,at)))return at;at+=size;}return -1;
+    }
+    private static String mp4Type(java.nio.ByteBuffer b,int at){return mp4Fourcc(b,at+4);}
+    private static String mp4Fourcc(java.nio.ByteBuffer b,int at){
+        char[] c=new char[4];for(int i=0;i<4;i++)c[i]=(char)(b.get(at+i)&255);return new String(c);
+    }
+    private static boolean hasOnlyEnglishAudio(Player player){
+        int audio=0,text=0;boolean english=false;
+        for(androidx.media3.common.Tracks.Group group:player.getCurrentTracks().getGroups()){
+            if(group.getType()==androidx.media3.common.C.TRACK_TYPE_TEXT)text+=group.length;
+            if(group.getType()==androidx.media3.common.C.TRACK_TYPE_AUDIO){
+                audio+=group.length;
+                for(int i=0;i<group.length;i++)english|="en".equals(NativeTrackLabels.preferenceLanguage(group.getTrackFormat(i).language));
+            }
+        }
+        return audio==1&&text==0&&english;
     }
     private void variantClick(Instrumentation instrumentation,NativePlayerActivity activity,String prefix){
         assertTrue("Actual visible VOD variant control: "+prefix,waitPlayer(instrumentation,10000,()->{
