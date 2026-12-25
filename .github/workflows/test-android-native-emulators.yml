@@ -112,6 +112,11 @@ jobs:
           emulator-options: "-no-window -gpu ${{ matrix.gpu || 'swiftshader' }} -feature ${{ matrix.features || '-Vulkan' }} -no-snapshot -noaudio -no-boot-anim"
           disable-animations: true
           script: bash android-native/ci/emulator_ui.sh
+      - name: Diagnose tablet emulator host failure
+        if: failure() && matrix.shape == 'tablet' && matrix.suite == 'journey'
+        run: |
+          free -m
+          (sudo dmesg | grep -Ei 'out of memory|oom|killed process|segfault|qemu' | tail -40) || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
