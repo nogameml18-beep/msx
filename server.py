@@ -19148,6 +19148,8 @@ class Handler(BaseHTTPRequestHandler):
                     'id':'/tv','name':'WhoVision','short_name':'WhoVision',
                     'lang':'pt-BR','description':'Aplicativo WhoVision.',
                     'start_url':'/tv','scope':'/tv','display':'standalone',
+                    'display_override':['standalone','minimal-ui'],
+                    'orientation':'any',
                     'background_color':'#11091C','theme_color':'#11091C',
                     'icons':brand_assets.manifest_icons(),
                 },'application/manifest+json; charset=utf-8',

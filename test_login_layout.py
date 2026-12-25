@@ -15,7 +15,12 @@ class LoginLayoutTests(unittest.TestCase):
             html = server.ASSETS[name]
             self.assertIn(login_layout.MARKER, html, name)
             self.assertIn("Aguardando ativação", html, name)
-            self.assertIn("wvActivationPulse", html, name)
+            self.assertIn("wvActivationDot", html, name)
+            self.assertIn("#wvCinemaMacHelp{display:none!important}", html, name)
+            self.assertIn("*::-webkit-scrollbar{display:none!important;", html, name)
+            self.assertIn("scrollbar-width:none", html, name)
+            self.assertIn("viewport-fit=cover", html, name)
+            self.assertIn("-webkit-tap-highlight-color:transparent", html, name)
             self.assertIn("prefers-reduced-motion", html, name)
             self.assertNotIn("teste grátis por 7 dias", html.lower(), name)
         self.assertNotIn(login_layout.MARKER,
@@ -90,9 +95,26 @@ class LoginLayoutTests(unittest.TestCase):
                     check = page.locator("#check")
                     expect(check).to_contain_text("Aguardando ativação")
                     expect(check).to_have_attribute("data-state", "waiting")
+                    # Status pequeno piscando, sem cara de botão.
                     self.assertEqual(
                         check.evaluate("e=>getComputedStyle(e).animationName"),
-                        "wvActivationPulse")
+                        "none")
+                    self.assertEqual(check.evaluate(
+                        "e=>getComputedStyle(e.querySelector("
+                        "'.wvActivationDot')).animationName"),
+                        "wvActivationDot")
+                    self.assertEqual(check.evaluate(
+                        "e=>getComputedStyle(e).backgroundColor"),
+                        "rgba(0, 0, 0, 0)")
+                    self.assertLess(check.bounding_box()["height"], 40)
+                    expect(page.get_by_role(
+                        "button", name="Senha do MAC")).to_have_count(0)
+                    for selector in ("#code", "#pairing"):
+                        node = page.locator(selector)
+                        self.assertLess(node.bounding_box()["height"], 30,
+                                        selector)
+                        self.assertTrue(node.evaluate(
+                            "e=>e.scrollWidth<=e.clientWidth+1"), selector)
                     self.assertTrue(page.evaluate(
                         "document.documentElement.scrollWidth <= innerWidth + 1"))
                     boxes = page.evaluate("""() => {
@@ -128,7 +150,8 @@ class LoginLayoutTests(unittest.TestCase):
                 expect(page.locator("#check")).to_contain_text(
                     "Aguardando ativação")
                 self.assertEqual(page.locator("#check").evaluate(
-                    "e=>getComputedStyle(e).animationName"), "none")
+                    "e=>getComputedStyle(e.querySelector("
+                    "'.wvActivationDot')).animationName"), "none")
                 context.close()
             finally:
                 browser.close()

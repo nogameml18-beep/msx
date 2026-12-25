@@ -1,8 +1,10 @@
-"""Layout de login em dois cards (referência enviada por Kauan).
+"""Layout de login em dois cards, compacto e organizado.
 
 Só reorganiza/apresenta a entrada existente: autenticação, MAC fixo,
 polling, login tradicional/novo e sub-dispositivos continuam nos fluxos
-atuais. O botão de ativação é o próprio #check, que já chama sync(true).
+atuais. "Aguardando ativação" é só um indicador pequeno piscando (o
+#check continua chamando sync(true) ao ser acionado, sem cara de botão)
+e não existe "Senha do MAC" nesta tela.
 """
 
 MARKER = "wv-login-reference"
@@ -79,10 +81,75 @@ body.wv-login-reference #activation button:focus-visible,body.wv-login-reference
  body.wv-login-reference #activation #check,body.wv-login-reference #activation #check .wvActivationDot{animation:none!important}
 }
 /* Android WebView mínimo: mesmos campos/botão, sem trocar o fluxo. */
-body.wv-login-reference #activation.wv-android-minimal .wvAndroidForm{box-sizing:border-box;padding:26px;background:linear-gradient(160deg,#1a1426,#120e1b 72%);border:1px solid #3d2c55;border-radius:24px}
+body.wv-login-reference #activation.wv-android-minimal .wvAndroidForm{box-sizing:border-box;padding:20px 18px;background:linear-gradient(160deg,#1a1426,#120e1b 72%);border:1px solid #3d2c55;border-radius:24px}
 body.wv-login-reference #activation.wv-android-minimal .wvAndroidField label{position:relative}
-body.wv-login-reference #activation.wv-android-minimal .wvAndroidField input{height:64px;border-radius:14px;font-size:18px}
-body.wv-login-reference #activation.wv-android-minimal .wvAndroidForm button.primary{min-height:62px;border-radius:14px;background:linear-gradient(105deg,#6d28d9,#a855f7);font-size:20px;font-weight:850}
+body.wv-login-reference #activation.wv-android-minimal .wvAndroidField input{height:54px;border-radius:12px;font-size:16px}
+body.wv-login-reference #activation.wv-android-minimal .wvAndroidForm button.primary{min-height:52px;border-radius:12px;background:linear-gradient(105deg,#6d28d9,#a855f7);font-size:17px;font-weight:850}
+
+/* Compacto premium a partir da captura real do iPhone (25/12): mesmo
+   estilo, proporções menores, MAC/código em uma linha e status discreto. */
+body.wv-login-reference #activation.entry{padding:14px 12px calc(16px + env(safe-area-inset-bottom));overscroll-behavior:contain;-webkit-overflow-scrolling:touch;scrollbar-width:none}
+body.wv-login-reference #activation.entry::-webkit-scrollbar{display:none}
+body.wv-login-reference #activation .entryBrand{margin:0 auto 12px}
+body.wv-login-reference #activation .entryBrand .brand{gap:8px;font-size:27px}
+body.wv-login-reference #activation .entryBrand .brandMark{width:34px;height:34px}
+body.wv-login-reference #activation .entryGrid{gap:10px;width:min(520px,100%)}
+body.wv-login-reference #activation .entryLogin,body.wv-login-reference #activation .entryRight{padding:20px 18px;border-radius:20px;transform:none;will-change:auto}
+body.wv-login-reference #activation .entryLogin h1,body.wv-login-reference #activation .entryRight h1{font-size:26px;margin:0 0 6px}
+body.wv-login-reference #activation .entryLogin>p.caption,body.wv-login-reference #activation #wvActivationHelp{font-size:14px;line-height:1.45;margin:0}
+body.wv-login-reference #activation #entryLoginMount label{margin:17px 0 0;font-size:12.5px}
+body.wv-login-reference #activation #entryLoginMount input{height:54px;padding:0 15px;border-radius:12px!important;font-size:16px}
+body.wv-login-reference #activation #entryLoginMount button.primary,body.wv-login-reference #activation #entryLoginMount>button{min-height:52px;margin-top:18px;border-radius:12px;font-size:17px}
+body.wv-login-reference #activation .wvLoginDivider{gap:12px;font-size:13px}
+body.wv-login-reference #activation .entryInfo{gap:0;margin-top:14px}
+body.wv-login-reference #activation .macPanel{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:10px;align-items:center;padding:10px 12px;border-radius:0}
+body.wv-login-reference #activation .macPanel:first-child{border-radius:14px 14px 0 0}
+body.wv-login-reference #activation .macPanel+.macPanel{border-top:0;border-radius:0 0 14px 14px}
+body.wv-login-reference #activation .macPanel small{grid-column:1;letter-spacing:.08em;font-size:10.5px}
+body.wv-login-reference #activation .macValue{grid-column:1;margin-top:2px;font-size:clamp(15px,4.6vw,19px);font-weight:750;letter-spacing:.02em;white-space:nowrap;overflow:hidden}
+body.wv-login-reference #activation #pairing{letter-spacing:.16em}
+body.wv-login-reference #activation .wvMobileCopy{grid-column:2;grid-row:1/span 2;min-width:58px;min-height:40px;padding:6px 10px;font-size:12px}
+body.wv-login-reference .wvActivationQr{grid-column:1/-1;justify-self:center;width:96px;height:96px;margin:10px auto 2px;border-radius:10px}
+body.wv-login-reference .wvActivationQrHint{grid-column:1/-1;font-size:11.5px;margin:2px 0 4px}
+body.wv-login-reference #activation .entryState{padding:0;margin:12px 4px 0;font-size:13.5px;line-height:1.45;text-align:center}
+body.wv-login-reference #activation .entryState:before{display:none!important;content:none!important}
+body.wv-login-reference #activation .wvCinemaEntryActions,body.wv-login-reference #activation #wvDirectEntryActions{gap:8px;margin-top:10px;justify-items:center}
+body.wv-login-reference #activation #check{width:auto;min-height:0;padding:6px 10px;gap:8px;border:0;border-radius:0;background:transparent!important;color:#cbb8e8!important;font-size:13.5px;font-weight:650;cursor:default;box-shadow:none;animation:none!important}
+body.wv-login-reference #activation #check .wvActivationDot{width:8px;height:8px}
+body.wv-login-reference #activation #check[data-state="waiting"] .wvActivationDot{animation:wvActivationDot 1.6s ease-in-out infinite}
+body.wv-login-reference #activation #check[data-state="checking"]{color:#fde68a!important}
+body.wv-login-reference #activation #check[data-state="active"]{color:#6ee7b7!important}
+body.wv-login-reference #activation #check[data-state="error"]{color:#fda4af!important}
+body.wv-login-reference #activation #wvCinemaMacHelp{display:none!important}
+body.wv-login-reference #activation .entryFooter{width:min(520px,100%);margin:12px auto 0;font-size:12px}
+@media (orientation:landscape) and (min-width:760px){
+ body.wv-login-reference #activation .entryGrid{width:min(1080px,100%)}
+ body.wv-login-reference #activation .entryFooter{width:min(1080px,100%)}
+ body.wv-login-reference #activation .macValue{font-size:18px}
+ body.wv-login-reference .wvActivationQr{width:104px;height:104px}
+}
+@media (max-width:420px){
+ body.wv-login-reference #activation .entryLogin,body.wv-login-reference #activation .entryRight{padding:18px 16px;border-radius:18px}
+ body.wv-login-reference #activation .entryLogin h1,body.wv-login-reference #activation .entryRight h1{font-size:25px}
+}
+/* Sensação de aplicativo nativo iOS/Android no app web/PWA: sem barra
+   de rolagem lateral visível (a rolagem por toque continua), sem
+   highlight/callout/seleção acidental e sem zoom automático de input.
+   Guardas por ponteiro grosso para não mexer em TV/MSX de controle. */
+html,body{scrollbar-width:none;-ms-overflow-style:none}
+*::-webkit-scrollbar{display:none!important;width:0!important;height:0!important}
+*{scrollbar-width:none}
+@media (pointer:coarse){
+ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+ body{-webkit-tap-highlight-color:transparent;touch-action:manipulation;overscroll-behavior-y:contain}
+ button,a,[role="button"],.tile,.nav,.macPanel,.entryLogin,.entryRight{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+ input,textarea,select{font-size:16px!important}
+ [role="dialog"],.modal,.settingsModal{overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
+ body.wv-login-reference #activation.entry{padding-top:max(14px,env(safe-area-inset-top));padding-left:max(12px,env(safe-area-inset-left));padding-right:max(12px,env(safe-area-inset-right));padding-bottom:max(16px,env(safe-area-inset-bottom))}
+}
+@media (display-mode:standalone){
+ body{background:#07060c}
+}
 """
 
 SCRIPT = """
@@ -167,11 +234,28 @@ SCRIPT = """
   if(img.getAttribute('src')!==src)img.setAttribute('src',src);
   img.hidden=false;if(hint)hint.hidden=false;
  }
+ function paintCompact(activation){
+  var secret=activation.querySelectorAll('#wvCinemaMacHelp');
+  for(var i=0;i<secret.length;i++)secret[i].parentNode.removeChild(secret[i]);
+  var panels=activation.querySelectorAll('.entryInfo .macPanel');
+  var names=['MAC','Código'];
+  for(var j=0;j<panels.length&&j<names.length;j++){
+   var small=panels[j].querySelector('small');
+   if(small)text(small,names[j]);
+  }
+  var copies=activation.querySelectorAll('.wvMobileCopy');
+  for(var k=0;k<copies.length;k++){
+   if(!copies[k].getAttribute('aria-label'))
+    copies[k].setAttribute('aria-label',(copies[k].textContent||'').trim());
+   text(copies[k],'Copiar');
+  }
+ }
  function paint(){
   if(painting)return;painting=true;
   try{
    document.body.classList.add('wv-login-reference');
    var activation=$('activation');if(!activation)return;
+   paintCompact(activation);
    var android=$('wvAndroidEntryForm');
    if(android){
     paintFields(android);
@@ -263,5 +347,10 @@ def apply(html):
         return html
     if "</head>" not in html or "</body>" not in html:
         return html
+    # Tela cheia de verdade no atalho iOS/Android: conteúdo sob o notch
+    # e a barra de status, com safe-area tratada no CSS acima.
+    html = html.replace(
+        'content="width=device-width,initial-scale=1"',
+        'content="width=device-width,initial-scale=1,viewport-fit=cover"', 1)
     html = html.replace("</head>", f"<style>{CSS}</style></head>", 1)
     return html.replace("</body>", SCRIPT + "</body>", 1)
