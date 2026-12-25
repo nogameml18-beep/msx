@@ -60,8 +60,8 @@ if [[ -n "${WV_LEGACY_PREVIEW_APK:-}" && "$result" -eq 0 ]]; then
   adb shell pm path online.whovision.tv.nativepreview5 | grep -q '^package:'
   adb shell dumpsys package online.whovision.tv.nativepreview4 | grep 'versionCode=31' > /tmp/wv-preview4-after
   diff -u /tmp/wv-preview4-before /tmp/wv-preview4-after
-  adb shell dumpsys package online.whovision.tv.nativepreview5 | grep 'versionCode=33'
-  echo 'SIDE_BY_SIDE_APPROVED old=nativepreview4:31 new=nativepreview5:33'
+  adb shell dumpsys package online.whovision.tv.nativepreview5 | grep 'versionCode=34'
+  echo 'SIDE_BY_SIDE_APPROVED old=nativepreview4:31 new=nativepreview5:34'
 fi
 mkdir -p android-native/app/build/native-ui-screenshots
 missing=0
