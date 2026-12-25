@@ -18,20 +18,18 @@ class HomeReferenceTests(unittest.TestCase):
                 'aria-label="Ajudas e Links"',
                 "Aviso importante",
                 "O WhoVision é um tocador de mídia.",
-                "Sua lista M3U ou Xtream, em qualquer tela.",
+                "Sua lista, em qualquer tela.",
                 "Abrir o aplicativo",
                 "Baixar o aplicativo",
                 "Uso responsável",
                 "Comece em três passos",
                 "Instale ou abra",
-                "Informe seu acesso",
-                "Entre e assista",
-                "Android TV, TV Box e Fire TV",
-                "Controle total no celular",
-                "Ajustes e soluções",
-                "Experiência LG via MSX",
-                "Experiência Samsung via MSX",
-                "Login novo e sub-dispositivos",
+                "Entre com seu acesso",
+                "Assista",
+                "Na tela grande",
+                "No seu celular",
+                "Na sua Smart TV",
+                "Para toda a família",
                 "Acesse agora",
                 "Escolha um dispositivo",
                 "O que é o WhoVision",
@@ -42,25 +40,20 @@ class HomeReferenceTests(unittest.TestCase):
                 "LG",
                 "Samsung",
                 "Navegador",
-                "Portal WhoVision",
+                "Quem vai assistir?",
                 "Por dentro do aplicativo",
-                "M3U e Xtream",
+                "Top 10 Filmes",
                 "Canais da sua lista",
-                "Filmes e séries da sua lista",
+                "Filmes e séries",
                 "Continuar assistindo",
                 "Perfis da família",
                 "Sua lista protegida",
-                "Plataforma otimizada",
-                "Disponível em todo lugar",
-                "Diferenciais WhoVision",
-                "Gestão para Master e Revenda",
                 "Plano simples",
                 "Mensal, sem complicação",
-                "Até 4 sub-dispositivos",
                 "Até 4 perfis",
-                "FAQ rápida",
+                "Perguntas rápidas",
                 "Preciso de uma lista para usar?",
-                "Direitos autorais",
+                "direitos autorais",
                 "Revende o WhoVision?",
                 "Entrar no painel",
                 "plano",
@@ -82,23 +75,26 @@ class HomeReferenceTests(unittest.TestCase):
             self.assertNotIn("indicação", page.lower())
             self.assertNotIn("desconto", page.lower())
             self.assertNotIn("depoimento", page.lower())
-            self.assertEqual(page.count("data-carousel-slide role="), 6)
-            self.assertEqual(page.count("data-carousel-dot aria-label="), 6)
+            for termo in ("EPG", "DNS", "código do provedor", "login novo",
+                          "sub-dispositivo", "MSX", "Master", "M3U", "Xtream",
+                          "monitoramento", "créditos"):
+                self.assertNotIn(termo, page)
+            self.assertEqual(page.count("data-carousel-slide role="), 4)
+            self.assertEqual(page.count("data-carousel-dot aria-label="), 4)
             self.assertEqual(page.count("data-device-option=\""), 6)
             self.assertIn('role="tablist" aria-label="Escolha um dispositivo"', page)
             self.assertIn("data-device-panel", page)
             self.assertIn("js-reveal", page)
-            self.assertIn("--parallax", page)
+            self.assertNotIn("--parallax", page)
             order = (
-                "Android TV, TV Box e Fire TV",
+                "Na tela grande",
                 "O WhoVision é um tocador de mídia.",
                 "O que é o WhoVision",
                 "Comece em três passos",
                 "Escolha o seu aparelho",
                 "Por dentro do aplicativo",
-                "Plataforma otimizada",
                 "Plano simples",
-                "FAQ rápida",
+                "Perguntas rápidas",
                 "Uso responsável",
                 "Revende o WhoVision?",
             )
@@ -120,12 +116,8 @@ class HomeReferenceTests(unittest.TestCase):
 
         for href in (
             "/ajuda?tutorial=android-android-tv-e-fire-tv",
-            "/ajuda?tutorial=media-station-x",
-            "/ajuda?tutorial=proteja-o-acesso",
-            "/ajuda?tutorial=login-tradicional-e-login-novo",
-            "/ajuda?tutorial=entrar-no-aplicativo",
-            "/ajuda?tutorial=clientes-e-sub-dispositivos",
-            "/ajuda?tutorial=capas-ou-epg-nao-aparecem",
+            "/ajuda",
+            "#onde-funciona",
         ):
             self.assertIn(f'href="{href}"', panel)
             self.assertIn(f'href="{href}"', app)

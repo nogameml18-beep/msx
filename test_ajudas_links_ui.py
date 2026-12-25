@@ -28,13 +28,16 @@ class HelpContentTests(unittest.TestCase):
             self.assertIn('href="/ajuda"', page)
             self.assertIn('aria-label="Ajudas e Links"', page)
             self.assertIn(">?</a>", page)
-            self.assertGreaterEqual(page.count("<article"), 13)
+            self.assertGreaterEqual(page.count("<article"), 9)
             self.assertNotIn("<form", page.lower())
             self.assertNotIn("password", page.lower())
         panel = hr.landing_html("panel")
-        for text in ("Clientes e dispositivos", "Revendas e créditos",
-                     "DNS e código do provedor", "Listas e catálogo"):
+        for text in ("WhoVision oficial", "Área de revenda",
+                     "Abrir o aplicativo", "Ajudas e Links"):
             self.assertIn(text, panel)
+        for termo in ("EPG", "DNS", "código do provedor", "login novo",
+                      "sub-dispositivo", "MSX"):
+            self.assertNotIn(termo, panel)
         self.assertNotIn("Área oficial para administradores e revendedores autorizados gerenciarem", panel)
 
     def test_help_covers_panel_app_problems_and_security(self):

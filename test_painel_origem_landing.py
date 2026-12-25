@@ -81,8 +81,11 @@ class PanelOriginLandingTests(unittest.TestCase):
         self.assertIn('href="/admin"', data)
         self.assertIn("https://" + APP + "/tv", data)
         self.assertIn("https://" + APP + "/download", data)
-        self.assertIn("código do provedor", data)
-        self.assertIn("Media Station X", data)
+        self.assertIn("Área de revenda", data)
+        self.assertIn("Escolha um dispositivo", data)
+        for termo in ("EPG", "DNS", "código do provedor", "login novo",
+                      "sub-dispositivo", "MSX"):
+            self.assertNotIn(termo, data)
         self.assertNotIn("password", data.lower())
         self.assertNotIn("<form", data.lower())
         self.assertNotIn("Windows", data)
@@ -97,8 +100,8 @@ class PanelOriginLandingTests(unittest.TestCase):
 
     def test_landing_unit(self):
         page = hr.landing_html("panel")
-        for text in ("Clientes e dispositivos", "Revendas e créditos",
-                     "DNS e código do provedor", "Domínio oficial"):
+        for text in ("WhoVision oficial", "Área de revenda",
+                     "Abrir o aplicativo", "Ajudas e Links"):
             self.assertIn(text, page)
 
 
