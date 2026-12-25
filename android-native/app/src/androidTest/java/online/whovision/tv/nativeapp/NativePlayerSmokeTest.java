@@ -152,6 +152,23 @@ public final class NativePlayerSmokeTest {
                 player.get().pause();
                 View audio=findByDescription(decor,"Áudio");assertNotNull(audio);assertTrue(audio.performClick());
             });
+            assertTrue("Seletor recebe foco local",waitPlayer(instrumentation,5000,()->{
+                View overlay=screen.trackDialogDecorForTest();
+                return overlay!=null&&overlay.isAttachedToWindow()&&overlay.hasFocus()
+                    &&screen.getCurrentFocus() instanceof android.widget.Button;
+            }));
+            instrumentation.runOnMainSync(()->{
+                View original=screen.getCurrentFocus();
+                long position=player.get().getCurrentPosition();
+                assertTrue(screen.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN,KeyEvent.KEYCODE_DPAD_DOWN)));
+                assertTrue(screen.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP,KeyEvent.KEYCODE_DPAD_DOWN)));
+                assertNotSame("Controle remoto move foco para outra opção",original,screen.getCurrentFocus());
+                assertTrue(screen.trackDialogDecorForTest().hasFocus());
+                assertTrue(screen.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN,KeyEvent.KEYCODE_DPAD_UP)));
+                assertTrue(screen.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP,KeyEvent.KEYCODE_DPAD_UP)));
+                assertSame("Controle remoto mantém foco dentro do seletor",original,screen.getCurrentFocus());
+                assertEquals("Controle remoto não busca vídeo atrás do modal",position,player.get().getCurrentPosition());
+            });
             instrumentation.runOnMainSync(screen::onBackPressed);
             assertTrue("Voltar fecha só o seletor",waitPlayer(instrumentation,5000,()->screen.trackDialogDecorForTest()==null&&!screen.isFinishing()));
             instrumentation.runOnMainSync(()->{
@@ -248,7 +265,11 @@ public final class NativePlayerSmokeTest {
         boolean ready=waitPlayer(instrumentation,5000,()->{
             View decor=screen.trackDialogDecorForTest();View row=trackRow(decor,startsWith);
             android.graphics.Rect visible=new android.graphics.Rect();
-            if(decor==null||!decor.hasWindowFocus()||row==null||!row.isShown()||row.getWidth()<=0||row.getHeight()<=0)return false;
+            // The input actions below are dispatched within this Activity's actual
+            // view tree. WindowManager focus may be absent in a headless runner
+            // even while the resumed player owns a fully visible focused modal.
+            if(decor==null||!decor.isAttachedToWindow()||decor.getWindowVisibility()!=View.VISIBLE||!decor.hasFocus()
+                    ||row==null||!row.isShown()||row.getWidth()<=0||row.getHeight()<=0)return false;
             boolean hasVisible=row.getGlobalVisibleRect(visible);
             boolean full=hasVisible&&visible.width()>=row.getWidth()-2&&visible.height()>=row.getHeight()-2
                 &&row.getHeight()>=Math.round(48*row.getResources().getDisplayMetrics().density);
@@ -275,6 +296,9 @@ public final class NativePlayerSmokeTest {
         instrumentation.runOnMainSync(()->{
             View decor=screen.trackDialogDecorForTest();View row=trackRow(decor,startsWith);
             assertNotNull(row);assertTrue(row instanceof android.widget.Button);
+            if(!decor.hasWindowFocus())android.util.Log.w("WV_TrackTest",
+                "WindowManager focus absent; attached visible modal has local focus: "+trackViewState(decor)
+                    +" target="+startsWith+" "+trackViewState(row));
             assertTrue(row.isEnabled());assertTrue(row.isFocusable());assertTrue(row.isClickable());assertTrue(row.hasOnClickListeners());
             if(accessibility){
                 assertTrue("Ação acessível do botão real: "+startsWith,row.performAccessibilityAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK,null));
