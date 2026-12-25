@@ -120,7 +120,7 @@ ROBOTS = "User-agent: *\nAllow: /$\nDisallow: /admin\nDisallow: /api/\nDisallow:
 
 def sitemap(kind):
     host = PANEL_HOST if kind == "panel" else APP_HOST
-    paths = ["/", "/ajuda", "/admin"] if kind == "panel" else ["/", "/ajuda", "/download"]
+    paths = ["/", "/admin"] if kind == "panel" else ["/", "/download"]
     urls = "".join(f"<url><loc>https://{host}{p}</loc></url>" for p in paths)
     return (
         '<?xml version="1.0" encoding="UTF-8"?>'

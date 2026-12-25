@@ -272,7 +272,6 @@ small{font-size:.86rem;line-height:1.45}.sectionLabel{font-size:.72rem;letter-sp
 #helpBtn{flex:0 0 auto;display:grid;place-items:center;width:46px;height:46px;min-height:46px;padding:0;border-radius:50%;background:#2a2142;border-color:#7252b5;color:#fff;font-size:1.3rem;font-weight:850}
 #helpBtn[aria-current="page"]{background:#7447cc;border-color:#c6acff;box-shadow:0 0 0 3px #7447cc33}
 .loginTop{display:flex;align-items:center;justify-content:space-between;gap:14px}
-.loginHelp{display:grid;place-items:center;width:44px;height:44px;border:1px solid #7252b5;border-radius:50%;background:#2a2142;color:#fff;text-decoration:none;font-size:1.25rem;font-weight:850}
 .card{border-color:#343a4f;border-radius:20px;background:linear-gradient(155deg,#1a1e2e,#121522 74%);box-shadow:0 14px 36px #05070d2e}
 .metric{min-height:104px;padding:16px;border-radius:18px;background:linear-gradient(155deg,#1c2031,#141827 74%);box-shadow:0 10px 28px #05070d26}
 .metric .metricLabel{font-size:.94rem;line-height:1.35}.metric strong{font-size:2rem;line-height:1.1}
@@ -298,7 +297,7 @@ small{font-size:.86rem;line-height:1.45}.sectionLabel{font-size:.72rem;letter-sp
 
 BODY = """
 <section id="login"><div class="card stack login-card"><form id="loginForm" class="stack">
-<div class="loginTop"><div class="brand">Who<b>Vision</b></div><a class="loginHelp" href="/ajuda" aria-label="Ajudas e Links" title="Ajudas e Links">?</a></div><div><h1>Entrar no painel</h1><p class="subtle">Administração WhoVision</p></div>
+<div class="loginTop"><div class="brand">Who<b>Vision</b></div></div><div><h1>Entrar no painel</h1><p class="subtle">Administração WhoVision</p></div>
 <label>Usuário ou e-mail<input id="email" type="text" autocomplete="username" required placeholder="seu-usuario ou voce@exemplo.com"></label>
 <label>Senha<input id="password" type="password" autocomplete="current-password" required></label>
 <button class="primary">Entrar</button><p id="loginMsg" role="status" data-error></p>

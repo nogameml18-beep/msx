@@ -27,12 +27,12 @@ class HomeReferenceBrowserTests(unittest.TestCase):
                         page.set_content(host_routing.landing_html(kind))
 
                         reseller = page.get_by_role("link", name="Área de revenda").first
-                        help_link = page.get_by_role("link", name="Ajudas e Links", exact=True).first
                         expect(reseller).to_be_visible()
-                        expect(help_link).to_be_visible()
+                        expect(page.get_by_role(
+                            "link", name="Ajudas e Links")).to_have_count(0)
                         expect(page.get_by_role(
                             "heading",
-                            name="Sua lista M3U ou Xtream, em qualquer tela.",
+                            name="Sua lista, em qualquer tela.",
                         )).to_be_visible()
                         expect(page.get_by_role(
                             "link", name="Abrir o aplicativo").first).to_be_visible()
@@ -45,9 +45,7 @@ class HomeReferenceBrowserTests(unittest.TestCase):
 
                         header_box = page.locator("header").bounding_box()
                         reseller_box = reseller.bounding_box()
-                        help_box = help_link.bounding_box()
                         self.assertLessEqual(reseller_box["height"], 44)
-                        self.assertLessEqual(help_box["height"], 44)
                         self.assertGreaterEqual(reseller_box["y"], header_box["y"])
                         self.assertLessEqual(
                             reseller_box["y"] + reseller_box["height"],
@@ -103,8 +101,8 @@ class HomeReferenceBrowserTests(unittest.TestCase):
                                  "Baixar o aplicativo")
                 page.get_by_role("tab", name="Celular", exact=True).press("ArrowRight")
                 self.assertEqual(page.locator("[data-device-title]").inner_text(),
-                                 "Smart TV LG via MSX")
-                self.assertIn("tv.whovision.online",
+                                 "Smart TV LG")
+                self.assertNotIn("MSX",
                               page.locator("[data-device-steps]").inner_text())
                 page.get_by_role("tab", name="Navegador", exact=True).click()
                 self.assertEqual(page.locator("[data-device-panel-cta]").get_attribute("href"),
@@ -147,15 +145,15 @@ class HomeReferenceBrowserTests(unittest.TestCase):
                 self.assertEqual(dots.nth(1).get_attribute("aria-current"), "true")
                 page.get_by_role("button", name="Slide anterior").click()
                 self.assertEqual(dots.nth(0).get_attribute("aria-current"), "true")
-                page.get_by_role("button", name="Ir para o slide 4").click()
-                self.assertEqual(dots.nth(3).get_attribute("aria-current"), "true")
+                page.get_by_role("button", name="Ir para o slide 3").click()
+                self.assertEqual(dots.nth(2).get_attribute("aria-current"), "true")
                 carousel.focus()
                 page.keyboard.press("ArrowRight")
-                self.assertEqual(dots.nth(4).get_attribute("aria-current"), "true")
+                self.assertEqual(dots.nth(3).get_attribute("aria-current"), "true")
                 page.keyboard.press("Home")
                 self.assertEqual(dots.nth(0).get_attribute("aria-current"), "true")
                 page.keyboard.press("End")
-                self.assertEqual(dots.nth(5).get_attribute("aria-current"), "true")
+                self.assertEqual(dots.nth(3).get_attribute("aria-current"), "true")
                 box = carousel.bounding_box()
                 page.mouse.move(box["x"] + box["width"] * .8,
                                 box["y"] + box["height"] * .45)
@@ -169,7 +167,7 @@ class HomeReferenceBrowserTests(unittest.TestCase):
                 self.assertEqual(cta.inner_text(), "Escolha um dispositivo")
                 self.assertEqual(cta.get_attribute("href"), "#onde-funciona")
                 self.assertEqual(cta.evaluate(
-                    "el => getComputedStyle(el).position"), "fixed")
+                    "el => getComputedStyle(el).position"), "static")
                 self.assert_no_horizontal_overflow(page)
                 self.assertEqual(errors, [])
             finally:

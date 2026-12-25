@@ -18755,7 +18755,7 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/robots.txt':return self.send(200,host_routing.ROBOTS,'text/plain; charset=utf-8')
             if path=='/sitemap.xml':return self.send(200,host_routing.sitemap(_surface),'application/xml; charset=utf-8')
             if path=='/' and _surface:return self.send(200,host_routing.landing_html(_surface),'text/html; charset=utf-8')
-            if path=='/ajuda':return self.send(200,help_page.help_html(host_routing.PANEL_HOST,host_routing.APP_HOST,_surface),'text/html; charset=utf-8')
+            if path=='/ajuda':return self.send(302,b'',headers={'Location':'/'})
             if path=='/download':
                 info=android_version()
                 version=info.get('versionName') or ''
@@ -18778,7 +18778,7 @@ class Handler(BaseHTTPRequestHandler):
                       'background:linear-gradient(105deg,#6d28d9,#c026d3);color:#fff;text-decoration:none;font-weight:850}'
                       'a:focus-visible{outline:3px solid #e3c6ff;outline-offset:3px}@media(max-width:560px){main{padding:24px}.primary{width:100%}}'
                       '</style></head><body><div class="wrap"><header><a class="brand" href="/">Who<b>Vision</b></a>'
-                      '<a class="help" href="/ajuda" aria-label="Ajudas e Links" title="Ajudas e Links">?</a></header>'
+                      '</header>'
                       '<main><span class="tag">Download oficial</span><h1>WhoVision para Android</h1>'
                       '<p>'+detail+'Para Android e Fire TV. Instale somente a partir desta página oficial.</p>'+link+
                       '</main></div></body></html>')
