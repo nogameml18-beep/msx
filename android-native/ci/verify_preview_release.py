@@ -18,9 +18,9 @@ PREVIEW_PACKAGE = "online.whovision.tv.nativepreview4"
 # Public certificate fingerprint of the persistent native preview signer.
 PREVIEW_CERT = "f32c97a0669b896175f49f03c4cd4af51ddf79cb52d2f64ed3ae78ccdccc4acf"
 PREVIEW5_PACKAGE = "online.whovision.tv.nativepreview5"
-# Filled only after protected key generation and verified durable custody.
-# None MUST block any distribution of preview5 (CI debug signing is not release).
-PREVIEW5_CERT = None
+# Public certificate pinned after protected signing-vault storage and encrypted backup.
+# Absence or mismatch MUST block distribution. CI debug signing is not release.
+PREVIEW5_CERT = "04f1566246490a8a5146c606679f1cb8ea7c688473f1ccab814641ec66d923f0"
 
 def expected_certificate(package):
     certificate = {PREVIEW_PACKAGE: PREVIEW_CERT, PREVIEW5_PACKAGE: PREVIEW5_CERT}.get(package)

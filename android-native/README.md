@@ -367,3 +367,22 @@ sem ordem "provider" em Filmes/Séries, sem `recent` no Ao vivo, sem
 ordenação no Ao vivo M3U, EPG máximo de 7 dias corridos, sem campo de
 trailer e favoritos/continuar sem capa no registro (capa vem de
 metadados reais, limitada a 24 buscas por abertura da Minha lista).
+
+
+## Assinatura exclusiva da prévia 5 (2.0.19)
+
+O pacote `online.whovision.tv.nativepreview5` é independente da prévia 4.
+Seu certificado público SHA-256 está fixado no verificador
+`ci/verify_preview_release.py`. A chave PKCS#12 é cifrada e guardada
+no ambiente GitHub `whovision-preview5-signing`, limitado à branch
+`feat/native-preview5-isolated-219` com revisão manual do proprietário.
+Os segredos são `WV_PREVIEW5_KEYSTORE_B64`, `WV_PREVIEW5_STORE_PASSWORD`
+e `WV_PREVIEW5_KEY_PASSWORD`; nunca registrar valores em Git ou logs.
+Há cópia cifrada independente sob custódia do proprietário. A senha fica
+separada no ambiente protegido. O CI comum continua usando assinatura
+local descartável e não usa esses segredos. Não publicar artefatos
+permanentemente assinados em Actions públicos; verificar o conteúdo contra
+o APK exato testado, os esquemas v1/v2/v3 e a identidade do pacote antes de
+qualquer entrega autorizada. Não alterar a assinatura nem o canal OTA da
+prévia 4. A nova chave pode gerar um MAC diferente em aparelhos modernos;
+novo vínculo deve usar o fluxo autorizado de recuperação/login.
