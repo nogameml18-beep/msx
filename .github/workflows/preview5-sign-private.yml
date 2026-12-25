@@ -81,11 +81,20 @@ jobs:
           import json, os, pathlib, re, sys
           path=pathlib.Path(sys.argv[1])
           read=lambda f: json.loads((path/f).read_text())
+          # Version 34 is restricted to the exact reviewed PR #287 candidate.
+          candidate_branch="feat/native-preview5-isolated-219"
+          if os.environ["VERSION_CODE"]=="34":
+              candidate_branch="feat/native-preview5-vod-premium-221"
+              assert os.environ["TESTED_COMMIT"]=="5b62e34e8d1c7822c9b8a9856802c97fec78e1d5"
+              assert os.environ["BUILD_RUN"]=="51836381376"
+              assert os.environ["UI_RUN"]=="51836381496"
+              assert os.environ["ARTIFACT_ID"]=="17868453559"
+              assert os.environ["APK_SHA"]=="cf6405bb6d1f931fce46bf2bc94c269097fd811e5902439c3d1c8a103ef01a32"
           for file, workflow in (("build.json",466160783), ("ui.json",466174206)):
               run=read(file)
               assert run["workflow_id"]==workflow
               assert run["head_sha"]==os.environ["TESTED_COMMIT"]
-              assert run["head_branch"]=="feat/native-preview5-isolated-219"
+              assert run["head_branch"]==candidate_branch
               assert run["head_repository"]["full_name"]==os.environ["REPO"]
               assert run["event"]=="pull_request" and run["status"]=="completed" and run["conclusion"]=="success"
           jobs=read("jobs.json")["jobs"]
@@ -131,6 +140,8 @@ jobs:
           assert "name='online.whovision.tv.nativepreview5'" in line
           assert "versionCode='"+os.environ["VERSION_CODE"]+"'" in line
           assert re.search(r"versionName='2\.0\.[0-9]+-native-preview-debug'",line)
+          if os.environ["VERSION_CODE"]=="34":
+              assert "versionName='2.0.21-native-preview-debug'" in line
           assert re.search(r"^sdkVersion:'22'$",raw,re.M)
           PY
           echo "All CI, APK and recipient checks passed."
