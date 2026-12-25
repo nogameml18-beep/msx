@@ -7772,7 +7772,7 @@ function liveUnifiedGrid(c){
   }
   display(false);
   if(cat&&!data[key]){
-   status.hidden=currentGroups.length>0;if(!currentGroups.length)status.textContent='Carregando canais…';
+   status.textContent='Carregando canais…';
    var savedPage=restoring&&session.lastCategoryPage&&session.lastCategoryPage.key===cat.key?session.lastCategoryPage:null;
    load(cat,true,0,savedPage).then(function(rows){
     if(!valid()||epoch!==categoryEpoch)return;
