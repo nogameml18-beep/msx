@@ -51,12 +51,12 @@ public final class NativeMainActivity extends Activity {
     private final ExecutorService detailsIo=Executors.newSingleThreadExecutor();
     private final ExecutorService artworkIo=Executors.newFixedThreadPool(4);private final android.util.LruCache<String,java.util.List<String>> fallbackArt=new android.util.LruCache<>(256);private final java.util.Map<String,Long> artAttempt=new java.util.HashMap<>();private final java.util.Map<String,Integer> artRetries=new java.util.HashMap<>();private final java.util.Map<String,java.util.List<Runnable>> artWaiters=new java.util.HashMap<>();
     private final ExecutorService homeIo=Executors.newFixedThreadPool(2);
-    private int homeRefreshAttempts=0;private final java.util.Set<String> continueTried=new java.util.HashSet<>();
+    private int homeRefreshAttempts=0;private Runnable homeRetry;private ScrollView pendingHomeScroll;private int pendingHomeOffset;private final java.util.Set<String> continueTried=new java.util.HashSet<>();
     private final java.util.Map<String,JSONObject> continueEnriched=new java.util.HashMap<>();
     // Catalog gets its own pool: a slow home/profile/settings call on the
     // shared single thread used to queue Filmes/Séries behind it with no
     // deadline, which read as "Carregando catálogo autorizado…" forever.
-    private final ExecutorService entryIo=Executors.newSingleThreadExecutor();private Future<?> entryTask;private int entryEpoch;private boolean entryVisible;private String entryMessage="Preparando sua lista…";private TextView entryText;private ProgressBar entryProgress;private int entryStage;private NativeEntryCache entryCache;private NativeUpdater nativeUpdater;private NativeStartupIntro startupIntro;private boolean startupUpdateChecked,startupIntroShown;
+    private final ExecutorService entryIo=Executors.newSingleThreadExecutor();private Future<?> entryTask;private int entryEpoch;private boolean entryVisible;private String entryMessage="Preparando sua lista…";private TextView entryText;private ProgressBar entryProgress;private int entryStage;private NativeEntryCache entryCache;private NativeUpdater nativeUpdater;private NativeStartupIntro startupIntro;private boolean startupUpdateChecked,startupIntroShown,startupChecking;private String pendingStartupLogin;
     private final ExecutorService catalogIo=Executors.newFixedThreadPool(4);private final ExecutorService vodPageIo=Executors.newSingleThreadExecutor();private Future<?> vodTask;private long vodRetryAfter;private NativeVodPager vodPager;private TextView vodStatus;private Future<?> catalogTask;private Runnable catalogWatchdog;
     private final Handler main=new Handler(Looper.getMainLooper());private final Runnable startStartupIntro=this::showStartupIntroWhenResumed;private NativeTokenStore store;private NativeImages images;
     private NativeApi.Session session;
@@ -70,7 +70,7 @@ public final class NativeMainActivity extends Activity {
     private int after=0,generation=0,catalogTotal=-1;private final java.util.ArrayList<Integer> pageStack=new java.util.ArrayList<>();private boolean busy=false,tv;private JSONArray categories=new JSONArray();
     private final android.util.LruCache<String,JSONObject> pages=new android.util.LruCache<>(24);private JSONObject[] cachedHome;private long cachedHomeAt=0;
     private final java.util.Map<String,Long> pageTimes=new java.util.HashMap<>();
-    private void clearCatalogCache(){stopLivePages();fallbackArt.evictAll();artAttempt.clear();artRetries.clear();artWaiters.clear();pages.evictAll();pageTimes.clear();cachedHome=null;cachedHomeAt=0;catalogTotal=-1;cacheCreated=System.currentTimeMillis();}
+    private void clearCatalogCache(){homeRefreshAttempts=0;pendingHomeScroll=null;pendingHomeOffset=0;if(homeRetry!=null){main.removeCallbacks(homeRetry);homeRetry=null;}stopLivePages();fallbackArt.evictAll();artAttempt.clear();artRetries.clear();artWaiters.clear();pages.evictAll();pageTimes.clear();cachedHome=null;cachedHomeAt=0;catalogTotal=-1;cacheCreated=System.currentTimeMillis();}
     private void putPage(String key,JSONObject page){pages.put(key,page);pageTimes.put(key,System.currentTimeMillis());}
     // First page + categories survive relaunch (same revision/profile/
     // parental scope only) so Filmes/Séries/Ao vivo open instantly and
@@ -160,18 +160,36 @@ public final class NativeMainActivity extends Activity {
     private android.widget.FrameLayout heroHolder;
     private final Runnable heroTick=new Runnable(){public void run(){
         if(session==null||!"home".equals(tab)||heroHolder==null||heroItems.size()<2||playbackPrefs().enabled("performance"))return;
-        if(System.currentTimeMillis()>=heroPausedUntil&&!heroHolder.hasFocus()&&!isFinishing()){
+        ScrollView scroll=currentHomeScroll();
+        boolean heroVisible=scroll!=null&&scroll.getScrollY()<heroHolder.getBottom();
+        if(heroVisible&&System.currentTimeMillis()>=heroPausedUntil&&!heroHolder.hasFocus()&&!isFinishing()){
             heroIndex=NativeParity.heroNext(heroIndex,heroItems.size(),1);renderHero();}
         main.postDelayed(this,6000);}};
     private final java.util.Map<String,JSONObject> collectionEnriched=new java.util.HashMap<>();
     private final java.util.Set<String> collectionTried=new java.util.HashSet<>();
     interface Work<T>{T run()throws Exception;}interface Done<T>{void done(T value);}interface IntAction{void run(int value);}
-    @Override public void onCreate(Bundle state){super.onCreate(state);tv=isTv();if(tv)setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);store=new NativeTokenStore(this);images=new NativeImages(this);entryCache=new NativeEntryCache(this);nativeUpdater=new NativeUpdater(this);localCollections=new NativeLocalCollections(this);mac=DeviceMac.resolve(this);showActivation(store.paused()?"Sessão local encerrada. Verifique a ativação para entrar novamente.":"Verificando acesso autorizado…");startupIntro=new NativeStartupIntro(this,()->{startupIntro=null;checkStartupUpdate();});if(!store.paused())connect(false);}
+    @Override public void onCreate(Bundle state){super.onCreate(state);tv=isTv();if(tv)setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);store=new NativeTokenStore(this);images=new NativeImages(this);entryCache=new NativeEntryCache(this);nativeUpdater=new NativeUpdater(this);localCollections=new NativeLocalCollections(this);mac=DeviceMac.resolve(this);
+        // A cold start is not an authentication failure. Never inflate the
+        // credential form until the proof/status request actually needs it.
+        startupIntro=new NativeStartupIntro(this,()->{startupIntro=null;revealPendingStartupLogin();checkStartupUpdate();});
+        startupChecking=!store.paused();showStartupGate();
+        if(startupChecking)connect(false);else pendingStartupLogin="Sessão local encerrada. Verifique a ativação para entrar novamente.";
+    }
+    private void showStartupGate(){
+        activationVisible=false;authenticatedWaitVisible=false;message=null;buildRoot();
+        root.setBackgroundColor(0xff09090e);
+        LinearLayout center=linear(LinearLayout.VERTICAL);center.setGravity(Gravity.CENTER);
+        root.addView(center,new LinearLayout.LayoutParams(-1,-1));brand(center);
+    }
+    private void revealPendingStartupLogin(){
+        if(pendingStartupLogin==null||session!=null||isFinishing())return;
+        String note=pendingStartupLogin;pendingStartupLogin=null;showActivation(note);
+    }
     private void showStartupIntroWhenResumed(){
         // Android 5.1 TV can briefly pause/resume a freshly created
         // singleTask Activity before its first window is visible. Start
         // only after the resumed state settles, not from onCreate.
-        if(foreground&&!isFinishing()&&startupIntro!=null&&!startupIntroShown){startupIntroShown=true;startupIntro.show();}
+        if(foreground&&!isFinishing()&&startupIntro!=null&&!startupIntroShown){startupIntroShown=true;startupIntro.show();revealPendingStartupLogin();}
     }
     private void checkStartupUpdate(){if(!startupUpdateChecked&&foreground&&startupIntro==null&&!isFinishing()&&previewTestTransport==null&&nativeUpdater!=null){startupUpdateChecked=true;nativeUpdater.check(false);}}
     private boolean isTv(){UiModeManager u=(UiModeManager)getSystemService(Context.UI_MODE_SERVICE);return (u!=null&&u.getCurrentModeType()==Configuration.UI_MODE_TYPE_TELEVISION)||NativeDisplay.fire(Build.MANUFACTURER,Build.MODEL)||getPackageManager().hasSystemFeature("android.software.leanback");}
@@ -289,6 +307,8 @@ public final class NativeMainActivity extends Activity {
         return "";
     }
     private void showActivation(String state){
+        if(startupIntro!=null&&!startupIntroShown){pendingStartupLogin=state;return;}
+        pendingStartupLogin=null;
         closeSearch();stopEntrySync();profileChoiceEpoch++;profileChoosing=false;profileRetryId="";authenticatedWaitVisible=false;activationVisible=true;profilePickerVisible=false;tv=isTv();scheduleActivationPoll(ACTIVATION_POLL_MS);buildRoot();
         root.setBackgroundColor(0xff080810);
         boolean wide=tv||widthDp()>=720;
@@ -458,14 +478,14 @@ public final class NativeMainActivity extends Activity {
                 s=installedStatus(cached,false);
             }
             if(!opened)rememberInstallation(cached);
-            final NativeApi.Session done=s;main.post(()->{if(mark!=generation||isFinishing())return;busy=false;session=done;authenticatedWaitVisible=false;
+            final NativeApi.Session done=s;main.post(()->{if(mark!=generation||isFinishing())return;busy=false;startupChecking=false;pendingStartupLogin=null;session=done;authenticatedWaitVisible=false;
                 reportPlatform(done);activationRetryAt=0;main.removeCallbacks(activationPoll);clearCatalogCache();store.resume();images.scope(artScope(done));tab="home";category="";query="";profileChosen=false;beginEntrySync(done);main.removeCallbacks(revalidateTick);main.postDelayed(revalidateTick,90000);});
         }catch(Exception e){
             final String state=activationMessage(e);final boolean retry=activationRetryable(e);
             final boolean hasProof=!store.read().isEmpty();
             final boolean waiting=hasProof&&(e instanceof NativeApi.ApiError?((NativeApi.ApiError)e).authenticatedCatalogueWait()||((NativeApi.ApiError)e).status==429||((NativeApi.ApiError)e).status>=500:true);
             final long nextDelay=e instanceof NativeApi.ApiError&&((NativeApi.ApiError)e).retryAfterMs>0?Math.max(5000L,((NativeApi.ApiError)e).retryAfterMs):e instanceof NativeApi.ApiError&&((NativeApi.ApiError)e).status==429?60000L:5000L;
-            main.post(()->{if(mark!=generation||isFinishing())return;busy=false;session=null;
+            main.post(()->{if(mark!=generation||isFinishing())return;busy=false;startupChecking=false;session=null;
                 if(waiting){if(!authenticatedWaitVisible)showAuthenticatedWait(state);else if(message!=null)message.setText(state);}
                 else if(authenticatedWaitVisible||!activationVisible||message==null){images.clear();showActivation(state);}
                 else if(explicit||!actionableActivation(state).isEmpty())loginFeedback(explicit&&actionableActivation(state).isEmpty()?"Não foi possível conectar. Confira o login.":actionableActivation(state));
@@ -1769,7 +1789,7 @@ public final class NativeMainActivity extends Activity {
             &&order.equals(NativeParity.defaultOrder(family,s.mode));
         if(family.equals("home")&&cachedHome==null){cachedHome=readHome();if(cachedHome!=null)cachedHomeAt=0;}
         if(family.equals("home")&&cachedHome!=null){
-            renderHome(cachedHome);
+            renderHomePreservingScroll();
             if(NativeParity.catalogStale(cachedHomeAt,System.currentTimeMillis()))refreshCatalog(s,family,selected,key,search,page,cacheKey,true,order);
             return;}
         JSONObject cached=pages.get(cacheKey);
@@ -1828,7 +1848,7 @@ public final class NativeMainActivity extends Activity {
         if(family.equals("home")){
             catalogRequest(family,()->fetchHome(s),r->{
                 if(cachedHome!=null){r[0]=NativeApi.retainPopulatedHome(r[0],cachedHome[0],"movie");r[1]=NativeApi.retainPopulatedHome(r[1],cachedHome[1],"series");}
-                cachedHome=r;cachedHomeAt=System.currentTimeMillis();persistHome(r);if(tab.equals("home"))renderHome(r);prefetchCatalog(s);
+                cachedHome=r;cachedHomeAt=System.currentTimeMillis();persistHome(r);if(tab.equals("home")&&!collectionOpen&&!profilePickerVisible)renderHomePreservingScroll();prefetchCatalog(s);
             },quiet);
             return;}
         catalogRequest(family,()->fetchCatalog(s,family,selected,key,search,page,order),r->{
@@ -1925,8 +1945,17 @@ public final class NativeMainActivity extends Activity {
         if(session==null||!"home".equals(tab))return;
         homeRefreshAttempts=0;cachedHome=null;showShell();load();
     }
-    private void renderHomePreservingScroll(){if(cachedHome==null||!"home".equals(tab))return;int offset=mainArea!=null&&mainArea.getChildAt(0) instanceof ScrollView?mainArea.getChildAt(0).getScrollY():0;renderHome(cachedHome);if(offset>0&&mainArea.getChildAt(0) instanceof ScrollView){ScrollView next=(ScrollView)mainArea.getChildAt(0);next.post(()->next.scrollTo(0,offset));}}
-    private void renderHome(JSONObject[] payload){
+    private ScrollView currentHomeScroll(){
+        if(mainArea==null||!"home".equals(tab)||collectionOpen||profilePickerVisible||mainArea.getChildCount()==0)return null;
+        View child=mainArea.getChildAt(0);return child instanceof ScrollView?(ScrollView)child:null;
+    }
+    private void renderHomePreservingScroll(){
+        if(cachedHome==null||!"home".equals(tab)||collectionOpen||profilePickerVisible||mainArea==null)return;
+        ScrollView old=currentHomeScroll();int offset=old==null?0:old==pendingHomeScroll?pendingHomeOffset:old.getScrollY();
+        renderHome(cachedHome,offset);
+    }
+    private void renderHome(JSONObject[] payload,int offset){
+        if(homeRetry!=null){main.removeCallbacks(homeRetry);homeRetry=null;}
         mainArea.removeAllViews();ScrollView scroll=hiddenScroll();scroll.setFillViewport(true);
         // Hero full-bleed: sangra até as bordas (margens negativas do
         // padding do root) sem pintar sobre header/nav — o ScrollView
@@ -1969,10 +1998,26 @@ public final class NativeMainActivity extends Activity {
         // vez, sem prender o usuário nem cachear o estado transitório.
         boolean refreshing=payload[0].optBoolean("refreshing")||payload[1].optBoolean("refreshing")
             ||"cold".equals(payload[0].optString("cache"))||"cold".equals(payload[1].optString("cache"));
+        // Restore after layout but BEFORE the first frame. A posted
+        // scrollTo can execute before measurement (clamp to zero) or after
+        // the new hero has already flashed at the top.
+        pendingHomeScroll=offset>0?scroll:null;pendingHomeOffset=offset;
+        if(offset>0)scroll.getViewTreeObserver().addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener(){
+            public boolean onPreDraw(){
+                scroll.getViewTreeObserver().removeOnPreDrawListener(this);
+                if(currentHomeScroll()==scroll)scroll.scrollTo(0,offset);
+                if(pendingHomeScroll==scroll){pendingHomeScroll=null;pendingHomeOffset=0;}
+                return true;
+            }});
         if(refreshing&&homeRefreshAttempts<3){
             homeRefreshAttempts++;final NativeApi.Session s=session;
-            main.postDelayed(()->{if(session==s&&"home".equals(tab)&&!busy&&!isFinishing()){
-                cachedHome=null;load();}},4000);
+            homeRetry=()->{homeRetry=null;if(session==s&&"home".equals(tab)&&!collectionOpen&&!profilePickerVisible&&!busy&&!isFinishing()&&cachedHome==payload){
+                // Retry the network only. Never erase the live snapshot or
+                // call load() to replace it with an empty loading screen.
+                String order=sortOrder("home");
+                refreshCatalog(s,"home",category,categoryKey,query,after,pageKey("home",category,categoryKey,query,after,order),true,order);
+            }};
+            main.postDelayed(homeRetry,4000);
         }else if(!refreshing)homeRefreshAttempts=0;
     }
     /** Hero carousel sources, in order: Top 1 Filme, Top 1 Série,
@@ -3888,7 +3933,7 @@ public final class NativeMainActivity extends Activity {
             if(season>0&&episode>0){val.put("season",season);val.put("episode",episode);}JSONObject response=api.profileCloud(s,snapshot.change(s,"progress",pid,item,val));NativeProfiles updated=new NativeProfiles(response);main.post(()->{if(session==s&&pid.equals(profile)&&!isFinishing())profiles=updated;});NativeProfiles.requireNoConflict(response);}catch(Exception ignored){}});
     }
     @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==77){if(data!=null&&(data.getBooleanExtra("catalog_revision_changed",false)||data.getBooleanExtra("live_suppress_preview",false))){liveRetryNotBefore=Math.max(liveRetryNotBefore,data.getLongExtra("live_retry_not_before",0L));releaseEmbeddedPreview();livePreviewItem=null;}verifySession();if(result==RESULT_OK&&data!=null)checkpoint(playingSession,playingProfile,playing,data.getLongExtra("position_ms",0),data.getLongExtra("duration_ms",0));playing=null;}}
-    @Override public void onConfigurationChanged(Configuration config){super.onConfigurationChanged(config);if(startupIntroShown&&startupIntro!=null)startupIntro.finish();tv=isTv();if(session!=null){generation++;busy=false;if(entryVisible)renderEntrySync();else if(profilePickerVisible)showProfilePicker();else{showShell();load();}}else if(authenticatedWaitVisible)showAuthenticatedWait("Verificando sua lista autorizada…");else showActivation(store.paused()?"Sessão local encerrada.":"Verifique a ativação.");}
+    @Override public void onConfigurationChanged(Configuration config){super.onConfigurationChanged(config);if(startupIntroShown&&startupIntro!=null)startupIntro.finish();tv=isTv();if(session!=null){generation++;busy=false;if(entryVisible)renderEntrySync();else if(profilePickerVisible)showProfilePicker();else{showShell();load();}}else if(startupChecking)showStartupGate();else if(authenticatedWaitVisible)showAuthenticatedWait("Verificando sua lista autorizada…");else showActivation(store.paused()?"Sessão local encerrada.":"Verifique a ativação.");}
     @Override public void onBackPressed(){
         if(entryVisible){new AlertDialog.Builder(this).setMessage("Deseja sair? A lista continua segura no servidor.").setNegativeButton("Continuar",null).setPositiveButton("Sair",(d,w)->finish()).show();return;}if(profilePickerVisible){if(profileChoosing)return;if(profileEditing){profileEditing=false;showProfilePicker();return;}if(profileChosen){showShell();load();}else new AlertDialog.Builder(this).setMessage("Deseja sair do WhoVision?").setPositiveButton("Sair",(d,w)->finish()).setNegativeButton("Continuar",null).show();return;}
         if(collectionOpen){collectionOpen=false;showShell();load();return;}
@@ -3899,5 +3944,5 @@ public final class NativeMainActivity extends Activity {
         if(session==null&&activationVisible)scheduleActivationPoll(busy?ACTIVATION_POLL_MS:0);
         if(session!=null&&(tab.equals("live")||tab.equals("sport"))&&liveMiniPlayer!=null&&livePreviewItem!=null)startEmbeddedPreview(livePreviewItem);if(session!=null&&profileChosen&&!profilePickerVisible&&!entryVisible)maybeShowExpiry(session);}
     @Override protected void onPause(){foreground=false;main.removeCallbacks(startStartupIntro);if(startupIntroShown&&startupIntro!=null)startupIntro.finish();main.removeCallbacks(activationPoll);main.removeCallbacks(clockTick);releaseEmbeddedPreview();super.onPause();}
-    @Override protected void onDestroy(){main.removeCallbacks(startStartupIntro);if(startupIntro!=null)startupIntro.finish();closeSearch();searchIo.shutdownNow();if(nativeUpdater!=null)nativeUpdater.close();stopEntrySync();entryIo.shutdownNow();stopLivePages();releaseEmbeddedPreview();previewIo.shutdownNow();generation++;session=null;refreshingPlaylist=false;main.removeCallbacks(presenceTick);main.removeCallbacks(revalidateTick);main.removeCallbacks(activationPoll);main.removeCallbacks(clockTick);main.removeCallbacks(heroTick);io.shutdownNow();guideIo.shutdownNow();detailsIo.shutdownNow();artworkIo.shutdownNow();homeIo.shutdownNow();profileChoiceEpoch++;profileIo.shutdownNow();profileFetchIo.shutdownNow();catalogIo.shutdownNow();vodPageIo.shutdownNow();if(images!=null)images.close();super.onDestroy();}
+    @Override protected void onDestroy(){main.removeCallbacks(startStartupIntro);pendingStartupLogin=null;if(startupIntro!=null)startupIntro.finish();closeSearch();searchIo.shutdownNow();if(nativeUpdater!=null)nativeUpdater.close();stopEntrySync();entryIo.shutdownNow();stopLivePages();releaseEmbeddedPreview();previewIo.shutdownNow();generation++;session=null;refreshingPlaylist=false;main.removeCallbacks(presenceTick);main.removeCallbacks(revalidateTick);main.removeCallbacks(activationPoll);main.removeCallbacks(clockTick);main.removeCallbacks(heroTick);if(homeRetry!=null)main.removeCallbacks(homeRetry);io.shutdownNow();guideIo.shutdownNow();detailsIo.shutdownNow();artworkIo.shutdownNow();homeIo.shutdownNow();profileChoiceEpoch++;profileIo.shutdownNow();profileFetchIo.shutdownNow();catalogIo.shutdownNow();vodPageIo.shutdownNow();if(images!=null)images.close();super.onDestroy();}
 }

@@ -49,7 +49,8 @@ public final class NativeUiSmokeTest {
     private final java.util.concurrent.atomic.AtomicInteger artworkRequests=new java.util.concurrent.atomic.AtomicInteger();
     private volatile String lastFixtureRoute="";
     private volatile String fixtureInstallationProof="";
-    private volatile boolean holdActivationCheck;
+    private volatile boolean holdActivationCheck,slowStartupStatus;
+    private volatile boolean updatedHome;
     private final java.util.List<Long> heldCheckTimes=java.util.Collections.synchronizedList(new java.util.ArrayList<>());
 
     @Before public void setup() {
@@ -113,6 +114,7 @@ public final class NativeUiSmokeTest {
             return NativeApi.json("token",TOKEN,"mac",b.getString("native_mac"),"code","ABCDEF1234");
         }
         if(path.equals("/api/device/status")){
+            if(slowStartupStatus)Thread.sleep(1800L);
             assertEquals(TOKEN,b.optString("token"));
             if(statusChecks.get()==0){
                 assertEquals(BuildConfig.VERSION_NAME,b.optString("app_version"));
@@ -137,6 +139,7 @@ public final class NativeUiSmokeTest {
         assertNotNull(b);assertEquals(TOKEN,b.optString("token"));if(!activeRevision.equals(b.optString("version"))){staleRejected=true;throw new NativeApi.ApiError(400,"","","Lista alterada; atualize o catálogo",0);}
         if(path.equals("/api/device/catalog/home")){
             JSONArray data=rows(b.optString("kind"));
+            if(updatedHome)for(int i=0;i<data.length();i++)data.getJSONObject(i).put("name","Atualizado "+data.getJSONObject(i).optString("name"));
             return NativeApi.json("items",data,"shelves",NativeApi.json("top",new JSONArray().put("1").put("2").put("3"),"hero_candidates",new JSONArray().put("1")));
         }
         if(path.equals("/api/device/catalog/vod-browse")){
@@ -427,9 +430,13 @@ public final class NativeUiSmokeTest {
         assertEquals(fixtureInstallationProof,fresh.installationProof());
         instrumentation.runOnMainSync(activity::finish);
         instrumentation.waitForIdleSync();
+        slowStartupStatus=true;
         activity=(NativeMainActivity)instrumentation.startActivitySync(new Intent(target,NativeMainActivity.class)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TASK));
+        instrumentation.runOnMainSync(()->assertNull("Authorized startup must not inflate the login form while status is pending",
+            findEdit(activity.getWindow().getDecorView())));
         assertTrue("Normal reopening retains the bearer",ui.wait(Until.hasObject(By.text("Quem está assistindo?")),35000));
+        slowStartupStatus=false;
         assertEquals(1,macOpens.get());
         instrumentation.runOnMainSync(activity::finish);
         instrumentation.waitForIdleSync();
@@ -514,6 +521,52 @@ public final class NativeUiSmokeTest {
         assertFalse(ui.hasObject(By.desc("Abertura WhoVision, toque ou OK para pular")));
         assertEquals("Device orientation must not change",orientation,activity.getResources().getConfiguration().orientation);
         assertEquals(1,macOpens.get());assertNull(failure.get());
+    }
+    @Test public void backgroundHomeRefreshKeepsVerticalPosition() throws Exception {
+        assertTrue(ui.wait(Until.hasObject(By.text("Quem está assistindo?")),35000));
+        clickText("Principal");
+        if(ui.wait(Until.hasObject(By.text("Validade da assinatura")),10000))clickText("Entendi");
+        assertTrue(ui.wait(Until.hasObject(By.descStartsWith("Assistir")),15000));
+        instrumentation.waitForIdleSync();
+        final int[] offset={0};
+        instrumentation.runOnMainSync(()->{try{
+            android.widget.ScrollView scroll=homeScroll();
+            int maximum=Math.max(0,scroll.getChildAt(0).getHeight()-scroll.getHeight());
+            if(!remoteDevice()&&"phone".equals(InstrumentationRegistry.getArguments().getString("wvExpectedShape","")))
+                assertTrue("Phone Home must be scrollable",maximum>0);
+            scroll.scrollTo(0,maximum);offset[0]=scroll.getScrollY();
+            updatedHome=true;
+            java.lang.reflect.Field timestamp=NativeMainActivity.class.getDeclaredField("cachedHomeAt");
+            timestamp.setAccessible(true);timestamp.setLong(activity,0L);
+            java.lang.reflect.Method load=NativeMainActivity.class.getDeclaredMethod("load");
+            load.setAccessible(true);load.invoke(activity);
+        }catch(ReflectiveOperationException e){throw new AssertionError(e);}});
+        long deadline=android.os.SystemClock.elapsedRealtime()+15000;
+        boolean updated=false;
+        while(android.os.SystemClock.elapsedRealtime()<deadline&&!updated){
+            final boolean[] ready={false};
+            instrumentation.runOnMainSync(()->{try{
+                java.lang.reflect.Field field=NativeMainActivity.class.getDeclaredField("cachedHome");
+                field.setAccessible(true);JSONObject[] payload=(JSONObject[])field.get(activity);
+                ready[0]=payload!=null&&payload[0].toString().contains("Atualizado Filme");
+            }catch(ReflectiveOperationException e){throw new AssertionError(e);}});
+            updated=ready[0];if(!updated)android.os.SystemClock.sleep(100);
+        }
+        assertTrue("Actual quiet HTTP refresh updated the Home data",updated);
+        instrumentation.waitForIdleSync();
+        android.os.SystemClock.sleep(350);
+        instrumentation.runOnMainSync(()->{try{
+            android.widget.ScrollView scroll=homeScroll();
+            int max=Math.max(0,scroll.getChildAt(0).getHeight()-scroll.getHeight());
+            assertEquals("Home refresh must not jump to the top",Math.min(offset[0],max),scroll.getScrollY());
+        }catch(ReflectiveOperationException e){throw new AssertionError(e);}});
+        assertNull(failure.get());
+    }
+    private android.widget.ScrollView homeScroll() throws ReflectiveOperationException {
+        java.lang.reflect.Field field=NativeMainActivity.class.getDeclaredField("mainArea");
+        field.setAccessible(true);ViewGroup area=(ViewGroup)field.get(activity);
+        assertNotNull(area);assertTrue(area.getChildAt(0) instanceof android.widget.ScrollView);
+        return (android.widget.ScrollView)area.getChildAt(0);
     }
     @Test public void premiumActivationShowsOnlyLoginAndMacAndPreservesDraft() throws Exception {
         assertTrue(ui.wait(Until.hasObject(By.text("Quem está assistindo?")),28000));
