@@ -49,6 +49,7 @@ public final class NativeMainActivity extends Activity {
     // Details and Home get their own executors: a stuck EPG/metadata call
     // on the shared single thread used to queue the synopsis forever.
     private final ExecutorService detailsIo=Executors.newSingleThreadExecutor();
+    private final ExecutorService visibleDetailsIo=Executors.newFixedThreadPool(2);
     private final ExecutorService artworkIo=Executors.newFixedThreadPool(4);private final android.util.LruCache<String,java.util.List<String>> fallbackArt=new android.util.LruCache<>(256);private final java.util.Map<String,Long> artAttempt=new java.util.HashMap<>();private final java.util.Map<String,Integer> artRetries=new java.util.HashMap<>();private final java.util.Map<String,java.util.List<Runnable>> artWaiters=new java.util.HashMap<>();
     private final ExecutorService homeIo=Executors.newFixedThreadPool(2);
     private int homeRefreshAttempts=0;private Runnable homeRetry;private ScrollView pendingHomeScroll;private int pendingHomeOffset;private final java.util.Set<String> continueTried=new java.util.HashSet<>();
@@ -631,7 +632,7 @@ public final class NativeMainActivity extends Activity {
         java.util.ArrayList<JSONObject> titles=new java.util.ArrayList<>();java.util.ArrayList<String> covers=new java.util.ArrayList<>();
         for(int i=0;i<3;i++){if(first[i]==null)continue;JSONArray rows=NativeApi.array(first[i],"items");for(int j=0;j<Math.min(rows.length(),6);j++){JSONObject item=rows.optJSONObject(j);if(item!=null){covers.add(art(item,false));if(i<2&&j<2)titles.add(item);}}}
         if(home!=null)for(int n=0;n<2;n++){JSONArray rows=NativeApi.ranked(home[n],"top",n==0?"movie":"series");for(int i=0;i<Math.min(3,rows.length());i++){JSONObject row=rows.optJSONObject(i);if(row!=null){covers.add(art(row,false));covers.add(art(row,true));titles.add(row);}}}
-        Future<?> metadata=detailsIo.submit(()->{for(JSONObject t:titles){if(session!=s||Thread.currentThread().isInterrupted())return;try{JSONObject cached=entryCache.get(s,t,"meta",86400000);if(cached==null){JSONObject detail=api.metadata(s,t);entryCache.put(s,t,"meta",detail);showWarmMeta(detail);}}catch(Exception ignored){}}});
+        Future<?> metadata=detailsIo.submit(()->{for(JSONObject t:titles){if(session!=s||Thread.currentThread().isInterrupted())return;try{JSONObject cached=entryCache.get(s,t,"meta",86400000);if(cached==null){long started=System.currentTimeMillis();JSONObject detail=api.metadata(s,t);entryCache.put(s,t,"meta",detail,started);showWarmMeta(detail);}}catch(Exception ignored){}}});
         Future<?> guide=guideIo.submit(()->{JSONArray live=first[2]==null?new JSONArray():NativeApi.array(first[2],"items");for(int n=0;n<Math.min(3,live.length());n++){JSONObject item=live.optJSONObject(n);if(item!=null&&session==s)try{JSONObject epg=api.epgSchedule(s,item);entryCache.put(s,item,"epg",epg);}catch(Exception ignored){}}});
         entryTask=entryIo.submit(()->{
             int loaded=images.warmInitial(covers,1800);long deadline=System.currentTimeMillis()+1000;
@@ -3438,7 +3439,8 @@ public final class NativeMainActivity extends Activity {
     private void details(JSONObject item){
         if(item==null||session==null)return;if("live".equals(item.optString("kind"))){openLive(item);return;}
         final NativeApi.Session s=session;final String pid=profile;
-        final JSONObject warmed=entryCache.get(s,item,"meta",86400000L);
+        final JSONObject warmed=NativeDetailMetadata.merge(item,entryCache.get(s,item,"meta",86400000L));
+        final JSONObject[] visibleMetadata={warmed};
         boolean series="series".equals(item.optString("kind"));
         Dialog dialog=new Dialog(this);dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         LinearLayout surface=linear(LinearLayout.VERTICAL);surface.setBackgroundColor(0xff080a12);
@@ -3541,7 +3543,7 @@ public final class NativeMainActivity extends Activity {
         addTrailerButton(trailerBox,item);
         gap(body,20);
         body.addView(text("SINOPSE",13,PURPLE,true));gap(body,6);
-        String known=NativeParity.detailSynopsis(warmed==null?item.optString("plot"):warmed.optString("plot",item.optString("plot")),warmed==null?item.optString("overview"):warmed.optString("overview",item.optString("overview")),item.optString("snapshot_plot"));
+        String known=NativeDetailMetadata.synopsis(warmed);
         TextView synopsis=text(known.isEmpty()?"Carregando sinopse…":known,15,0xffddd6f2,false);
         synopsisAnchor[0]=synopsis;synopsis.setLineSpacing(0,1.35f);body.addView(synopsis);gap(body,8);
         Button retry=button("Tentar carregar a sinopse novamente",false,()->{});
@@ -3565,33 +3567,38 @@ public final class NativeMainActivity extends Activity {
             if(known.isEmpty())synopsis.setText("Sinopse não disponibilizada nesta lista.");
             return;
         }
-        final int[] token={0};
+        final int[] token={0};final Future<?>[] request={null};
+        dialog.setOnDismissListener(v->{token[0]++;if(request[0]!=null)request[0].cancel(true);});
         Runnable[] loadRef=new Runnable[1];
         loadRef[0]=()->{
             final int mark=++token[0];final long started=System.currentTimeMillis();
+            if(request[0]!=null)request[0].cancel(true);
             retry.setVisibility(View.GONE);
-            if(known.isEmpty())synopsis.setText("Carregando sinopse…");
+            if(NativeDetailMetadata.synopsis(visibleMetadata[0]).isEmpty())synopsis.setText("Carregando sinopse…");
             main.postDelayed(()->{
                 if(mark!=token[0]||!dialog.isShowing()||isFinishing())return;
-                if("retry".equals(NativeParity.detailsState(started,System.currentTimeMillis(),false,false))
-                        &&known.isEmpty()){
-                    synopsis.setText("Não foi possível carregar a sinopse agora.");
-                    retry.setVisibility(View.VISIBLE);
+                if("retry".equals(NativeParity.detailsState(started,System.currentTimeMillis(),false,false))){
+                    if(NativeDetailMetadata.synopsis(visibleMetadata[0]).isEmpty())
+                        synopsis.setText("Não foi possível carregar a sinopse agora.");
+                    if(NativeDetailMetadata.synopsis(visibleMetadata[0]).isEmpty()||NativeDetailMetadata.cast(visibleMetadata[0]).isEmpty())
+                        retry.setVisibility(View.VISIBLE);
                 }
             },NativeParity.DETAILS_TIMEOUT_MS+250);
-            detailsIo.submit(()->{
+            request[0]=visibleDetailsIo.submit(()->{
                 try{
-                    JSONObject info=api.metadata(s,item);entryCache.put(s,item,"meta",info);
+                    JSONObject info=api.metadata(s,item);entryCache.put(s,item,"meta",info,started);
                     main.post(()->{
                         if(mark!=token[0]||session!=s||!pid.equals(profile)||!dialog.isShowing()||isFinishing())return;
                         token[0]++;
-                        String plot=NativeParity.detailSynopsis(info.optString("overview"),info.optString("plot"),known);
-                        synopsis.setText(plot.isEmpty()?"Sinopse não disponibilizada nesta lista.":plot);
-                        retry.setVisibility(View.GONE);
+                        JSONObject merged=NativeDetailMetadata.merge(visibleMetadata[0],info);visibleMetadata[0]=merged;
+                        String plot=NativeDetailMetadata.synopsis(merged);
+                        String displayPlot=plot.isEmpty()?"Sinopse não disponibilizada nesta lista.":plot;
+                        if(!displayPlot.contentEquals(synopsis.getText()))synopsis.setText(displayPlot);
+                        retry.setVisibility(plot.isEmpty()||NativeDetailMetadata.cast(merged).isEmpty()?View.VISIBLE:View.GONE);
                         String realTitle=info.optString("title",info.optString("name"));
                         if(!realTitle.trim().isEmpty())title.setText(realTitle.trim());
-                        fillMetaChips(chipsRow,info,item);
-                        addCastRail(castBox,info);
+                        fillMetaChips(chipsRow,merged,item);
+                        if(!castSignature(castPeople(merged),merged.optString("director")).equals(castBox.getTag()))addCastRail(castBox,merged);
                         String realBackdrop=info.optString("backdrop");
                         if(!NativeImages.allowed(realBackdrop).isEmpty()){
                             images.show(backdrop,realBackdrop,()->{if(dialog.isShowing())backdrop.setVisibility(View.VISIBLE);});}
@@ -3605,10 +3612,8 @@ public final class NativeMainActivity extends Activity {
                     main.post(()->{
                         if(mark!=token[0]||session!=s||!pid.equals(profile)||!dialog.isShowing()||isFinishing())return;
                         token[0]++;
-                        if(known.isEmpty()){
-                            synopsis.setText("Não foi possível carregar a sinopse agora.");
-                            retry.setVisibility(View.VISIBLE);
-                        }
+                        if(NativeDetailMetadata.synopsis(visibleMetadata[0]).isEmpty())synopsis.setText("Não foi possível carregar a sinopse agora.");
+                        retry.setVisibility(View.VISIBLE);
                     });
                 }
             });
@@ -3642,23 +3647,16 @@ public final class NativeMainActivity extends Activity {
     }
     /** Pessoas reais do payload (objetos, strings ou texto achatado). */
     private java.util.List<String[]> castPeople(JSONObject source){
-        java.util.List<String[]> raw=new java.util.ArrayList<>();
-        JSONArray people=NativeApi.array(source,"cast");
-        for(int n=0;n<people.length();n++){
-            JSONObject person=people.optJSONObject(n);
-            if(person!=null)raw.add(new String[]{person.optString("name"),
-                person.optString("character"),person.optString("photo")});
-            else if(people.optString(n)!=null)
-                raw.add(new String[]{people.optString(n),"",""});
-        }
-        if(raw.isEmpty())raw=NativeFrenteC.castFromFlat(
-            source.optString("cast",source.optString("actors")));
-        return NativeFrenteC.cleanCast(raw,12);
+        return NativeFrenteC.cleanCast(NativeDetailMetadata.cast(source),12);
+    }
+    private String castSignature(java.util.List<String[]> people,String director){
+        StringBuilder key=new StringBuilder();for(String[] p:people)key.append(NativeArtwork.identity(p));return key.append(NativeArtwork.identity(director)).toString();
     }
     /** Elenco: cards lado a lado com foto inteira ou inicial; sem dado, sem seção. */
     private void addCastRail(LinearLayout box,JSONObject source){
         java.util.List<String[]> people=castPeople(source);
-        String director=source.optString("director").trim();
+        String director=NativeDetailMetadata.fact(source.opt("director"));
+        box.setTag(castSignature(people,director));
         if(people.isEmpty()&&director.isEmpty()){box.removeAllViews();
             box.setVisibility(View.GONE);return;}
         box.removeAllViews();box.setVisibility(View.VISIBLE);
@@ -4110,5 +4108,5 @@ public final class NativeMainActivity extends Activity {
         if(session==null&&activationVisible)scheduleActivationPoll(busy?ACTIVATION_POLL_MS:0);
         if(session!=null&&(tab.equals("live")||tab.equals("sport"))&&liveMiniPlayer!=null&&livePreviewItem!=null)startEmbeddedPreview(livePreviewItem);if(session!=null&&profileChosen&&!profilePickerVisible&&!entryVisible)maybeShowExpiry(session);flushResumeUi();}
     @Override protected void onPause(){foreground=false;main.removeCallbacks(startStartupIntro);if(startupIntroShown&&startupIntro!=null)startupIntro.finish();main.removeCallbacks(activationPoll);main.removeCallbacks(clockTick);releaseEmbeddedPreview();super.onPause();}
-    @Override protected void onDestroy(){main.removeCallbacks(startStartupIntro);startupDestroyed=true;resumeHistory.clear();pendingStartupScreen=null;if(startupIntro!=null)startupIntro.finish();closeSearch();searchIo.shutdownNow();if(nativeUpdater!=null)nativeUpdater.close();stopEntrySync();entryIo.shutdownNow();stopLivePages();releaseEmbeddedPreview();previewIo.shutdownNow();generation++;session=null;refreshingPlaylist=false;main.removeCallbacks(presenceTick);main.removeCallbacks(revalidateTick);main.removeCallbacks(activationPoll);main.removeCallbacks(clockTick);main.removeCallbacks(heroTick);if(homeRetry!=null)main.removeCallbacks(homeRetry);io.shutdownNow();guideIo.shutdownNow();detailsIo.shutdownNow();artworkIo.shutdownNow();homeIo.shutdownNow();profileChoiceEpoch++;profileIo.shutdownNow();profileFetchIo.shutdownNow();catalogIo.shutdownNow();vodPageIo.shutdownNow();if(images!=null)images.close();super.onDestroy();}
+    @Override protected void onDestroy(){main.removeCallbacks(startStartupIntro);startupDestroyed=true;resumeHistory.clear();pendingStartupScreen=null;if(startupIntro!=null)startupIntro.finish();closeSearch();searchIo.shutdownNow();if(nativeUpdater!=null)nativeUpdater.close();stopEntrySync();entryIo.shutdownNow();stopLivePages();releaseEmbeddedPreview();previewIo.shutdownNow();generation++;session=null;refreshingPlaylist=false;main.removeCallbacks(presenceTick);main.removeCallbacks(revalidateTick);main.removeCallbacks(activationPoll);main.removeCallbacks(clockTick);main.removeCallbacks(heroTick);if(homeRetry!=null)main.removeCallbacks(homeRetry);io.shutdownNow();guideIo.shutdownNow();detailsIo.shutdownNow();visibleDetailsIo.shutdownNow();artworkIo.shutdownNow();homeIo.shutdownNow();profileChoiceEpoch++;profileIo.shutdownNow();profileFetchIo.shutdownNow();catalogIo.shutdownNow();vodPageIo.shutdownNow();if(images!=null)images.close();super.onDestroy();}
 }

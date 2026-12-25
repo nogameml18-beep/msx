@@ -53,6 +53,7 @@ public final class NativeUiSmokeTest {
     private volatile boolean holdActivationCheck,slowStartupStatus;
     private volatile boolean updatedHome;
     private volatile boolean holdResumeWrite;
+    private final java.util.concurrent.atomic.AtomicInteger detailFixtureAttempts=new java.util.concurrent.atomic.AtomicInteger();
     private final java.util.concurrent.CountDownLatch resumeWriteStarted=new java.util.concurrent.CountDownLatch(1);
     private final java.util.concurrent.CountDownLatch resumeWriteRelease=new java.util.concurrent.CountDownLatch(1);
     private final java.util.List<Long> heldCheckTimes=java.util.Collections.synchronizedList(new java.util.ArrayList<>());
@@ -173,7 +174,11 @@ public final class NativeUiSmokeTest {
         if(path.equals("/api/device/catalog/summary"))return NativeApi.json("groups",new JSONArray().put(NativeApi.json("kind","live","id","ação|test","name","Ação","count",12,"cat_key","chave-categoria")).put(NativeApi.json("kind","live","id","esportes","name","Futebol e esportes","count",1,"cat_key","esportes-real")));
         if(path.equals("/api/device/catalog/page")){if("Busca teste".equalsIgnoreCase(b.optString("query")))return NativeApi.json("items",new JSONArray().put(row("live",91,"Canal Encontrado HD")).put(row("live",92,"Canal Encontrado FHD")));if("esportes".equals(b.optString("category")))return NativeApi.json("count",1,"items",new JSONArray().put(row("live",42,"Canal esportivo de teste")));if(b.optInt("after",0)==12)return NativeApi.json("total",14,"count",2,"items",new JSONArray().put(row("live",101,"Canal de teste 1 HD")).put(row("live",13,"Canal de teste 13")));JSONArray first=rows("live");first.put(0,row("live",1,"Canal de teste 1 UHD"));return NativeApi.json("total",14,"count",12,"next",12,"items",first);}
         if(path.equals("/api/device/catalog/epg"))return NativeApi.json("programs",new JSONArray().put(NativeApi.json("title","Guia de teste","start",1700000000,"end",4102444800L)));
-        if(path.equals("/api/device/movie/details")||path.equals("/api/device/msx/series/details")){if(b.optBoolean("artwork_only")){artworkRequests.incrementAndGet();return NativeApi.json("poster","https://image.tmdb.org/t/p/w342/wv_fixture_recovered_series.jpg","poster_source","tmdb_fallback");}return NativeApi.json("overview","Sinopse de teste autorizada");}
+        if(path.equals("/api/device/movie/details")||path.equals("/api/device/msx/series/details")){if(b.optBoolean("artwork_only")){artworkRequests.incrementAndGet();return NativeApi.json("poster","https://image.tmdb.org/t/p/w342/wv_fixture_recovered_series.jpg","poster_source","tmdb_fallback");}if(b.optInt("seq")==998){
+            int attempt=detailFixtureAttempts.incrementAndGet();
+            if(attempt==2)return NativeApi.json("overview","Sinopse real recuperada","cast","[{\"name\":\"Ator real\"}]");
+            return NativeApi.json("overview","","cast",new JSONArray());
+        }return NativeApi.json("overview","Sinopse de teste autorizada");}
         if(path.equals("/api/device/catalog/episodes"))return NativeApi.json("episodes",new JSONArray().put(NativeApi.json("kind","series","seq",23,"name","Episódio de teste","season",1,"episode",1)));
         throw new AssertionError("Unexpected fixture route: "+path);
     }
@@ -636,6 +641,43 @@ public final class NativeUiSmokeTest {
             if(containsResumeCard(((ViewGroup)view).getChildAt(i),title))return true;
         return false;
     }
+    private boolean detailTextVisible(String text){
+        for(int i=0;i<5;i++){
+            if(ui.wait(Until.hasObject(By.text(text)),1600))return true;
+            ui.swipe(ui.getDisplayWidth()/2,ui.getDisplayHeight()*3/4,
+                     ui.getDisplayWidth()/2,ui.getDisplayHeight()/3,22);
+        }
+        return ui.hasObject(By.text(text));
+    }
+
+    @Test public void detailsNeverRenderEmptyCastAndKeepRecoveredMetadata() throws Exception {
+        Assume.assumeFalse(remoteDevice());
+        assertTrue(ui.wait(Until.hasObject(By.text("Quem está assistindo?")),35000));
+        clickText("Principal");
+        if(ui.wait(Until.hasObject(By.text("Validade da assinatura")),10000))clickText("Entendi");
+        assertTrue(ui.wait(Until.hasObject(By.descStartsWith("Assistir")),15000));
+        JSONObject title=row("movie",998,"Filme exclusivo de metadados");
+        title.put("overview","Sinopse preservada do catálogo");
+        java.lang.reflect.Method details=NativeMainActivity.class.getDeclaredMethod("details",JSONObject.class);
+        details.setAccessible(true);
+        Runnable open=()->{try{details.invoke(activity,title);}catch(Exception error){throw new AssertionError(error);}};
+        instrumentation.runOnMainSync(open);
+        assertTrue(detailTextVisible("Sinopse preservada do catálogo"));
+        assertTrue(detailTextVisible("Tentar carregar a sinopse novamente"));
+        assertFalse(ui.hasObject(By.text("[]")));
+        assertFalse(ui.hasObject(By.text("ELENCO")));
+        clickText("Tentar carregar a sinopse novamente");
+        assertTrue(detailTextVisible("Sinopse real recuperada"));
+        assertTrue(detailTextVisible("Ator real"));
+        ui.pressBack();instrumentation.waitForIdleSync();
+        instrumentation.runOnMainSync(open);
+        // Third response is empty: previous real synopsis/cast remain visible.
+        assertTrue(detailTextVisible("Sinopse real recuperada"));
+        assertTrue(detailTextVisible("Ator real"));
+        assertFalse(ui.hasObject(By.text("[]")));
+        assertNull(failure.get());
+    }
+
     @Test public void premiumActivationShowsOnlyLoginAndMacAndPreservesDraft() throws Exception {
         assertTrue(ui.wait(Until.hasObject(By.text("Quem está assistindo?")),28000));
         instrumentation.runOnMainSync(()->{try{

@@ -9,7 +9,7 @@ final class NativeEntryCache {
     private final SharedPreferences prefs;
     NativeEntryCache(Context context){prefs=context.getSharedPreferences("wv_entry_metadata",Context.MODE_PRIVATE);}
     private String key(NativeApi.Session s,JSONObject item,String type){
-        return NativeArtwork.identity(s.code,s.playlist,s.mode,s.revision,s.parentalUnlocked()?"u":"f",type,item.optString("kind"),item.optString("category"),item.optString("seq",item.optString("id")),item.optString("title",item.optString("name")),item.optString("year"));
+        return NativeArtwork.identity(s.code,s.playlist,s.mode,s.revision,s.parentalUnlocked()?"u":"f",("meta".equals(type)?"meta-v2":type),item.optString("kind"),item.optString("category"),item.optString("seq",item.optString("id")),item.optString("title",item.optString("name")),item.optString("year"));
     }
     synchronized JSONObject get(NativeApi.Session s,JSONObject item,String type,long ttl){
         try{
@@ -18,11 +18,22 @@ final class NativeEntryCache {
         }catch(Exception ignored){return null;}
     }
     synchronized void put(NativeApi.Session s,JSONObject item,String type,JSONObject data){
+        put(s,item,type,data,System.currentTimeMillis());
+    }
+    synchronized void put(NativeApi.Session s,JSONObject item,String type,JSONObject data,long requestAt){
         if(data==null)return;
         try{
+            if("meta".equals(type)){
+                JSONObject existing=new JSONObject(prefs.getString(key(s,item,type),"{}"));
+                JSONObject prior=existing.optJSONObject("data");
+                long previousAt=existing.optLong("requestAt",0);
+                // An older prewarm must not replace a newer interactive response.
+                if(prior!=null&&previousAt>requestAt){data=NativeDetailMetadata.merge(data,prior);requestAt=previousAt;}
+                else data=NativeDetailMetadata.merge(prior,data);
+            }
             JSONObject safe="epg".equals(type)?guide(data):meta(data);
             if(safe.length()==0)return;
-            JSONObject envelope=NativeApi.json("at",System.currentTimeMillis(),"data",safe);
+            JSONObject envelope=NativeApi.json("at",System.currentTimeMillis(),"requestAt",requestAt,"data",safe);
             String raw=envelope.toString();if(raw.length()>65536)return;
             SharedPreferences.Editor editor=prefs.edit();
             java.util.Map<String,?> entries=prefs.getAll();if(entries.size()>=96){
