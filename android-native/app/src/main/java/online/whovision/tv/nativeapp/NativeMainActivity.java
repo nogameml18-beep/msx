@@ -4018,8 +4018,7 @@ public final class NativeMainActivity extends Activity {
             try{
                 String raw=result.getString("playing_item");
                 if(raw==null||raw.length()>24576)return;
-                item=NativeResumeHistory.playbackItem(new JSONObject(raw));
-                NativeProfiles.ref(s,item);
+                item=NativeResumeHistory.reportedItem(s,original,new JSONObject(raw));
             }catch(Exception invalid){return;}
         }
         if(sequence>0)lastPlaybackSequence=sequence;

@@ -106,6 +106,14 @@ public class NativeResumeHistoryTest {
         h.clear();
         assertEquals(0,h.rows(s,"principal",c).length());
     }
+    @Test public void currentPlayerIdentityPreservesOnlyMatchingAuthorizedMetadata() throws Exception {
+        NativeApi.Session s=session("r1");JSONObject original=movie(10);
+        JSONObject report=NativeApi.json("kind","movie","seq",10);
+        JSONObject same=NativeResumeHistory.reportedItem(s,original,report);
+        assertEquals("Filme 10",same.getString("name"));assertEquals(original.getString("poster"),same.getString("poster"));
+        JSONObject next=NativeResumeHistory.reportedItem(s,original,NativeApi.json("kind","episode","seq",11,"title","Episódio seguinte"));
+        assertEquals("Episódio seguinte",next.getString("name"));assertFalse(next.has("poster"));assertEquals(11,next.getInt("seq"));
+    }
     @Test public void conflictDropsOnlyConflictedPendingCard() throws Exception {
         NativeResumeHistory h=new NativeResumeHistory();NativeApi.Session s=session("r1");NativeProfiles c=cloud();JSONObject film=movie(10);
         NativeResumeHistory.Entry entry=h.record(s,"principal",c,film,20000,100000);

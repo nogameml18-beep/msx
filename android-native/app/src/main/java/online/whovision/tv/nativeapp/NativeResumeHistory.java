@@ -95,13 +95,33 @@ final class NativeResumeHistory {
     static JSONObject playbackItem(JSONObject item) throws JSONException {
         JSONObject copy=new JSONObject();
         // Only display metadata and the canonical playback reference.
-        for(String k:new String[]{"kind","seq","category","id","series_id","name","series_name","adult",
+        for(String k:new String[]{"kind","seq","category","id","series_id","name","title","series_name","series_title","adult","year",
             "season","episode","season_number","episode_num","_season","_episode",
-            "category_name","group","thumb","poster_url","poster","logo","cover","tmdb_poster",
+            "category_name","group","thumb","poster_thumb","poster_url","poster","logo","cover","tmdb_poster",
             "backdrop_thumb","backdrop_url","backdrop","tmdb_backdrop","snapshot_logo","snapshot_backdrop"}) {
             if(item.has(k)&&!item.isNull(k))copy.put(k,item.get(k));
         }
+        if(copy.optString("name").trim().isEmpty()){
+            String title=copy.optString("title",copy.optString("series_name",copy.optString("series_title")));
+            if(!title.trim().isEmpty())copy.put("name",title);
+        }
         return copy;
+    }
+    static JSONObject reportedItem(NativeApi.Session session,JSONObject original,JSONObject report)throws Exception {
+        JSONObject actual=playbackItem(report);
+        JSONObject ref=NativeProfiles.ref(session,actual);
+        if(!actual.optString("kind").matches("movie|episode"))throw new IOException("Referência de reprodução inválida");
+        if(original!=null&&ref.toString().equals(NativeProfiles.ref(session,original).toString())){
+            JSONObject prior=playbackItem(original);
+            for(String field:prior.keySet()){
+                if("adult".equals(field))continue;
+                if(!actual.has(field)||actual.isNull(field)||actual.optString(field).trim().isEmpty())
+                    actual.put(field,prior.get(field));
+            }
+            if(prior.optBoolean("adult"))actual.put("adult",true);
+        }
+        NativeProfiles.ref(session,actual);
+        return actual;
     }
     Entry record(NativeApi.Session s,String profile,NativeProfiles cloud,JSONObject item,long position,long duration){
         if(!scope(s,cloud)||!cloud.names.containsKey(profile)||item==null||position<3000
