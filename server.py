@@ -27,6 +27,7 @@ import activate_page
 import admin_pwa
 import brand_assets
 import login_layout
+import nav_iphone
 import opening_animation
 from android_ota_ui import apply as with_android_ota
 import movie_favorites
@@ -14566,8 +14567,8 @@ ASSETS['msx-tv.html'] = with_cinema_capas_todas(ASSETS['msx-tv.html'])
 ASSETS['msx-tv.html'] = with_watching_presence(ASSETS['msx-tv.html'])
 # Abertura animada + logomarca/manifest do app: Android, iOS e MSX cinema
 # herdam este shell; o snapshot legado Windows/Roku não recebe.
-ASSETS['msx-tv.html'] = login_layout.apply(
-    opening_animation.apply(ASSETS['msx-tv.html']))
+ASSETS['msx-tv.html'] = nav_iphone.apply(login_layout.apply(
+    opening_animation.apply(ASSETS['msx-tv.html'])))
 
 
 
@@ -14735,9 +14736,9 @@ def msx_entry(user_agent):
 # aparelhos) busca start/plugin de outra origem, sem credenciais: CORS
 # aberto só nestas rotas /msx/*, nunca nas APIs autenticadas /api/*.
 # Cinema from 76074b1 (#210), isolated from /tv and the interaction plugin.
-_classic_template=login_layout.apply(opening_animation.apply(with_watching_presence(
+_classic_template=nav_iphone.apply(login_layout.apply(opening_animation.apply(with_watching_presence(
     (BASE/'msx_classic.html').read_text(encoding='utf-8').replace(
-    'WV_CLASSIC_MEDIA',_tv_media_versions))))
+    'WV_CLASSIC_MEDIA',_tv_media_versions)))))
 MSX_CLASSIC_BUILD=hashlib.sha256(_classic_template.encode()).hexdigest()[:10]
 ASSETS['msx-classic.html']=_classic_template.replace('WV_CLASSIC_BUILD',MSX_CLASSIC_BUILD)
 del _classic_template
