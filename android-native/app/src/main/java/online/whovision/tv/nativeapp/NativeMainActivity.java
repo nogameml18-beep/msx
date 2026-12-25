@@ -78,7 +78,7 @@ public final class NativeMainActivity extends Activity {
     // parental scope only) so Filmes/Séries/Ao vivo open instantly and
     // then refresh; purged on logout/session loss. Never adult-filtered
     // content beyond what the server already sent for this scope.
-    private String diskKey(String family){return session==null?"":family+"|"+session.code+"|"+session.revision+"|"+session.playlist+"|"+(session.parentalUnlocked()?"u":"f");}
+    private String diskKey(String family){return session==null?"":NativeArtwork.identity(family,session.code,session.revision,session.playlist,session.mode,session.parentalUnlocked()?"u":"f");}
     private void persistFirstPage(String family,JSONObject page){
         try{String raw=page.toString();if(raw.length()>524288)return;
             getSharedPreferences("wv_catalog_cache",MODE_PRIVATE).edit().putString(diskKey(family),raw).apply();
@@ -519,7 +519,7 @@ public final class NativeMainActivity extends Activity {
             });
         }});
     }
-    private String artScope(NativeApi.Session s){return s.token+"|"+s.code+"|"+s.playlist;}
+    private String artScope(NativeApi.Session s){return NativeArtwork.identity(s.token,s.code,s.playlist,s.revision,s.mode);}
     private String entrySeenKey(NativeApi.Session s){return "entry|"+s.code+"|"+s.playlist;}
     private boolean entrySeen(NativeApi.Session s){return getSharedPreferences("wv_catalog_cache",MODE_PRIVATE).getBoolean(entrySeenKey(s),false)||diskFirstPage("movie")!=null||diskFirstPage("series")!=null||diskFirstPage("live")!=null;}
     private void markEntrySeen(NativeApi.Session s){getSharedPreferences("wv_catalog_cache",MODE_PRIVATE).edit().putBoolean(entrySeenKey(s),true).apply();}
@@ -2572,7 +2572,7 @@ public final class NativeMainActivity extends Activity {
         return out;
     }
     private String art(JSONObject item,boolean wide){java.util.List<String> chain=artworkChain(item,wide);return chain.isEmpty()?"":chain.get(0);}
-    private String stableArt(JSONObject item,boolean wide){return (session==null?"":session.revision)+"|"+item.optString("kind")+"|"+item.optString("category")+"|"+item.optString("seq",item.optString("id"))+"|"+(wide?"wide":"poster");}
+    private String stableArt(JSONObject item,boolean wide){return session==null?"":NativeArtwork.identity(session.code,session.playlist,session.mode,session.revision,item.optString("kind"),item.optString("category"),item.optString("seq",item.optString("id")),item.optString("title",item.optString("name")),item.optString("year"),session.parentalUnlocked()?"u":"f",wide?"wide":"poster");}
     private void showArt(ImageView image,JSONObject item,boolean wide,Runnable loaded){
         if(item==null)return;NativeArtwork.Role role="live".equals(item.optString("kind"))?NativeArtwork.Role.LOGO:wide?NativeArtwork.Role.BACKDROP:NativeArtwork.Role.POSTER;
         final NativeApi.Session s=session;final String key=stableArt(item,wide);

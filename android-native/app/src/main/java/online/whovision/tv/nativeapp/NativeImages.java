@@ -140,7 +140,8 @@ final class NativeImages {
         Scope scope=active;image.setImageDrawable(null);
         java.util.List<String> urls=new java.util.ArrayList<>();
         if(candidates!=null)for(String c:candidates){String real=role==null?allowed(c):allowed(c,role==NativeArtwork.Role.BACKDROP);if(!real.isEmpty()&&!urls.contains(real))urls.add(real);}
-        String stable=scope==null||stableIdentity==null||stableIdentity.isEmpty()?"":hash(scope.hash+"|item|"+stableIdentity+"|"+role);
+        String sourceIdentity=NativeArtwork.sourceIdentity(stableIdentity,urls);
+        String stable=scope==null||sourceIdentity.isEmpty()?"":hash(NativeArtwork.identity(scope.hash,"item",sourceIdentity,String.valueOf(role)));
         String request=scope==null?"":hash(scope.hash+"|"+urls.toString()+"|"+role+"|"+stable+"|"+System.nanoTime());
         image.setTag(request);if(scope==null)return;
         Bitmap known=stable.isEmpty()?null:ram.get(stable);

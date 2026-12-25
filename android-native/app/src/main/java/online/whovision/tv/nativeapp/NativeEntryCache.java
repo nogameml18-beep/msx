@@ -9,7 +9,7 @@ final class NativeEntryCache {
     private final SharedPreferences prefs;
     NativeEntryCache(Context context){prefs=context.getSharedPreferences("wv_entry_metadata",Context.MODE_PRIVATE);}
     private String key(NativeApi.Session s,JSONObject item,String type){
-        return s.code+"|"+s.revision+"|"+(s.parentalUnlocked()?"u":"f")+"|"+type+"|"+item.optString("kind")+"|"+item.optString("category")+"|"+item.optString("seq",item.optString("id"));
+        return NativeArtwork.identity(s.code,s.playlist,s.mode,s.revision,s.parentalUnlocked()?"u":"f",type,item.optString("kind"),item.optString("category"),item.optString("seq",item.optString("id")),item.optString("title",item.optString("name")),item.optString("year"));
     }
     synchronized JSONObject get(NativeApi.Session s,JSONObject item,String type,long ttl){
         try{
@@ -35,7 +35,7 @@ final class NativeEntryCache {
     }
     private static JSONObject meta(JSONObject data)throws Exception{
         JSONObject out=new JSONObject();
-        for(String k:new String[]{"title","name","overview","plot","synopsis","year","genre","genres","rating","vote_average","duration","runtime","release_date","certification","classification","director","actors","tmdb_id","poster","backdrop","poster_url","backdrop_url","category_name"}){
+        for(String k:new String[]{"title","name","overview","plot","synopsis","year","genre","genres","rating","vote_average","duration","runtime","release_date","certification","classification","director","actors","tmdb_id","poster","backdrop","poster_url","backdrop_url","poster_source","backdrop_source","category_name"}){
             Object v=data.opt(k);if(k.equals("poster")||k.equals("backdrop")||k.endsWith("_url")){String safe=NativeImages.allowed(String.valueOf(v));if(!safe.isEmpty())out.put(k,safe);}else if(v instanceof String||v instanceof Number||v instanceof Boolean)out.put(k,v);
         }
         Object cast=data.opt("cast");if(cast instanceof String)out.put("cast",cast);

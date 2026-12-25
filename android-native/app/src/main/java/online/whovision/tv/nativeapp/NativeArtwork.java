@@ -39,16 +39,34 @@ final class NativeArtwork {
         + "|sem[-_ ]?(?:capa|imagem)|coming[-_ ]?soon|image[-_ ]?coming)"
         + "(?:[-_ ]?[0-9]+)?(?:\\.[a-z0-9]+)?$");
 
+    private static final Pattern GENERIC_ADULT_ART = Pattern.compile(
+        "(?i)^(?:sex|xxx+|porn(?:o|ography)?|adult(?:o|a)?|18\\s*\\+|\\+\\s*18|18[-_ ]?(?:plus|anos)|adult[-_ ]?(?:only|content))"
+        + "(?:[-_ ]?(?:poster|cover|logo|warning|image|placeholder))?(?:[-_ ]?[0-9]{1,3})?(?:\\.[a-z0-9]+)?$");
+
+    // A new policy epoch and length-delimited fields prevent collisions across
+    // lists, content variants and roles; the source verdict must also match.
+    static String identity(String... parts) {
+        StringBuilder key=new StringBuilder("wv-art-v2|");
+        for(String part:parts){String value=part==null?"":part;key.append(value.length()).append(':').append(value);}
+        return key.toString();
+    }
+    static String sourceIdentity(String item, List<String> sources) {
+        if(item==null||item.isEmpty()||sources==null||sources.isEmpty())return "";
+        List<String> values=new ArrayList<>();values.add(item);values.addAll(sources);
+        return identity(values.toArray(new String[0]));
+    }
+
     static boolean isPlaceholder(String url) {
         if (url == null) return true;
         String path = url.trim();
+        int fragment=path.indexOf('#');if(fragment>=0)path=path.substring(0,fragment);
         int query = path.indexOf('?');
         if (query >= 0) path = path.substring(0, query);
         int slash = path.lastIndexOf('/');
         String name = slash >= 0 ? path.substring(slash + 1) : path;
         try { name = java.net.URLDecoder.decode(name, "UTF-8"); }
         catch (Exception ignored) {}
-        return PLACEHOLDER.matcher(name).matches();
+        return PLACEHOLDER.matcher(name).matches() || GENERIC_ADULT_ART.matcher(name).matches();
     }
 
     /**
