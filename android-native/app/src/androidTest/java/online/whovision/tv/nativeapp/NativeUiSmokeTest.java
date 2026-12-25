@@ -52,6 +52,9 @@ public final class NativeUiSmokeTest {
     private volatile String fixtureInstallationProof="";
     private volatile boolean holdActivationCheck,slowStartupStatus;
     private volatile boolean updatedHome;
+    private volatile boolean holdResumeWrite;
+    private final java.util.concurrent.CountDownLatch resumeWriteStarted=new java.util.concurrent.CountDownLatch(1);
+    private final java.util.concurrent.CountDownLatch resumeWriteRelease=new java.util.concurrent.CountDownLatch(1);
     private final java.util.List<Long> heldCheckTimes=java.util.Collections.synchronizedList(new java.util.ArrayList<>());
 
     @Before public void setup() {
@@ -80,6 +83,7 @@ public final class NativeUiSmokeTest {
     }
 
     @After public void teardown() {
+        resumeWriteRelease.countDown();
         if(activity!=null)instrumentation.runOnMainSync(activity::finish);
         instrumentation.waitForIdleSync();
         NativeMainActivity.installTestTransport(null);NativeImages.installTestArtwork(null);
@@ -136,7 +140,18 @@ public final class NativeUiSmokeTest {
                 if("claim".equals(b.optString("action")))claimedFreshProfile=true;
                 return NativeApi.json("active",true,"in_use",false);
             }
-            return NativeApi.json("account",ACCOUNT,"records",new JSONArray().put(NativeApi.json("kind","profile","profile","principal","key","","value",NativeApi.json("name","Principal","avatar",1),"updated_at",100)),"conflicts",new JSONArray());
+            JSONArray profileRows=new JSONArray().put(NativeApi.json("kind","profile","profile","principal","key","","value",NativeApi.json("name","Principal","avatar",1),"updated_at",100));
+            if(holdResumeWrite&&b!=null&&b.optJSONArray("changes")!=null) {
+                JSONObject change=b.getJSONArray("changes").getJSONObject(0);
+                assertEquals("progress",change.getString("kind"));assertEquals("principal",change.getString("profile"));
+                assertEquals(99,change.getJSONObject("item").getInt("seq"));
+                assertEquals(24.5,change.getJSONObject("value").getDouble("position"),.001);
+                resumeWriteStarted.countDown();
+                assertTrue("Release the held progress write after checking immediate UI",resumeWriteRelease.await(15,java.util.concurrent.TimeUnit.SECONDS));
+                profileRows.put(NativeApi.json("kind","progress","profile","principal","key","fixture-progress-99",
+                    "item",change.getJSONObject("item"),"value",change.getJSONObject("value"),"updated_at",101));
+            }
+            return NativeApi.json("account",ACCOUNT,"records",profileRows,"conflicts",new JSONArray());
         }
         assertNotNull(b);assertEquals(TOKEN,b.optString("token"));if(!activeRevision.equals(b.optString("version"))){staleRejected=true;throw new NativeApi.ApiError(400,"","","Lista alterada; atualize o catálogo",0);}
         if(path.equals("/api/device/catalog/home")){
@@ -578,6 +593,48 @@ public final class NativeUiSmokeTest {
         field.setAccessible(true);ViewGroup area=(ViewGroup)field.get(activity);
         assertNotNull(area);assertTrue(area.getChildAt(0) instanceof android.widget.ScrollView);
         return (android.widget.ScrollView)area.getChildAt(0);
+    }
+    @Test public void exitingVodShowsContinueBeforeCloudAcknowledgement() throws Exception {
+        assertTrue(ui.wait(Until.hasObject(By.text("Quem está assistindo?")),35000));
+        clickText("Principal");
+        if(ui.wait(Until.hasObject(By.text("Validade da assinatura")),10000))clickText("Entendi");
+        assertTrue("Home fully loaded before player return",ui.wait(Until.hasObject(By.descStartsWith("Assistir")),15000));
+
+        // Exercise the actual Activity result boundary using an authorized
+        // fixture item. No real media or network is involved. The fake cloud
+        // write deliberately blocks, proving Home doesn't require its ACK.
+        JSONObject watched=row("movie",99,"Filme retornado");
+        holdResumeWrite=true;
+        try {
+            instrumentation.runOnMainSync(()->{
+                try {
+                    java.lang.reflect.Field session=NativeMainActivity.class.getDeclaredField("session");
+                    session.setAccessible(true);
+                    java.lang.reflect.Field playing=NativeMainActivity.class.getDeclaredField("playing");
+                    playing.setAccessible(true);playing.set(activity,watched);
+                    java.lang.reflect.Field playingSession=NativeMainActivity.class.getDeclaredField("playingSession");
+                    playingSession.setAccessible(true);playingSession.set(activity,session.get(activity));
+                    java.lang.reflect.Field profile=NativeMainActivity.class.getDeclaredField("playingProfile");
+                    profile.setAccessible(true);profile.set(activity,"principal");
+                    Intent result=new Intent().putExtra("position_ms",24500L).putExtra("duration_ms",180000L)
+                        .putExtra("progress_sequence",1L).putExtra("playing_item",watched.toString());
+                    activity.onActivityResult(77,android.app.Activity.RESULT_OK,result);
+                    assertTrue("Continue card exists immediately after result, before cloud can complete",
+                        containsResumeCard(activity.getWindow().getDecorView(),"Filme retornado"));
+                }catch(ReflectiveOperationException e){throw new AssertionError(e);}
+            });
+            assertTrue("Actual profile checkpoint was submitted",resumeWriteStarted.await(10,java.util.concurrent.TimeUnit.SECONDS));
+            instrumentation.runOnMainSync(()->assertTrue("Card remains while cloud request is deliberately blocked",
+                containsResumeCard(activity.getWindow().getDecorView(),"Filme retornado")));
+        } finally {resumeWriteRelease.countDown();}
+        assertNull(failure.get());
+    }
+    private boolean containsResumeCard(View view,String title){
+        CharSequence desc=view.getContentDescription();
+        if(desc!=null&&desc.toString().startsWith("Continuar assistindo: "+title))return true;
+        if(view instanceof ViewGroup)for(int i=0;i<((ViewGroup)view).getChildCount();i++)
+            if(containsResumeCard(((ViewGroup)view).getChildAt(i),title))return true;
+        return false;
     }
     @Test public void premiumActivationShowsOnlyLoginAndMacAndPreservesDraft() throws Exception {
         assertTrue(ui.wait(Until.hasObject(By.text("Quem está assistindo?")),28000));
