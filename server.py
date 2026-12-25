@@ -27,6 +27,7 @@ import movie_favorites
 import profile_cloud
 import monitoring
 import login_alias
+import client_pins
 import panel_identity
 import sub_devices
 import msx_cinema_shell
@@ -14792,6 +14793,7 @@ def init():
         c.execute("CREATE TABLE IF NOT EXISTS reseller_accounts(id INTEGER PRIMARY KEY, group_id INTEGER NOT NULL UNIQUE REFERENCES client_groups(id), email TEXT NOT NULL UNIQUE COLLATE NOCASE, salt TEXT NOT NULL, password_hash TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, generation INTEGER NOT NULL DEFAULT 1)")
         # Login do painel por e-mail OU usuário; e-mail opcional p/ revendas.
         panel_identity.migrate(c)
+        client_pins.migrate(c)
 
         credits.init(c)
         # Legacy devices lack reliable first-use timestamps. Start observing them without retroactive charges.
@@ -19180,6 +19182,7 @@ class Handler(BaseHTTPRequestHandler):
                     monthly_groups={r['group_id'] for r in rows if r['category']=='monthly'
                                     and (identity['role']!='reseller' or r['group_id']==group)}
                     financial={bucket:credits.financial_blocked(c,bucket,now) for bucket in monthly_groups}
+                    pin_map=client_pins.pins(c,identity)
                 counts={};direct={};removed=set();slot_counts={};primary_slots=set()
                 if CATALOG_V3 is not None:
                     with CATALOG_V3.store.connect() as c:
@@ -19206,7 +19209,10 @@ class Handler(BaseHTTPRequestHandler):
                     lists_count=slot_counts.get(code,0)+int(code in primary_slots or (code not in removed and r['playlist_count']>0))
                     group=r['group_id']
                     suspended=r['category']=='monthly' and financial.get(group,False)
-                    result.append(dict(code=code,mac=r['native_mac'] or device_mac(code),name=r['name'],expires=r['expires'],blocked=bool(r['blocked']),count=n,direct_lists=x,lists_count=lists_count,has_catalog=bool(n or x),seen=r['seen'],group_id=r['group_id'],reseller=r['reseller'],category=r['category'],contact=r['contact'],customer_whatsapp=r['customer_whatsapp'],native_mac=r['native_mac'],whatsapp_draft=customer_wa.draft(r['name'],r['expires'],r['blocked'],r['customer_whatsapp'],now),notes=r['notes'],archived=bool(r['archived']),provider_login=bool(r['provider_login']),mac_password_protected=bool(r['mac_password_protected']),financial_blocked=bool(suspended),platform_observed_at=r['platform_observed_at'],screens=r['screens'] if type(r['screens']) is int and r['screens']>=1 else None,sub_count=r['sub_count'],sub_online=r['sub_online'],max_sub_devices=sub_devices.MAX_SUB_DEVICES,max_profiles=sub_devices.MAX_PROFILES,provider_expires=r['provider_expires'] if type(r['provider_expires']) is int and r['provider_expires']>0 else None,**multi.device_fields(r,now)))
+                    result.append(dict(code=code,mac=r['native_mac'] or device_mac(code),name=r['name'],expires=r['expires'],blocked=bool(r['blocked']),count=n,direct_lists=x,lists_count=lists_count,has_catalog=bool(n or x),seen=r['seen'],group_id=r['group_id'],reseller=r['reseller'],category=r['category'],contact=r['contact'],customer_whatsapp=r['customer_whatsapp'],native_mac=r['native_mac'],whatsapp_draft=customer_wa.draft(r['name'],r['expires'],r['blocked'],r['customer_whatsapp'],now),notes=r['notes'],archived=bool(r['archived']),provider_login=bool(r['provider_login']),mac_password_protected=bool(r['mac_password_protected']),financial_blocked=bool(suspended),platform_observed_at=r['platform_observed_at'],screens=r['screens'] if type(r['screens']) is int and r['screens']>=1 else None,sub_count=r['sub_count'],sub_online=r['sub_online'],max_sub_devices=sub_devices.MAX_SUB_DEVICES,max_profiles=sub_devices.MAX_PROFILES,provider_expires=r['provider_expires'] if type(r['provider_expires']) is int and r['provider_expires']>0 else None,pinned=code in pin_map,pin_order=pin_map.get(code),**multi.device_fields(r,now)))
+                # Fixados do próprio usuário primeiro, na ordem em que
+                # foram fixados; o resto mantém a ordem existente.
+                result.sort(key=lambda d:(0,d['pin_order']) if d['pinned'] else (1,0))
                 return self.send(200,result)
             if path in ('/media/hls.min.js','/media/mpegts.min.js','/media/hls.LICENSE','/media/mpegts.LICENSE'):
                 asset=BASE/'vendor'/path.rsplit('/',1)[1]
@@ -19718,7 +19724,7 @@ class Handler(BaseHTTPRequestHandler):
                 operation=path.rsplit('/',1)[-1]
                 if not re.fullmatch(r'[a-z-]{1,40}',operation):operation='outra'
                 action=d.get('action','')
-                if action not in ('activate','transfer','collect','claim','block','unblock','edit','archive','restore','add','refresh','rename','remove','alias','code','toggle','move','permission','enable','disable','reset','list'):action=''
+                if action not in ('activate','transfer','collect','claim','block','unblock','edit','archive','restore','add','refresh','rename','remove','alias','code','toggle','move','permission','enable','disable','reset','list','pin'):action=''
                 with connect() as c:
                     c.execute('INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)',(delegated['group_id'],'admin (delegado)','Solicitação delegada: '+operation+(' / '+action if action else ''),now))
             if path=='/api/admin/login':
@@ -21667,6 +21673,23 @@ class Handler(BaseHTTPRequestHandler):
                 action=d.get('action')
                 with connect() as c:
                     c.execute('BEGIN IMMEDIATE')
+                    if action=='pin':
+                        # Preferência individual do usuário do painel
+                        # (no delegado, da revenda visualizada). Estado
+                        # explícito e idempotente: clique duplo não
+                        # inverte o pin. Sem senha do MAC: fixar não
+                        # altera o cliente, só a ordem dos cards dele.
+                        if set(d)!={'action','code','pinned'} or type(d.get('pinned')) is not bool:
+                            raise ValueError('Dados de fixação inválidos')
+                        code=operator_device_code(c,d.get('code',''))
+                        if not self.client_access(identity,code,c) or not c.execute(
+                                'SELECT 1 FROM devices WHERE code=?',(code,)).fetchone():
+                            return self.send(403,{'error':'Cliente não autorizado'})
+                        order=client_pins.set_pinned(c,identity,code,d['pinned'],now)
+                        c.commit()
+                        return self.send(200,{'ok':True,'code':code,
+                            'pinned':bool(d['pinned']),'pin_order':order},
+                            headers={'Cache-Control':'no-store'})
                     if action in ('expiry_quote','expiry_adjust'):
                         required={'action','code','expected_expires','date'}
                         if action=='expiry_adjust':required.update({'request_id','quoted_expires','quoted_days'})
