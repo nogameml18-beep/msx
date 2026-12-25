@@ -257,6 +257,7 @@ public final class NativePlayerSmokeTest {
         NativePlaybackPrefs prefs=new NativePlaybackPrefs(target,"preview","principal");
         try{
             for(String file:new String[]{"wv-tracks-multi.mkv","wv-tracks-multi.ts","wv-tracks-master.m3u8"}){
+                android.util.Log.i("WV_TrackTest","Testing actual container "+file);
                 boolean hasText=!file.endsWith(".ts");prefs.rememberVodAudioLanguage(null);
                 NativePlayerActivity.installTestMediaFile(file);
                 NativePlayerActivity activity=null;
@@ -278,15 +279,19 @@ public final class NativePlayerSmokeTest {
                         View menu=findByDescription(screen.getWindow().getDecorView(),"Áudios e legendas");
                         assertNotNull(menu);assertTrue(menu.performClick());
                     });
+                    // The dedicated MP4 regression exercises actual touch and
+                    // D-pad. Here the actual accessibility click exercises the
+                    // same native button while isolating container semantics
+                    // from intermediate Activity/viewport coordinate changes.
                     // Both languages come from the actual stream or manifest.
                     choose(instrumentation,screen,"Áudio: Português",true);
                     assertTrue("Áudio PT da fonte "+file,waitPlayer(instrumentation,8000,()->selectedOverride(player.get(),androidx.media3.common.C.TRACK_TYPE_AUDIO,"pt","por")));
                     instrumentation.runOnMainSync(()->findByDescription(screen.getWindow().getDecorView(),"Áudios e legendas").performClick());
-                    choose(instrumentation,screen,"Áudio: Inglês",false);
+                    choose(instrumentation,screen,"Áudio: Inglês",true);
                     assertTrue("Áudio EN da fonte "+file,waitPlayer(instrumentation,8000,()->selectedOverride(player.get(),androidx.media3.common.C.TRACK_TYPE_AUDIO,"en","eng")));
                     if(hasText){
                         instrumentation.runOnMainSync(()->findByDescription(screen.getWindow().getDecorView(),"Áudios e legendas").performClick());
-                        choose(instrumentation,screen,"Legendas: Português",false);
+                        choose(instrumentation,screen,"Legendas: Português",true);
                         assertTrue("Legenda real da fonte "+file,waitPlayer(instrumentation,8000,()->selectedOverride(player.get(),androidx.media3.common.C.TRACK_TYPE_TEXT,"pt","por")));
                         instrumentation.runOnMainSync(()->{player.get().seekTo(2000);player.get().play();});
                         assertTrue("Legenda decodificada da fonte "+file,waitPlayer(instrumentation,8000,()->{
@@ -295,6 +300,7 @@ public final class NativePlayerSmokeTest {
                             return false;
                         }));
                     }
+                    android.util.Log.i("WV_TrackTest","Actual container verified "+file);
                 }finally{
                     if(activity!=null){final NativePlayerActivity closing=activity;instrumentation.runOnMainSync(closing::finish);instrumentation.waitForIdleSync();}
                     NativePlayerActivity.installTestMedia(false);
