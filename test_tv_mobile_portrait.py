@@ -30,6 +30,8 @@ class MobilePortraitTests(unittest.TestCase):
             permissions=['clipboard-read','clipboard-write'])
         self.addCleanup(context.close)
         page = context.new_page()
+        page.add_init_script(
+            "sessionStorage.setItem('wv_opening_animation_20261224','1')")
         page.set_default_timeout(8000)
         if stored:
             token=json.dumps(self.device['token'])
@@ -229,7 +231,7 @@ class MobilePortraitTests(unittest.TestCase):
         requests=[]
         page.on('request',lambda r: requests.append(r) if r.url.endswith('/api/device/register') else None)
         page.goto(self.origin+'/tv')
-        expect(page.get_by_role('heading',name='Vincular Lista de Reprodução')).to_be_visible()
+        expect(page.get_by_role('heading',name='Ativar este aparelho')).to_be_visible()
         for node,name,pattern in (('code','Copiar MAC',r'^02(?::[0-9A-F]{2}){5}$'),
                                   ('pairing','Copiar código',r'^\d{8}$')):
             value=page.locator('#'+node)

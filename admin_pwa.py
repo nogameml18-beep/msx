@@ -1,14 +1,14 @@
 """Public installation metadata for the WhoVision panel. No account data."""
 from pathlib import Path
 
-HEAD = (
-    '<link rel="manifest" href="/admin/manifest.webmanifest">'
-    '<meta name="theme-color" content="#0b0d15">'
-    '<link rel="icon" type="image/png" sizes="192x192" href="/admin/panel-192.png">'
-    '<link rel="apple-touch-icon" href="/admin/panel-192.png">'
-)
+import brand_assets
+
+MANIFEST_HEAD = '<link rel="manifest" href="/admin/manifest.webmanifest">'
+HEAD = MANIFEST_HEAD + brand_assets.HEAD
 MANIFEST_PATH = "/admin/manifest.webmanifest"
-ICON_PATHS = {size: f"/admin/panel-{size}.png" for size in (192, 512)}
+# URLs antigas continuam respondendo, agora com a logomarca V+play, para
+# atalhos e caches criados antes da troca não ficarem com o ícone só "W".
+ICON_PATHS = {192: "/admin/panel-192.png", 512: "/admin/panel-512.png"}
 WORKER_PATH = "/admin/panel-sw.js"
 ASSET_PATHS = {MANIFEST_PATH, WORKER_PATH, *ICON_PATHS.values()}
 
@@ -25,20 +25,19 @@ def asset(path, dedicated_panel):
             # The public landing page belongs to the app only on painel.*.
             "scope": "/" if dedicated_panel else "/admin",
             "display": "standalone",
-            "background_color": "#0b0d15",
-            "theme_color": "#0b0d15",
-            "icons": [
-                {"src": src, "sizes": f"{size}x{size}", "type": "image/png",
-                 "purpose": "any maskable"}
-                for size, src in ICON_PATHS.items()
-            ],
+            "background_color": "#11091C",
+            "theme_color": "#11091C",
+            "icons": brand_assets.manifest_icons(),
         }, "application/manifest+json; charset=utf-8", {"Cache-Control": "no-cache"}
     if path not in ASSET_PATHS:
         raise KeyError(path)
-    data = Path(__file__).with_name(path.split("/")[-1]).read_bytes()
     if path == WORKER_PATH:
+        data = Path(__file__).with_name(path.split("/")[-1]).read_bytes()
         # /admin has no trailing slash, outside the script's default /admin/ scope.
         return data, "text/javascript; charset=utf-8", {
             "Service-Worker-Allowed": "/admin", "Cache-Control": "no-cache",
         }
-    return data, "image/png", {"Cache-Control": "public, max-age=86400"}
+    size = 192 if path.endswith("192.png") else 512
+    data, kind = brand_assets.asset(
+        brand_assets.ICON_192_PATH if size == 192 else brand_assets.ICON_512_PATH)
+    return data, kind, {"Cache-Control": "public, max-age=86400"}

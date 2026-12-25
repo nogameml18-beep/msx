@@ -23,7 +23,11 @@ import host_routing
 import help_page
 import legal_pages
 import legal_reports
+import activate_page
 import admin_pwa
+import brand_assets
+import login_layout
+import opening_animation
 from android_ota_ui import apply as with_android_ota
 import movie_favorites
 import profile_cloud
@@ -138,7 +142,7 @@ _API_SCOPE={'/api/admin/login':'login','/api/admin/profile':'profile','/api/devi
     '/api/device/m3u-link/chunk':'m3u_file','/api/device/m3u-link/finish':'m3u_file',
     '/api/device/m3u-link/status':'m3u_file','/api/device/m3u-link/abort':'m3u_file',
     '/api/public/copyright-reports':'copyright_report',
-    '/api/public/activate-tv':'tv_activation'}
+    '/api/public/activate-tv':'tv_activation','/api/public/activate-state':'tv_activation','/api/public/free-trial':'tv_activation'}
 _APP_LOG=logging.getLogger('whovision')
 
 
@@ -14522,6 +14526,10 @@ ASSETS['msx-tv.html'] = with_cinema_capas_todas(ASSETS['msx-tv.html'])
 # Monitoramento do painel: heartbeat de reprodução (web/Android/MSX,
 # mesmo bundle; o snapshot legado Windows/Roku não recebe).
 ASSETS['msx-tv.html'] = with_watching_presence(ASSETS['msx-tv.html'])
+# Abertura animada + logomarca/manifest do app: Android, iOS e MSX cinema
+# herdam este shell; o snapshot legado Windows/Roku não recebe.
+ASSETS['msx-tv.html'] = login_layout.apply(
+    opening_animation.apply(ASSETS['msx-tv.html']))
 
 
 
@@ -14689,9 +14697,9 @@ def msx_entry(user_agent):
 # aparelhos) busca start/plugin de outra origem, sem credenciais: CORS
 # aberto só nestas rotas /msx/*, nunca nas APIs autenticadas /api/*.
 # Cinema from 76074b1 (#210), isolated from /tv and the interaction plugin.
-_classic_template=with_watching_presence(
+_classic_template=login_layout.apply(opening_animation.apply(with_watching_presence(
     (BASE/'msx_classic.html').read_text(encoding='utf-8').replace(
-    'WV_CLASSIC_MEDIA',_tv_media_versions))
+    'WV_CLASSIC_MEDIA',_tv_media_versions))))
 MSX_CLASSIC_BUILD=hashlib.sha256(_classic_template.encode()).hexdigest()[:10]
 ASSETS['msx-classic.html']=_classic_template.replace('WV_CLASSIC_BUILD',MSX_CLASSIC_BUILD)
 del _classic_template
@@ -14713,7 +14721,9 @@ MSX_KNOWN_PATHS=frozenset((MSX_START_PATH,MSX_LAUNCH_PATH,MSX_PLUGIN_PATH,
     msx_cinema_shell.CINEMA_PATH,'/msx/cinema-bg.png'))
 # start/plugin são bytes estáticos (sem banco/catálogo): respondem mesmo
 # durante o boot, para a TV abrir em vez de receber 503 na entrada.
-MSX_BOOT_EXEMPT_PATHS=frozenset((MSX_START_PATH,MSX_LAUNCH_PATH,MSX_PLUGIN_PATH))
+MSX_BOOT_EXEMPT_PATHS=frozenset((MSX_START_PATH,MSX_LAUNCH_PATH,MSX_PLUGIN_PATH,
+    '/tv/manifest.webmanifest',*opening_animation.ASSET_PATHS,
+    *brand_assets.ASSET_PATHS))
 MSX_CORS_HEADERS={'Access-Control-Allow-Origin':'*',
     'Access-Control-Allow-Methods':'GET, HEAD, OPTIONS'}
 
@@ -16022,6 +16032,10 @@ class Handler(BaseHTTPRequestHandler):
         # Never record credentials, tokens or request URLs.
         pass
     def send(self,status,body,kind='application/json; charset=utf-8',headers=None):
+        if (isinstance(body,str) and kind.startswith('text/html')
+                and urlsplit(self.path).path.startswith('/admin')
+                and 'rel="icon"' not in body and '</head>' in body):
+            body=body.replace('</head>',brand_assets.HEAD+'</head>',1)
         if isinstance(body,str) and kind.startswith('text/html') and urlsplit(self.path).path in ('/','/admin','/admin/credits','/admin/resellers','/admin/reseller','/admin/reseller-provider','/admin/monthly','/admin/finance','/admin/trial','/admin/reseller-requests','/admin/billing','/admin/statement','/admin/credits/history'):
             _,session=self.raw_session()
             if session and session.get('delegated'):
@@ -16192,6 +16206,187 @@ class Handler(BaseHTTPRequestHandler):
         return self.send(200,{'ok':True,'report':result},
                          headers={'Cache-Control':'private, no-store'})
 
+    def activation_token(self,code,tokenhash,now):
+        exp=now+900
+        payload=code+'.'+str(exp)
+        sig=hmac.new(bytes.fromhex(tokenhash),('whovision-activate-v1:'+payload).encode(),hashlib.sha256).hexdigest()[:32]
+        return base64.urlsafe_b64encode((payload+'.'+sig).encode()).decode().rstrip('=')
+
+    def resolve_activation_pairing(self,d,now):
+        """MAC+PIN de 8 dígitos ou token assinado do QR (15 min, sem credencial)."""
+        if not isinstance(d,dict):return None
+        token=d.get('token')
+        if isinstance(token,str) and token:
+            try:
+                raw=base64.urlsafe_b64decode(token+'='*(-len(token)%4)).decode()
+                code,exp,sig=raw.split('.')
+                if not re.fullmatch(r'[0-9A-F]{10}',code) or int(exp)<now:return None
+            except Exception:
+                return None
+            with connect() as c:
+                r=c.execute("SELECT code,tokenhash FROM devices WHERE code=?",(code,)).fetchone()
+            if not r:return None
+            expected=hmac.new(bytes.fromhex(r['tokenhash']),
+                ('whovision-activate-v1:'+code+'.'+exp).encode(),hashlib.sha256).hexdigest()[:32]
+            if not hmac.compare_digest(sig,expected):return None
+            return code,device_mac(code)
+        mac=normalize_mac(d.get('mac'))
+        code=device_code(mac) if mac else ''
+        pin=d.get('pin')
+        if not code or not isinstance(pin,str) or not re.fullmatch(r'[0-9]{8}',pin):return None
+        with connect() as c:
+            r=c.execute("SELECT tokenhash FROM devices WHERE code=?",(code,)).fetchone()
+        if not r or not any(hmac.compare_digest(pin,pairing_pin(r['tokenhash'],slot))
+                            for slot in (now//300,now//300-1)):
+            return None
+        return code,mac
+
+    def activation_qr(self,now):
+        params=parse_qs(urlsplit(self.path).query,keep_blank_values=True)
+        mac=normalize_mac((params.get('mac') or [''])[0])
+        pin=(params.get('pin') or [''])[0]
+        resolved=self.resolve_activation_pairing({'mac':mac,'pin':pin},now)
+        if not resolved:
+            return self.send(403,b'','text/plain',headers={'Cache-Control':'no-store'})
+        code,_mac=resolved
+        with connect() as c:
+            r=c.execute("SELECT tokenhash FROM devices WHERE code=?",(code,)).fetchone()
+        url='https://'+host_routing.PANEL_HOST+'/ativar?t='+self.activation_token(code,r['tokenhash'],now)
+        try:
+            import io as _io
+            import qrcode as _qrcode
+            img=_qrcode.make(url,border=2)
+            buf=_io.BytesIO();img.save(buf,format='PNG')
+            return self.send(200,buf.getvalue(),'image/png',headers={'Cache-Control':'no-store'})
+        except Exception:
+            return self.send(503,b'','text/plain',headers={'Cache-Control':'no-store'})
+
+    def purge_expired_free_trial(self,code,now):
+        """Após 30 dias de graça: apaga lista/credenciais, mantém só hash antiabuso."""
+        with connect() as c:
+            row=credits.free_trial_row(c,code)
+            if not row or row['state']=='converted' or now<=row['grace_until']:
+                return False
+            if row['state']=='purged':return False
+        if CATALOG_V3 is not None:
+            try:
+                CATALOG_V3.remove_playlist(code,code,allow_legacy=True)
+            except Exception:
+                pass
+            for extra in list(CATALOG_V3.playlist_rows(code)):
+                try:CATALOG_V3.remove_playlist(code,extra['id'])
+                except Exception:pass
+        with connect() as c:
+            c.execute('BEGIN IMMEDIATE')
+            c.execute("UPDATE devices SET playlist='[]' WHERE code=?",(code,))
+            c.execute("DELETE FROM provider_account_devices WHERE device=?",(code,))
+            for table in ('profile_cloud_member','profile_cloud_record'):
+                if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone():
+                    cols={r[1] for r in c.execute('PRAGMA table_info('+table+')')}
+                    col='device' if 'device' in cols else 'code' if 'code' in cols else None
+                    if col:c.execute('DELETE FROM '+table+' WHERE '+col+'=?',(code,))
+            c.execute("UPDATE free_trials SET state='purged' WHERE code=?",(code,))
+        return True
+
+    def public_activate_state(self,d,now):
+        if not isinstance(d,dict) or set(d)-{'mac','pin','token'}:
+            raise ValueError('Dados inválidos')
+        resolved=self.resolve_activation_pairing(d,now)
+        if not resolved:
+            return self.send(403,{'state':'invalid_pairing','error_code':'invalid_pairing',
+                'error':'MAC ou código de vínculo inválido. Confira os dados exibidos na TV.'},
+                headers={'Cache-Control':'no-store'})
+        code,mac=resolved
+        self.require_api_rate('tv_activation',code)
+        self.purge_expired_free_trial(code,now)
+        with connect() as c:
+            r=c.execute("""SELECT d.expires,d.blocked,COALESCE(m.archived,0) AS archived,
+                    COALESCE(m.category,'unclassified') AS category,m.group_id
+                FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE d.code=?""",(code,)).fetchone()
+            trial=credits.free_trial_public(c,code,now)
+            trial_used=bool(c.execute("SELECT 1 FROM trial_operations WHERE code=?",(code,)).fetchone())
+        if not r or r['blocked'] or r['archived']:
+            return self.send(403,{'state':'blocked','mac':mac,
+                'error':'Este aparelho está bloqueado. Fale com quem vendeu o acesso.'},
+                headers={'Cache-Control':'no-store'})
+        if trial and trial['state']=='active':
+            state='free_trial_active'
+        elif trial and trial['state'] in ('expired','purged'):
+            state='free_trial_expired'
+        elif r['expires']>now:
+            state='active'
+        elif trial_used:
+            state='trial_used'
+        else:
+            state='not_activated'
+        return self.send(200,{'ok':True,'state':state,'mac':mac,'expires':r['expires'],
+            'free_trial':trial,'trial_available':state=='not_activated'},
+            headers={'Cache-Control':'no-store'})
+
+    def public_free_trial(self,d,now):
+        """Teste grátis de 7 dias com a própria lista, sem dono de painel."""
+        if CATALOG_V3 is None:
+            return self.send(503,{'error':'Serviço indisponível agora. Tente novamente em instantes.'})
+        if not isinstance(d,dict) or set(d)-{'mac','pin','token','mode','server','username','password','url','accept'}:
+            raise ValueError('Dados do teste inválidos')
+        if d.get('accept') is not True:
+            raise ValueError('Aceite os Termos de uso e a Política de Privacidade para começar o teste.')
+        resolved=self.resolve_activation_pairing(d,now)
+        if not resolved:
+            return self.send(403,{'state':'invalid_pairing','error_code':'invalid_pairing',
+                'error':'MAC ou código de vínculo inválido. Confira os dados exibidos na TV.'},
+                headers={'Cache-Control':'no-store'})
+        code,mac=resolved
+        self.require_api_rate('tv_activation',code)
+        self.require_api_rate('provider_login',code)
+        mode=d.get('mode')
+        if mode=='xtream':
+            server=base_url(d.get('server'))
+            auth,output=credentials(d.get('username'),d.get('password'),'m3u8')
+            # Valida a conta antes de iniciar o relógio dos 7 dias.
+            request={'type':'provider','auth':auth,'output':output,'urls':[server],'free_trial':True}
+            try:
+                resolve_account(request,open_catalog)
+            except ProviderLoginError:
+                raise
+            except Exception:
+                raise ValueError('Não foi possível validar o servidor da sua lista. Confira servidor, usuário e senha.')
+            list_hash=hashlib.sha256(('xtream|'+server+'|'+auth['username'].strip().lower()).encode()).hexdigest()
+        elif mode=='m3u':
+            url=d.get('url')
+            validate_url(url)
+            try:
+                with open_catalog(url,follow_m3u_redirects=True) as stream:
+                    head=stream.read(65536)
+                if b'#EXTM3U' not in head and b'#EXTINF' not in head:
+                    raise ValueError('O link não retornou uma lista M3U válida.')
+            except ValueError:
+                raise
+            except Exception:
+                raise ValueError('Não foi possível validar o link da sua lista. Confira o endereço e tente novamente.')
+            list_hash=hashlib.sha256(('m3u|'+url.strip()).encode()).hexdigest()
+        else:
+            raise ValueError('Escolha Xtream ou Link M3U.')
+        mac_hash=hashlib.sha256(('mac|'+mac).encode()).hexdigest()
+        with connect() as c:
+            c.execute('BEGIN IMMEDIATE')
+            result=credits.start_free_trial(c,code,mac_hash,list_hash,mode,now)
+            c.execute('UPDATE devices SET seen=? WHERE code=?',(now,code))
+        try:
+            if mode=='xtream':
+                CATALOG_V3.enqueue_free_xtream(code,server,auth['username'],auth['password'],output)
+            else:
+                CATALOG_V3.enqueue(code,url.strip())
+        except ValueError as e:
+            if 'Já existe uma importação' in str(e):
+                pass
+            else:
+                raise
+        return self.send(202,{'ok':True,'state':'free_trial_active','expires':result['expires'],
+            'started_at':result['started_at'],'grace_until':result['grace_until'],
+            'message':'Teste grátis ativado. Volte para a TV: ela prepara a sua lista automaticamente.'},
+            headers={'Cache-Control':'no-store'})
+
     def public_activate_tv(self,d,now):
         """Ativação pública da TV: MAC + código de vínculo de 8 dígitos.
 
@@ -16203,12 +16398,18 @@ class Handler(BaseHTTPRequestHandler):
         """
         if CATALOG_V3 is None:
             return self.send(503,{'error':'Serviço indisponível agora. Tente novamente em instantes.'})
-        if not isinstance(d,dict) or set(d)-{'mac','pin','provider','username','password'}:
+        if not isinstance(d,dict) or set(d)-{'mac','pin','token','provider','username','password'}:
             raise ValueError('Dados de ativação inválidos')
-        mac=normalize_mac(d.get('mac'))
-        code=device_code(mac) if mac else ''
+        _mac_hint=normalize_mac(d.get('mac'))
+        _code_hint=device_code(_mac_hint) if _mac_hint else ''
+        if _code_hint:
+            self.require_api_rate('tv_activation',_code_hint)
+            self.require_api_rate('provider_login',_code_hint)
+        resolved_pairing=self.resolve_activation_pairing(d,now)
+        mac=resolved_pairing[1] if resolved_pairing else _mac_hint
+        code=resolved_pairing[0] if resolved_pairing else ''
         pin=d.get('pin')
-        if not code or not isinstance(pin,str) or not re.fullmatch(r'[0-9]{8}',pin):
+        if not code:
             return self.send(403,{'state':'invalid_pairing','error_code':'invalid_pairing',
                 'error':'MAC ou código de vínculo inválido. Confira os dados exibidos na TV.'},
                 headers={'Cache-Control':'no-store'})
@@ -16220,13 +16421,12 @@ class Handler(BaseHTTPRequestHandler):
         with connect() as c:
             r=c.execute("""SELECT d.code,d.tokenhash,d.expires,d.blocked,d.playlist,d.name,
                     COALESCE(m.archived,0) AS archived,COALESCE(m.group_id,0) AS owner,
-                    m.code AS owner_registered,p.account_hash,
+                    m.code AS owner_registered,p.account_hash,COALESCE(m.category,'unclassified') AS category,
                     EXISTS(SELECT 1 FROM claimable_devices q WHERE q.code=d.code) AS claimable
                 FROM devices d LEFT JOIN client_meta m ON m.code=d.code
                 LEFT JOIN provider_account_devices p ON p.device=d.code
                 WHERE d.code=?""",(code,)).fetchone()
-        if not r or not any(hmac.compare_digest(pin,pairing_pin(r['tokenhash'],slot))
-                            for slot in (now//300,now//300-1)):
+        if not r:
             return self.send(403,{'state':'invalid_pairing','error_code':'invalid_pairing',
                 'error':'MAC ou código de vínculo inválido. Confira os dados exibidos na TV.'},
                 headers={'Cache-Control':'no-store'})
@@ -16234,9 +16434,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(403,{'state':'blocked',
                 'error':'Este aparelho está bloqueado no painel. Fale com quem vendeu o acesso.'},
                 headers={'Cache-Control':'no-store'})
-        if not r['claimable'] or r['expires'] or r['name'] or r['playlist']!='[]' or \
+        converting_trial=r['category']=='free_trial'
+        if converting_trial:
+            self.purge_expired_free_trial(code,now)
+        if not converting_trial and (not r['claimable'] or r['expires'] or r['name'] or r['playlist']!='[]' or \
                 r['account_hash'] or CATALOG_V3.playlist_rows(code) or \
-                CATALOG_V3.primary_removed(code):
+                CATALOG_V3.primary_removed(code)):
             return self.send(409,{'state':'not_pending',
                 'error':'Esta TV não está aguardando ativação. Entre pelo aplicativo ou fale com quem vendeu o acesso.'},
                 headers={'Cache-Control':'no-store'})
@@ -16244,7 +16447,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(409,{'state':'importing',
                 'error':'A lista desta TV já está sendo importada. Mantenha a TV ligada e aguarde.'},
                 headers={'Cache-Control':'no-store'})
-        if r['owner_registered'] is not None:
+        if r['owner_registered'] is not None and not converting_trial:
             group=r['owner']
             urls,origin_hint=provider_login_scope(d['provider'],group)
         else:
@@ -16254,8 +16457,8 @@ class Handler(BaseHTTPRequestHandler):
         username,auth=resolved
         info,reply=self.provider_probe_or_reply(urls,auth,output)
         if reply:return
-        parent=d.get('_alias_owner')
-        if not parent:
+        parent=None if converting_trial else d.get('_alias_owner')
+        if not parent and not converting_trial:
             with connect() as c:
                 parent=sub_parent_candidate(c,group,username,now)
         if parent and parent!=code:
@@ -16300,10 +16503,18 @@ class Handler(BaseHTTPRequestHandler):
                       (group,'ativar-tv','TV ativada pela página pública',now))
         CATALOG_V3.scoped_provider_urls=scoped_provider_urls
         CATALOG_V3.refresh_provider_urls=refresh_provider_urls
+        same_list=False
+        if converting_trial:
+            with connect() as c:
+                trial_row=credits.free_trial_row(c,code)
+            if trial_row:
+                same_list=any(hashlib.sha256(('xtream|'+u+'|'+username.strip().lower()).encode()).hexdigest()==trial_row['list_hash'] for u in urls)
         try:
-            CATALOG_V3.enqueue_scoped_provider(
-                code,group,auth['username'],auth['password'],output,
-                detached=False,origin_hint=origin_hint)
+            if not same_list:
+                CATALOG_V3.enqueue_scoped_provider(
+                    code,group,auth['username'],auth['password'],output,
+                    detached=False,origin_hint=origin_hint,
+                    replace_existing=converting_trial)
         except ValueError as e:
             if 'Já existe uma importação' in str(e) or 'já está sendo conectada' in str(e):
                 return self.send(409,{'state':'importing',
@@ -18281,7 +18492,10 @@ class Handler(BaseHTTPRequestHandler):
         if gate:return self.send(gate[0],gate[1],headers={'Retry-After':'2'})
         if self.host_gate(path):return
         if path.startswith(vod_remux_http.PREFIX):return self.serve_remux(path)
-        if path in admin_pwa.ASSET_PATHS or path == '/admin':
+        if (path in admin_pwa.ASSET_PATHS or path == '/admin'
+                or path in brand_assets.ASSET_PATHS
+                or path in opening_animation.ASSET_PATHS
+                or path == '/tv/manifest.webmanifest'):
             return self.do_GET()
         if path in ('/media/hls.min.js','/media/mpegts.min.js','/media/hls.LICENSE','/media/mpegts.LICENSE'):
             return self.do_GET()
@@ -18787,7 +19001,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(401,{'error':'Sessão inválida'})
             rows=c.execute("""SELECT d.platform,d.expires,d.blocked,m.group_id,m.category
                 FROM devices d LEFT JOIN client_meta m ON d.code=m.code
-                WHERE COALESCE(m.archived,0)=0 AND (? IS NULL OR m.group_id=?)""",(group,group))
+                WHERE COALESCE(m.archived,0)=0 AND COALESCE(m.category,'')<>'free_trial' AND (? IS NULL OR m.group_id=?)""",(group,group))
             platforms=dict.fromkeys(multi.PLATFORMS,0)
             active=expiring=expired=total=0
             financial={}
@@ -18912,10 +19126,41 @@ class Handler(BaseHTTPRequestHandler):
             _surface=host_routing.surface(self.headers.get('Host',''))
             if path in admin_pwa.ASSET_PATHS:
                 return self.send(200, *admin_pwa.asset(path, _surface == 'panel'))
+            if path in brand_assets.ASSET_PATHS:
+                data,kind=brand_assets.asset(path)
+                etag='"'+hashlib.sha256(data).hexdigest()[:32]+'"'
+                version=parse_qs(urlsplit(self.path).query).get('v')
+                cache=('public, max-age=31536000, immutable'
+                       if version==[brand_assets.VERSION]
+                       else 'public, max-age=86400')
+                headers={'Cache-Control':cache,'ETag':etag}
+                if http_delivery.matches_etag(self.headers.get('If-None-Match'),etag):
+                    return self.send(304,b'',kind,headers=headers)
+                return self.send(200,data,kind,headers=headers)
+            if path in opening_animation.ASSET_PATHS:
+                ranges=self.headers.get_all('Range',[])
+                status,data,kind,headers=opening_animation.asset(
+                    path,ranges[0] if len(ranges)==1 else ('invalid' if ranges else None),
+                    self.headers.get('If-None-Match'))
+                return self.send(status,data,kind,headers=headers)
+            if path=='/tv/manifest.webmanifest':
+                return self.send(200,{
+                    'id':'/tv','name':'WhoVision','short_name':'WhoVision',
+                    'lang':'pt-BR','description':'Aplicativo WhoVision.',
+                    'start_url':'/tv','scope':'/tv','display':'standalone',
+                    'background_color':'#11091C','theme_color':'#11091C',
+                    'icons':brand_assets.manifest_icons(),
+                },'application/manifest+json; charset=utf-8',
+                    headers={'Cache-Control':'no-cache'})
             if path=='/robots.txt':return self.send(200,host_routing.ROBOTS,'text/plain; charset=utf-8')
             if path=='/sitemap.xml':return self.send(200,host_routing.sitemap(_surface),'application/xml; charset=utf-8')
             if path=='/' and _surface:return self.send(200,host_routing.landing_html(_surface),'text/html; charset=utf-8')
             if path=='/ajuda':return self.send(302,b'',headers={'Location':'/'})
+            if path=='/ativar':
+                return self.send(200,activate_page.html(),'text/html; charset=utf-8',headers={'Cache-Control':'no-cache'})
+            if path=='/ativar-tv':
+                return self.send(302,b'',headers={'Location':'/ativar'})
+            if path=='/api/public/activation-qr':return self.activation_qr(int(time.time()))
             if path in legal_pages.PAGES:
                 return self.send(200,legal_pages.PAGES[path](host_routing.PANEL_HOST,host_routing.APP_HOST,_surface or 'app'),'text/html; charset=utf-8',headers={'Cache-Control':'no-cache'})
             if path=='/download':
@@ -18926,12 +19171,19 @@ class Handler(BaseHTTPRequestHandler):
                 link=('<a class="primary" href="'+url+'">Baixar WhoVision para Android</a>') if url.startswith('https://') else '<p>Download temporariamente indisponível.</p>'
                 page=('<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">'
                       '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'
-                      '<title>WhoVision | Download oficial</title><style>*{box-sizing:border-box}'
+                      '<title>WhoVision | Download oficial</title>'
+                      '<meta name="description" content="Download oficial do aplicativo WhoVision para Android e Fire TV.">'
+                      +brand_assets.HEAD
+                      +brand_assets.social_head(
+                          host_routing.APP_HOST,'WhoVision | Download oficial',
+                          'Download oficial do aplicativo WhoVision para Android e Fire TV.',
+                          'https://'+host_routing.APP_HOST+'/download')
+                      +'<style>*{box-sizing:border-box}'
                       'body{margin:0;min-height:100vh;color:#f7f5ff;background:radial-gradient(820px 500px at 85% -10%,#3b1470 0,transparent 60%),#07080b;'
                       'font:16px/1.6 Inter,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif}'
                       '.wrap{width:min(920px,100%);margin:0 auto;padding:22px clamp(16px,4vw,42px) 52px}'
                       'header{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:8px 0 42px}'
-                      '.brand{font-size:1.65rem;font-weight:900;letter-spacing:-.045em;color:#fff;text-decoration:none}.brand b{color:#c6acff}'
+                      '.brand{display:inline-flex;align-items:center;gap:10px;font-size:1.65rem;font-weight:900;letter-spacing:-.045em;color:#fff;text-decoration:none}.brand b{color:#c6acff}.brandMark{width:42px;height:42px;flex:none;border-radius:11px}'
                       '.help{display:grid;place-items:center;width:48px;height:48px;border:1px solid #7252b5;border-radius:999px;background:#2a2142;color:#fff;text-decoration:none;font-size:1.3rem;font-weight:850}'
                       'main{max-width:620px;padding:30px;border:1px solid #343a4f;border-radius:26px;background:linear-gradient(155deg,#1a1e2e,#121522 72%);box-shadow:0 18px 48px #05070d40}'
                       '.tag{color:#c6acff;font-size:.72rem;font-weight:850;letter-spacing:.16em;text-transform:uppercase}'
@@ -18939,7 +19191,7 @@ class Handler(BaseHTTPRequestHandler):
                       '.primary{display:inline-flex;align-items:center;justify-content:center;min-height:52px;padding:13px 22px;border-radius:999px;'
                       'background:linear-gradient(105deg,#6d28d9,#c026d3);color:#fff;text-decoration:none;font-weight:850}'
                       'a:focus-visible{outline:3px solid #e3c6ff;outline-offset:3px}@media(max-width:560px){main{padding:24px}.primary{width:100%}}'
-                      '</style></head><body><div class="wrap"><header><a class="brand" href="/">Who<b>Vision</b></a>'
+                      '</style></head><body><div class="wrap"><header><a class="brand" href="/">'+brand_assets.mark_html()+'<span>Who<b>Vision</b></span></a>'
                       '</header>'
                       '<main><span class="tag">Download oficial</span><h1>WhoVision para Android</h1>'
                       '<p>'+detail+'Para Android e Fire TV. Instale somente a partir desta página oficial.</p>'+link+
@@ -19369,6 +19621,7 @@ class Handler(BaseHTTPRequestHandler):
                              OR EXISTS(SELECT 1 FROM catalog_readd_jobs a WHERE a.job=j.id))""")}
                 result=[]
                 for r in rows:
+                    if r['category']=='free_trial':continue
                     if identity['role']=='reseller' and r['group_id']!=identity['group_id']:continue
                     code=r['code'];n=counts.get(code,0 if code in removed or code in direct else r['playlist_count'])
                     x=direct.get(code,0)
@@ -19814,6 +20067,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(error.status,{'error':str(error)})
             if path=='/api/public/copyright-reports':return self.public_copyright_report(self.read_json(8192),int(time.time()))
             if path=='/api/public/activate-tv':return self.public_activate_tv(self.read_json(8192),int(time.time()))
+            if path=='/api/public/activate-state':return self.public_activate_state(self.read_json(4096),int(time.time()))
+            if path=='/api/public/free-trial':return self.public_free_trial(self.read_json(8192),int(time.time()))
             if path=='/api/admin/copyright-reports':return self.admin_copyright_report(self.read_json(4096),int(time.time()))
             limit=HTTP_DEVICE_BODY_LIMIT if path.startswith('/api/device/') or path=='/api/admin/login' else 21_000_000
             if path in (vod_remux_http.PREFIX+'live',vod_remux_http.PREFIX+'probe',vod_remux_http.PREFIX+'provider-status',vod_remux_http.PREFIX+'start',vod_remux_http.PREFIX+'compat',vod_remux_http.PREFIX+'status',vod_remux_http.PREFIX+'stop'):
@@ -21691,7 +21946,11 @@ class Handler(BaseHTTPRequestHandler):
                         admin_row=c.execute('SELECT brand_name FROM admin_identity WHERE singleton=1').fetchone()
                         result['brand_name']=admin_row['brand_name'] if admin_row and admin_row['brand_name'] else 'WhoVision'
                 if status=='active' and parental_generation:result['parental_generation']=parental_generation
-                pin_available=not android_mac and status=='pending' and claimable and not r['name'] and r['playlist']=='[]'
+                with connect() as _ft_db:
+                    _ft=credits.free_trial_public(_ft_db,r['code'],now)
+                if _ft:result['free_trial']=_ft
+                pin_available=not android_mac and ((status=='pending' and claimable and not r['name'] and r['playlist']=='[]')
+                    or bool(_ft and _ft['state'] in ('active','expired')))
                 if catalog is not None and status in ('pending','expired'):
                     # Aparelho novo/pendente sem lista e vencido que se
                     # ativou pelo login entram com código+usuário+senha,
@@ -21740,7 +21999,9 @@ class Handler(BaseHTTPRequestHandler):
                     result['bootstrap_ready_revision']=bootstrap_ready_revision
                     if bootstrap_previous_in_use:result['bootstrap_previous_in_use']=True
                 if r['force_logout_at'] is not None:result['force_logout_at']=r['force_logout_at']
-                if pin_available:result['pairing_pin']=pairing_pin(r['tokenhash'],now//300)
+                if pin_available:
+                    result['pairing_pin']=pairing_pin(r['tokenhash'],now//300)
+                    result['activation_url']='https://'+host_routing.PANEL_HOST+'/ativar?t='+self.activation_token(r['code'],r['tokenhash'],now)
                 if status=='active' and catalog is not None:
                     if owner is None:
                         # Return this device's rotating display code without changing
@@ -21948,14 +22209,33 @@ class Handler(BaseHTTPRequestHandler):
                         row=c.execute("""SELECT d.tokenhash FROM devices d JOIN claimable_devices q ON q.code=d.code
                             WHERE d.code=? AND d.expires=0 AND d.blocked=0 AND d.name='' AND d.playlist='[]'
                             AND NOT EXISTS(SELECT 1 FROM client_meta m WHERE m.code=d.code)""",(code,)).fetchone()
+                        trial_row=None
+                        if not row:
+                            # Conversão do teste grátis sem dono: vínculo e
+                            # crédito mensal só nesta ativação pela revenda.
+                            trial_row=c.execute("""SELECT d.tokenhash FROM devices d
+                                JOIN client_meta m ON m.code=d.code AND m.category='free_trial' AND m.group_id IS NULL
+                                JOIN free_trials f ON f.code=d.code AND f.state IN ('active','expired')
+                                WHERE d.code=? AND d.blocked=0 AND f.grace_until>=?""",(code,now)).fetchone()
+                            row=trial_row
                         if not row or not any(hmac.compare_digest(pin,pairing_pin(row['tokenhash'],slot)) for slot in (now//300,now//300-1)):
                             return self.send(403,{'error':'Dispositivo indisponível ou código de vínculo inválido'})
                         self.require_mac_password(c,identity,code,d)
-                        c.execute('INSERT INTO client_meta(code,group_id,category,contact) VALUES (?,?,?,?)',(code,active['group_id'],'unclassified',contact.strip()))
-                        if 'customer_whatsapp' in d:customer_wa.save(c,code,customer_wa.normalize(d['customer_whatsapp']))
-                        c.execute('UPDATE devices SET name=? WHERE code=?',(name.strip(),code))
-                        c.execute('DELETE FROM claimable_devices WHERE code=?',(code,))
-                        result={'ok':True,'code':code}
+                        if trial_row:
+                            c.execute('UPDATE client_meta SET contact=? WHERE code=?',(contact.strip(),code))
+                            c.execute('UPDATE devices SET name=? WHERE code=?',(name.strip(),code))
+                            converted=credits.convert_free_trial(c,code,active['group_id'],
+                                'reseller:'+str(identity['id']),now,
+                                'claim-convert-'+code+'-'+str(now))
+                            if 'customer_whatsapp' in d:customer_wa.save(c,code,customer_wa.normalize(d['customer_whatsapp']))
+                            result={'ok':True,'code':code,'converted_free_trial':True,
+                                    'expires':converted['expires'] if converted else None}
+                        else:
+                            c.execute('INSERT INTO client_meta(code,group_id,category,contact) VALUES (?,?,?,?)',(code,active['group_id'],'unclassified',contact.strip()))
+                            if 'customer_whatsapp' in d:customer_wa.save(c,code,customer_wa.normalize(d['customer_whatsapp']))
+                            c.execute('UPDATE devices SET name=? WHERE code=?',(name.strip(),code))
+                            c.execute('DELETE FROM claimable_devices WHERE code=?',(code,))
+                            result={'ok':True,'code':code}
                     elif action in ('block','unblock'):
                         code=operator_device_code(c,d.get('code',''))
                         if not self.client_access(identity,code,c):return self.send(403,{'error':'Cliente não autorizado'})

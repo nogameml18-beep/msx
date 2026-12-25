@@ -37,6 +37,7 @@ class MsxEntryLayoutTests(unittest.TestCase):
         page = ctx.new_page()
         device = page.request.post(self.origin+'/api/device/register', data={}).json()
         page.add_init_script(f"""
+          sessionStorage.setItem('wv_opening_animation_20261224','1');
           localStorage.setItem('wv_native_token',{json.dumps(device['token'])});
           if({json.dumps(mode)}===null)localStorage.removeItem('whovision_layout_mode');
           else localStorage.setItem('whovision_layout_mode',{json.dumps(mode)});
@@ -83,7 +84,7 @@ class MsxEntryLayoutTests(unittest.TestCase):
             with self.subTest(ua=ua, script=script, motion=motion):
                 page = self.entry(ua, script=script, reduced_motion=motion)
                 expect(page.locator('body.layout-'+layout)).to_have_count(1)
-                self.assertEqual(page.locator('#activation .entryRight #entryLoginMount').count(), int(layout=='modern'))
+                self.assertEqual(page.locator('#activation .entryGrid > .entryLogin #entryLoginMount').count(), 1)
                 card=page.locator('.entryRight')
                 expect(card).to_have_css('backdrop-filter','none')
                 expect(card).to_have_css('filter','none')
@@ -204,7 +205,8 @@ class MsxEntryLayoutTests(unittest.TestCase):
 
     def test_profile_live_choice_and_persistence(self):
         page=self.page
-        page.add_init_script(f"""localStorage.setItem('wv_native_token',{json.dumps(self.device['token'])});
+        page.add_init_script(f"""sessionStorage.setItem('wv_opening_animation_20261224','1');
+          localStorage.setItem('wv_native_token',{json.dumps(self.device['token'])});
           const supports=CSS.supports;CSS.supports=(k,v)=>k==='animation-name'?false:supports(k,v);
         """)
         page.goto(self.origin+'/tv?from=msx')

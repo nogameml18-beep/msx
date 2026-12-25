@@ -801,7 +801,7 @@ def snapshot(connect, identity, status='all', limit=DEFAULT_LIMIT):
             LEFT JOIN client_meta m ON m.code=d.code
             LEFT JOIN client_groups g ON g.id=m.group_id
             LEFT JOIN android_device_cloud a ON a.device=d.code
-            WHERE COALESCE(m.archived,0)=0 AND (? IS NULL OR m.group_id=?)
+            WHERE COALESCE(m.archived,0)=0 AND COALESCE(m.category,'')<>'free_trial' AND (? IS NULL OR m.group_id=?)
             ORDER BY p.last_heartbeat_at DESC""", (group, group)).fetchall()
         financial = {}
         items = []

@@ -30,14 +30,14 @@ class UnifiedTvEntryTests(unittest.TestCase):
         expect(page.locator('#code')).to_have_text(re.compile(r'^02(?::[0-9A-F]{2}){5}$'))
         expect(page.locator('#pairing')).to_have_text(re.compile(r'^\d{8}$'))
         expect(page.locator('.wvEntryInstructions > .entryTag')).to_have_text('CONFIGURAÇÃO DO DISPOSITIVO')
-        expect(page.get_by_role('heading',name='Vincular Lista de Reprodução')).to_be_visible()
+        expect(page.get_by_role('heading',name='Ativar este aparelho')).to_be_visible()
         expect(page.locator('#wvActivationHelp')).to_have_text(
-            'Use os dados abaixo para associar sua própria lista M3U ou Xtream ao dispositivo.')
+            'Abra Ativar TV em outro aparelho ou passe o MAC e o código de vínculo ao seu revendedor.')
         expect(page.locator('#state')).to_have_text('Aguardando configuração de lista.')
         expect(page.locator('.entrySteps li').first).to_contain_text(
             'Anote o identificador (MAC) e o código temporário exibidos.')
         self.assertNotRegex(page.locator('#activation').inner_text().lower(),
-                            r'revendedor|licença|venda|ativação comercial')
+                            r'licença|venda|ativação comercial')
 
         expect(page.locator('#check')).to_be_focused()
         mac = page.locator('#code').inner_text()

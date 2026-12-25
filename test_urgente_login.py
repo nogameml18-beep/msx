@@ -124,7 +124,7 @@ class UrgenteLoginTests(unittest.TestCase):
             return json.loads(r.read())
         finally:c.close()
 
-    def test_new_native_login_grants_one_free_trial_before_catalog_finishes(self):
+    def test_new_native_login_activates_monthly_before_catalog_finishes(self):
         admin=self.admin()
         owner=self.reseller(admin,'trial-owner@example.invalid')
         other=self.reseller(admin,'trial-other@example.invalid')
@@ -138,13 +138,13 @@ class UrgenteLoginTests(unittest.TestCase):
         status,job=self.mac_connect(provider)
         self.assertEqual(status,202,job)
         card=next(x for x in self.admin_devices(admin) if x['mac']==MAC)
-        self.assertEqual((card['category'],card['status'],card['group_id']),('trial','active',owner))
-        self.assertGreaterEqual(card['expires'],started+7*86400)
-        self.assertLessEqual(card['expires'],int(time.time())+7*86400)
+        self.assertEqual((card['category'],card['status'],card['group_id']),('monthly','active',owner))
+        self.assertGreaterEqual(card['expires'],started+30*86400)
+        self.assertLessEqual(card['expires'],int(time.time())+30*86400)
         first_expiry=card['expires'];code=card['code']
         with server.connect() as db:
-            self.assertEqual(db.execute('SELECT count(*) FROM trial_operations WHERE code=?',(code,)).fetchone()[0],1)
-            self.assertEqual(db.execute('SELECT count(*) FROM monthly_operations WHERE code=?',(code,)).fetchone()[0],0)
+            self.assertEqual(db.execute('SELECT count(*) FROM trial_operations WHERE code=?',(code,)).fetchone()[0],0)
+            self.assertEqual(db.execute('SELECT count(*) FROM monthly_operations WHERE code=?',(code,)).fetchone()[0],1)
         self.assertEqual(self.mac_connect(self.provider_code(other))[0],403) # queued, no reassignment
         self.assertTrue(server.CATALOG_V3.process_one())
         self.assertEqual(self.mac_connect(self.provider_code(other))[0],403)
@@ -157,9 +157,9 @@ class UrgenteLoginTests(unittest.TestCase):
         self.assertEqual(status,403,result)
         self.assertEqual(result['state'],'expired')
         with server.connect() as db:
-            self.assertEqual(db.execute('SELECT count(*) FROM trial_operations WHERE code=?',(code,)).fetchone()[0],1)
+            self.assertEqual(db.execute('SELECT count(*) FROM monthly_operations WHERE code=?',(code,)).fetchone()[0],1)
 
-    def test_token_login_grants_trial_and_preserves_reseller_scope(self):
+    def test_token_login_activates_monthly_and_preserves_reseller_scope(self):
         admin=self.admin();owner=self.reseller(admin,'token-trial@example.invalid')
         self.add_dns(admin,'http://good.example.invalid',owner)
         device=self.new_device(admin,active=False)
@@ -167,9 +167,9 @@ class UrgenteLoginTests(unittest.TestCase):
         status,job,_=self.connect(device,self.provider_code(owner))
         self.assertEqual(status,202,job)
         card=next(x for x in self.admin_devices(admin) if x['code']==device['code'])
-        self.assertEqual((card['category'],card['status'],card['group_id']),('trial','active',owner))
-        self.assertGreaterEqual(card['expires'],started+7*86400)
-        self.assertLessEqual(card['expires'],int(time.time())+7*86400)
+        self.assertEqual((card['category'],card['status'],card['group_id']),('monthly','active',owner))
+        self.assertGreaterEqual(card['expires'],started+30*86400)
+        self.assertLessEqual(card['expires'],int(time.time())+30*86400)
         self.assertTrue(server.CATALOG_V3.process_one())
         with server.connect() as db:
             db.execute('UPDATE devices SET expires=? WHERE code=?',(int(time.time())-1,device['code']))

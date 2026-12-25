@@ -85,6 +85,19 @@ def init(db):
     db.execute("""CREATE TABLE IF NOT EXISTS trial_operations (
         code TEXT PRIMARY KEY, request_id TEXT NOT NULL UNIQUE, group_id INTEGER, actor TEXT NOT NULL,
         created_at INTEGER NOT NULL, expires INTEGER NOT NULL)""")
+    # Teste grátis com a própria lista: registro operacional SEM dono de
+    # painel (sem group_id). Só hashes de MAC/lista para antiabuso; nunca
+    # credencial. A conversão paga grava converted_group nesse momento.
+    db.execute("""CREATE TABLE IF NOT EXISTS free_trials (
+        code TEXT PRIMARY KEY, mac_hash TEXT NOT NULL, list_hash TEXT NOT NULL,
+        source TEXT NOT NULL CHECK(source IN ('xtream','m3u')),
+        state TEXT NOT NULL DEFAULT 'active'
+            CHECK(state IN ('active','expired','converted','purged')),
+        started_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
+        grace_until INTEGER NOT NULL, converted_group INTEGER,
+        converted_at INTEGER)""")
+    db.execute("CREATE INDEX IF NOT EXISTS free_trials_list ON free_trials(list_hash)")
+    db.execute("CREATE INDEX IF NOT EXISTS free_trials_mac ON free_trials(mac_hash)")
     db.execute("CREATE INDEX IF NOT EXISTS monthly_period ON monthly_operations(created_at,group_id,id)")
     db.execute("""CREATE TABLE IF NOT EXISTS billing_device_usage (
         code TEXT PRIMARY KEY, registered_at INTEGER NOT NULL, first_used_at INTEGER)""")
@@ -948,7 +961,7 @@ def _monthly_day_renewal(db,group,code,request,actor,now,old,new,name):
                        code=code,name=name,old=old,new=new,days=MONTHLY_DAYS_PER_CREDIT,
                        reason="Ativação ou renovação mensal",actor=actor,now=now)
 
-def monthly_activate(db,data,actor,now,group=None):
+def monthly_activate(db,data,actor,now,group=None,allow_unenabled=False):
     request=data.get("request_id");code=data.get("code");name=data.get("name")
     if not isinstance(request,str) or not re.fullmatch(r"[a-zA-Z0-9_-]{16,100}",request):raise ValueError("Identificador inválido")
     if not isinstance(code,str) or not re.fullmatch(r"[0-9A-F]{10}",code):raise ValueError("Dispositivo inválido")
@@ -956,7 +969,7 @@ def monthly_activate(db,data,actor,now,group=None):
     row=db.execute("""SELECT d.expires,d.blocked,d.name,m.group_id,COALESCE(m.category,'unclassified') AS category,COALESCE(m.archived,0) AS archived
         FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE d.code=?""",(code,)).fetchone()
     if not row or (group is not None and row["group_id"]!=group):raise PermissionError("Cliente não autorizado")
-    if group is not None and not monthly_enabled(db,group):raise PermissionError("Plano mensal não liberado para esta revenda")
+    if group is not None and not allow_unenabled and not monthly_enabled(db,group):raise PermissionError("Plano mensal não liberado para esta revenda")
     fingerprint=json.dumps([code,actor,row["group_id"],name],separators=(",",":"))
     previous=db.execute("SELECT fingerprint,expires FROM monthly_operations WHERE request_id=?",(request,)).fetchone()
     if previous:
@@ -975,9 +988,15 @@ def monthly_activate(db,data,actor,now,group=None):
     group_id=row["group_id"]
     _monthly_day_renewal(db,group_id,code,request,actor,now,row["expires"],expires,name.strip() if name else row["name"])
     db.execute("""INSERT INTO monthly_operations(request_id,fingerprint,group_id,code,actor,previous_expires,expires,created_at,event_type,customer_name,balance_after)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?)""",(request,fingerprint,group_id,code,actor,0 if row["category"]=="trial" else row["expires"],expires,now,
+        VALUES (?,?,?,?,?,?,?,?,?,?,?)""",(request,fingerprint,group_id,code,actor,0 if row["category"] in ("trial","free_trial") else row["expires"],expires,now,
         "renewal" if row["category"]=="monthly" else "activation_monthly",name.strip() if name else row["name"],
         balance(db,group_id) if group_id is not None else None))
+    if row["category"]=="free_trial":
+        try:
+            db.execute("UPDATE free_trials SET state='converted',converted_group=?,converted_at=? WHERE code=? AND state!='converted'",
+                       (group_id,now,code))
+        except Exception:
+            pass
     return {"ok":True,"expires":expires,"replayed":False}
 
 def monthly_report(db,viewer,period,scope,page,now):
@@ -1068,26 +1087,114 @@ def trial_activate(db,data,actor,now,group=None):
         db.execute("INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)",(row["group_id"],actor,"Teste gratuito de 7 dias: "+code,now))
     return {"ok":True,"expires":expires,"replayed":False}
 
-def provider_start_trial(db,code,group,now):
-    """One free trial per existing device identity, only after provider authentication."""
+FREE_TRIAL_GRACE_DAYS=30
+
+def free_trial_row(db,code):
+    try:
+        return db.execute("SELECT * FROM free_trials WHERE code=?",(code,)).fetchone()
+    except Exception:
+        return None
+
+def free_trial_public(db,code,now):
+    row=free_trial_row(db,code)
+    if not row:return None
+    state=row["state"]
+    if state=="active" and row["expires_at"]<=now:state="expired"
+    return {"state":state,"started_at":row["started_at"],"expires_at":row["expires_at"],
+            "grace_until":row["grace_until"],
+            "remaining_seconds":max(0,row["expires_at"]-now) if state=="active" else 0,
+            "converted":state=="converted"}
+
+def start_free_trial(db,code,mac_hash,list_hash,source,now):
+    """7 dias com a própria lista, sem dono: nenhum painel vê ou cobra."""
+    if source not in ("xtream","m3u"):raise ValueError("Tipo de lista inválido")
+    if not re.fullmatch(r"[0-9a-f]{64}",mac_hash or "") or not re.fullmatch(r"[0-9a-f]{64}",list_hash or ""):
+        raise ValueError("Identidade do teste inválida")
     row=db.execute("""SELECT d.expires,d.name,d.blocked,m.code AS meta_code,m.group_id,
         COALESCE(m.category,'unclassified') AS category,COALESCE(m.archived,0) AS archived
         FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE d.code=?""",(code,)).fetchone()
-    if not row or row['blocked'] or row['archived']:raise PermissionError('Dispositivo bloqueado no painel.')
-    if row['meta_code'] is not None and (row['group_id'] or 0)!=group:
-        raise PermissionError('MAC já cadastrado por outro usuário.')
-    if row['expires'] or db.execute('SELECT 1 FROM trial_operations WHERE code=?',(code,)).fetchone():
-        raise PermissionError('O teste gratuito deste aparelho já foi utilizado. Renove o plano no painel.')
+    if not row:raise PermissionError("Aparelho não encontrado. Confira o MAC e o código de vínculo.")
+    if row["blocked"] or row["archived"]:raise PermissionError("Este aparelho está bloqueado.")
+    if free_trial_row(db,code) or db.execute("SELECT 1 FROM trial_operations WHERE code=?",(code,)).fetchone():
+        raise PermissionError("Este aparelho já utilizou o teste grátis de 7 dias.")
+    if db.execute("SELECT 1 FROM free_trials WHERE mac_hash=? OR list_hash=?",(mac_hash,list_hash)).fetchone():
+        raise PermissionError("Esta lista ou aparelho já utilizou o teste grátis de 7 dias.")
+    if row["expires"]>now:
+        raise PermissionError("Este aparelho já está ativado; o teste grátis não é necessário.")
+    if row["meta_code"] is not None and row["group_id"] is not None:
+        raise PermissionError("Este aparelho já está vinculado a uma revenda. Ative pelo plano mensal.")
+    if row["category"] not in ("unclassified",):
+        raise PermissionError("Este aparelho já possui um plano. Fale com quem vendeu o acesso.")
+    expires=now+TRIAL_DAYS*86400
+    grace=expires+FREE_TRIAL_GRACE_DAYS*86400
+    db.execute("INSERT INTO free_trials(code,mac_hash,list_hash,source,state,started_at,expires_at,grace_until) VALUES (?,?,?,?,'active',?,?,?)",
+               (code,mac_hash,list_hash,source,now,expires,grace))
+    db.execute("INSERT INTO trial_operations VALUES (?,?,?,?,?,?)",
+               (code,"free-trial-"+code,None,"free-trial",now,expires))
+    db.execute("""INSERT INTO client_meta(code,group_id,category) VALUES (?,NULL,'free_trial')
+        ON CONFLICT(code) DO UPDATE SET group_id=NULL,category='free_trial'""",(code,))
+    db.execute("UPDATE devices SET expires=?,name=CASE WHEN name='' THEN 'Teste grátis' ELSE name END WHERE code=?",(expires,code))
+    db.execute("DELETE FROM claimable_devices WHERE code=?",(code,))
+    return {"ok":True,"expires":expires,"started_at":now,"grace_until":grace,"replayed":False}
+
+def convert_free_trial(db,code,group,actor,now,request_id):
+    """Vínculo e cobrança só agora: trial sem dono vira mensal da revenda."""
+    row=free_trial_row(db,code)
+    if not row or row["state"]=="converted":return None
+    if now>row["grace_until"]:
+        raise PermissionError("O período para converter o teste grátis terminou. Cadastre o aparelho novamente.")
+    db.execute("UPDATE client_meta SET group_id=? WHERE code=?",(group,code))
+    result=monthly_activate(db,{"code":code,"request_id":request_id},actor,now,group,allow_unenabled=True)
+    db.execute("UPDATE free_trials SET state='converted',converted_group=?,converted_at=? WHERE code=?",
+               (group,now,code))
+    if group is not None:
+        db.execute("INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)",
+                   (group,actor,"Conversão do teste grátis para mensal: "+code,now))
+    return result
+
+def provider_activate_paid(db,code,group,now):
+    """Login com código de provedor é ativação paga mensal daquela revenda.
+
+    O teste grátis não nasce aqui: ele é só com a própria lista em /ativar,
+    sem dono. Aparelho já mensal ativo da mesma revenda não cobra de novo;
+    trial sem dono converte (vínculo + crédito) somente neste momento.
+    """
+    row=db.execute("""SELECT d.expires,d.name,d.blocked,m.code AS meta_code,m.group_id,
+        COALESCE(m.category,'unclassified') AS category,COALESCE(m.archived,0) AS archived
+        FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE d.code=?""",(code,)).fetchone()
+    if not row or row["blocked"] or row["archived"]:
+        raise PermissionError("Dispositivo bloqueado no painel.")
+    owner=row["group_id"] or 0
+    if row["category"]=="free_trial":
+        if row["meta_code"] is not None and owner not in (0,group):
+            raise PermissionError("MAC já cadastrado por outro usuário.")
+        converted=convert_free_trial(db,code,group or None,"provider-login",now,
+                                     "provider-paid-"+code+"-"+str(now))
+        if converted:return converted
+    if row["meta_code"] is not None and owner!=group:
+        raise PermissionError("MAC já cadastrado por outro usuário.")
+    if row["expires"]>now and row["category"] in ("monthly","annual","trial"):
+        if row["category"]=="trial":
+            # Trial legado de revenda converte para mensal na ativação paga.
+            return monthly_activate(db,{"code":code,"request_id":"provider-paid-"+code+"-"+str(now)},
+                                    "provider-login",now,group or None,allow_unenabled=True)
+        return {"ok":True,"expires":row["expires"],"replayed":True}
+    if row["expires"] and row["expires"]<=now and row["category"] in ("monthly","annual"):
+        raise PermissionError("A licença deste aparelho venceu. Renove o plano mensal no painel.")
     if group and financial_blocked(db,group,now):
-        raise PermissionError('A revenda deste aparelho está suspensa.')
-    # A pending record pre-classified by the operator has no license yet.
-    if row['category']=='monthly' and not db.execute('SELECT 1 FROM monthly_operations WHERE code=?',(code,)).fetchone():
+        raise PermissionError("A revenda deste aparelho está suspensa.")
+    if row["category"]=="monthly" and not db.execute("SELECT 1 FROM monthly_operations WHERE code=?",(code,)).fetchone():
         db.execute("UPDATE client_meta SET category='unclassified' WHERE code=?",(code,))
-    elif row['category']!='unclassified':
-        raise PermissionError('Este aparelho já possui cadastro de outra modalidade. Consulte o painel.')
-    db.execute("INSERT OR IGNORE INTO client_meta(code,group_id,category) VALUES (?,?,'unclassified')",(code,group or None))
-    return trial_activate(db,dict(code=code,name=row['name'] or 'Novo cliente',
-                                 request_id='provider-trial-'+code),'provider-login',now,group or None)
+    elif row["category"] not in ("unclassified","trial"):
+        raise PermissionError("Este aparelho já possui cadastro de outra modalidade. Consulte o painel.")
+    db.execute("INSERT INTO client_meta(code,group_id,category) VALUES (?,?,'unclassified') ON CONFLICT(code) DO UPDATE SET group_id=excluded.group_id",
+               (code,group or None))
+    return monthly_activate(db,{"code":code,"request_id":"provider-paid-"+code+"-"+str(now)},
+                            "provider-login",now,group or None,allow_unenabled=True)
+
+def provider_start_trial(db,code,group,now):
+    # Compatibilidade: login de provedor não cria mais trial vinculado.
+    return provider_activate_paid(db,code,group,now)
 
 
 def billable_network(db,group,now):
