@@ -72,6 +72,9 @@ public final class NativeUiSmokeTest {
         });
         Intent launch=new Intent(target,NativeMainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TASK);
         activity=(NativeMainActivity)instrumentation.startActivitySync(launch);
+        // Skip the intro for unrelated catalogue tests so the brief waiting
+        // state remains observable; the dedicated test below plays it fully.
+        if(ui.wait(Until.hasObject(By.desc("Abertura WhoVision, toque ou OK para pular")),2500))ui.pressBack();
     }
 
     @After public void teardown() {
@@ -463,6 +466,41 @@ public final class NativeUiSmokeTest {
         assertEquals(2,macOpens.get());assertNull(failure.get());
     }
 
+    @Test public void startupIntroPlaysLocallySilentlyAndEntersWithoutClick() throws Exception {
+        assertTrue(ui.wait(Until.hasObject(By.text("Quem está assistindo?")),35000));
+        instrumentation.runOnMainSync(activity::finish);
+        instrumentation.waitForIdleSync();
+        int previousChecks=statusChecks.get();
+        activity=(NativeMainActivity)instrumentation.startActivitySync(new Intent(target,NativeMainActivity.class)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TASK));
+        assertTrue("Opening video is displayed",ui.wait(Until.hasObject(By.desc("Abertura WhoVision, toque ou OK para pular")),5000));
+        // Verify the packaged, offline asset, not a network URL.
+        android.media.MediaMetadataRetriever probe=new android.media.MediaMetadataRetriever();
+        try(android.content.res.AssetFileDescriptor f=target.getResources().openRawResourceFd(R.raw.wv_startup_intro)){
+            probe.setDataSource(f.getFileDescriptor(),f.getStartOffset(),f.getLength());
+            assertEquals("yes",probe.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO));
+            assertNotEquals("The opening clip must not contain an audio track","yes",probe.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO));
+            long duration=Long.parseLong(probe.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION));
+            assertTrue("Original ten-second duration",duration>=9900&&duration<=10100);
+        }finally{probe.release();}
+        long started=android.os.SystemClock.elapsedRealtime(),deadline=started+6000;
+        final int[] position={0};final boolean[] playing={false};
+        while(android.os.SystemClock.elapsedRealtime()<deadline){
+            instrumentation.runOnMainSync(()->{try{
+                java.lang.reflect.Field f=NativeMainActivity.class.getDeclaredField("startupIntro");f.setAccessible(true);
+                NativeStartupIntro intro=(NativeStartupIntro)f.get(activity);
+                if(intro!=null){position[0]=intro.position();playing[0]=intro.isPlaying();}
+            }catch(ReflectiveOperationException e){throw new AssertionError(e);}});
+            if(position[0]>3500&&playing[0]&&statusChecks.get()>previousChecks)break;
+            android.os.SystemClock.sleep(100);
+        }
+        assertTrue("Real video progresses",playing[0]&&position[0]>700);
+        assertTrue("Authentication continues while the intro is visible",statusChecks.get()>previousChecks);
+        screenshot("startup-intro");
+        assertTrue("Intro finishes without a click",ui.wait(Until.hasObject(By.text("Quem está assistindo?")),18000));
+        assertFalse(ui.hasObject(By.desc("Abertura WhoVision, toque ou OK para pular")));
+        assertEquals(1,macOpens.get());assertNull(failure.get());
+    }
     @Test public void premiumActivationShowsOnlyLoginAndMacAndPreservesDraft() throws Exception {
         assertTrue(ui.wait(Until.hasObject(By.text("Quem está assistindo?")),28000));
         instrumentation.runOnMainSync(()->{try{
