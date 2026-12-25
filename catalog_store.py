@@ -1598,6 +1598,9 @@ class CatalogStore:
                 item['logo']=''
                 item['_relay_logo']=card['poster'] if card else ''
                 item['_provider_metadata']={'series_title':item['name'],'year':year}
+                # Only an explicitly ingested provider series ID may be used
+                # for metadata. The episode's stream ID is never a series ID.
+                if fields.get('series_id') is not None:item['_provider_metadata']['series_id']=fields['series_id']
                 if card and card['backdrop']:item['_provider_metadata']['backdrop']=card['backdrop']
                 if card and card['poster']:item['_provider_metadata']['series_poster']=card['poster']
                 if adult_metadata(fields):item['adult']=True
