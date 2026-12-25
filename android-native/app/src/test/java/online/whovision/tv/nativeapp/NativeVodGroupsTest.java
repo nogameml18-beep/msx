@@ -81,5 +81,7 @@ public class NativeVodGroupsTest {
         JSONObject next=payload(item("movie",104,WORK),item("movie",105,OTHER)).put("next",72);
         assertTrue(pager.sameContract(next));assertTrue(pager.append(36,next.getJSONArray("items"),72));assertEquals(2,pager.items.length());
         assertFalse(pager.sameContract(new JSONObject()));assertEquals(72,pager.take());pager.stop(72);assertFalse(pager.more());
+        // Once the new grouped index is ready a first-page repaint must restore the cursor.
+        assertFalse(pager.sameContract(next));
     }
 }

@@ -6,6 +6,7 @@ import org.json.JSONObject;
 final class NativeVodPager {
     final JSONArray items;
     private final boolean grouped;
+    private boolean restartRequired;
     private final java.util.Set<String> groupKeys=new java.util.HashSet<>();
     private int next=-1, pending=-1,warmFirst=-1,warmCount=-1,warmSize=-1;
     NativeVodPager(JSONArray first,Object following){this(first,following,false);}
@@ -13,7 +14,7 @@ final class NativeVodPager {
         this.grouped=grouped;items=new JSONArray();add(first);next=cursor(following,0);
     }
     boolean groupedContract(){return grouped;}
-    boolean sameContract(JSONObject page){return grouped==NativeVodGroups.supported(page);}
+    boolean sameContract(JSONObject page){return !restartRequired&&grouped==NativeVodGroups.supported(page);}
     private void add(JSONArray rows){
         if(rows==null)return;
         for(int i=0;i<rows.length();i++){
@@ -30,7 +31,7 @@ final class NativeVodPager {
         next=cursor(following,requested);pending=-1;return true;
     }
     void fail(int requested){if(pending==requested)pending=-1;}
-    void stop(int requested){if(pending==requested){pending=-1;next=-1;}}
+    void stop(int requested){if(pending==requested){pending=-1;next=-1;restartRequired=true;}}
     boolean more(){return next>=0;}
     /** 36-row API windows, three ahead at most. Scroll does not fetch the entire list. */
     boolean shouldWarm(int first,int visible){
