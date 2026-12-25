@@ -16109,10 +16109,10 @@ def opening_home(catalog,device,owner,revision,mode,kind):
 EPISODE_RESPONSE_LIMIT=1_800_000
 
 
-def encode_episode_response(rows,version=None):
+def encode_episode_response(rows,version=None,*,vod_groups=False):
     """Preserve both legacy shapes and do not silently truncate episodes."""
     output=(bytearray(b'[') if version is None else
-            bytearray(b'{"version":'+json.dumps(version,ensure_ascii=False).encode()+b',"items":['))
+            bytearray(b'{"version":'+json.dumps(version,ensure_ascii=False).encode()+(b',"vod_groups":true' if vod_groups else b'')+b',"items":['))
     suffix=b']' if version is None else b']}'
     for index,row in enumerate(rows):
         record=json.dumps(row,ensure_ascii=False,separators=(',',':')).encode()
@@ -18246,8 +18246,8 @@ class Handler(BaseHTTPRequestHandler):
         if status!=200:return self.send(status,{'error':messages[status]})
         return self.send(200,result,headers={'Cache-Control':'no-store'})
 
-    def send_episode_response(self,rows,version=None):
-        encoded=encode_episode_response(rows,version)
+    def send_episode_response(self,rows,version=None,*,vod_groups=False):
+        encoded=encode_episode_response(rows,version,vod_groups=vod_groups)
         if encoded is None:
             return self.send(413,{'error':'A lista de episódios desta série excede o limite do aplicativo.',
                                   'error_code':'episode_payload_limit'})
@@ -21569,7 +21569,7 @@ class Handler(BaseHTTPRequestHandler):
                     c.execute("UPDATE provider_account_devices SET account_hash='',username_hash='' WHERE device=?",(row['code'],))
                 TV_MEDIA.release_device(row['code'])
                 return self.send(200,{'ok':True},headers={'Cache-Control':'no-store'})
-            if path in ('/api/device/catalog/legacy-page','/api/device/catalog/summary','/api/device/catalog/vod-browse','/api/device/catalog/page','/api/device/catalog/play','/api/device/catalog/episodes','/api/device/catalog/epg','/api/device/playlists','/api/device/playlists/select','/api/device/playlists/refresh','/api/device/playlists/refresh-status','/api/device/xtream/categories','/api/device/xtream/page','/api/device/xtream/episodes','/api/device/xtream/play','/api/device/xtream/search','/api/device/xtream/resolve','/api/device/xtream/details','/api/device/xtream/epg','/api/device/xtream/view','/api/device/xtream/top','/api/device/catalog/home'):
+            if path in ('/api/device/catalog/legacy-page','/api/device/catalog/summary','/api/device/catalog/vod-browse','/api/device/catalog/vod-variants','/api/device/catalog/page','/api/device/catalog/play','/api/device/catalog/episodes','/api/device/catalog/epg','/api/device/playlists','/api/device/playlists/select','/api/device/playlists/refresh','/api/device/playlists/refresh-status','/api/device/xtream/categories','/api/device/xtream/page','/api/device/xtream/episodes','/api/device/xtream/play','/api/device/xtream/search','/api/device/xtream/resolve','/api/device/xtream/details','/api/device/xtream/epg','/api/device/xtream/view','/api/device/xtream/top','/api/device/catalog/home'):
                 if CATALOG_V3 is None:return self.send(503,{'error':'Catálogo V3 indisponível'})
                 token=str(d.get('token',''))
                 with connect() as c:
@@ -21727,6 +21727,11 @@ class Handler(BaseHTTPRequestHandler):
                     denied=recheck_license()
                     if denied:return self.send(*denied)
                     result=[item for item in result if not (item.get('adult') or adult_category(item.get('category_name') or item.get('category','')) or adult_metadata(item))]
+                    grouped_home=False;grouped_pending=False
+                    if mode=='m3u' and d.get('vod_groups') is True:
+                        from vod_grouped_index import annotate_home,Pending
+                        try:result=annotate_home(store,owner,revision,result);grouped_home=True
+                        except Pending:grouped_pending=True
                     hero_refreshing=False
                     if d.get('artwork_thumbs') is True:
                         from home_curator import HOME_HERO_WARMUP
@@ -21758,9 +21763,32 @@ class Handler(BaseHTTPRequestHandler):
                     from home_curator import home_layout
                     payload={'version':revision,'items':result,'shelves':home_layout(result,kind),
                              'hero_refreshing':hero_refreshing}
-                    if fast:payload.update({'cache':cache,'refreshing':refreshing})
+                    if grouped_home:payload['vod_groups']=True
+                    if grouped_pending:payload.update(vod_groups=False,vod_groups_pending=True,refreshing=True)
+                    if fast:payload.update({'cache':cache,'refreshing':refreshing or grouped_pending})
                     return self.send(200,payload)
                 source=CATALOG_V3.direct_source(owner)
+                if path=='/api/device/catalog/vod-variants':
+                    revision,kind,seq=d.get('version'),d.get('kind'),d.get('seq')
+                    if not isinstance(revision,str) or kind not in ('movie','episode') or type(seq) is not int:
+                        return self.send(400,{'error':'Referência inválida'})
+                    if source:return self.send(501,{'error':'Variantes agrupadas indisponíveis nesta origem'})
+                    if not self.rate(('vod-variants',device['code']),60,60):
+                        return self.send(429,{'error':'Aguarde antes de consultar variantes'})
+                    with store.connect() as db:current=store._active(db,owner)
+                    if not current or current['id']!=revision:return self.send(409,{'error':'Lista alterada; atualize o catálogo'})
+                    protected_adult=store.parental_item(owner,revision,seq)
+                    self.parental_require(policy,protected_adult)
+                    from vod_grouped_index import variants,Pending
+                    try:result=variants(store,owner,revision,kind,seq,parental_filter=parental_filter,offset=d.get('offset',0),limit=d.get('limit',36))
+                    except Pending:return self.send(503,{'state':'vod_groups_pending','vod_groups':False,'error':'Preparando versões do catálogo'},headers={'Retry-After':'2','Cache-Control':'no-store'})
+                    if result is None:return self.send(404,{'error':'Título indisponível nesta lista'})
+                    with store.connect() as db:current=store._active(db,owner)
+                    if not current or current['id']!=revision or CATALOG_V3.selected_owner(device['code'])!=owner:
+                        return self.send(409,{'error':'Lista alterada; atualize o catálogo'})
+                    denied=recheck_license()
+                    if denied:return self.send(*denied)
+                    return self.send(200,result,headers={'Cache-Control':'no-store'})
                 if path=='/api/device/catalog/vod-browse':
                     revision,kind,category=d.get('version'),d.get('kind'),d.get('category')
                     if not isinstance(revision,str) or not isinstance(kind,str) or (category is not None and not isinstance(category,str)):
@@ -21783,8 +21811,14 @@ class Handler(BaseHTTPRequestHandler):
                             result['partial_all']=False
                     else:
                         m3u_category_guard()
-                        result=store.vod_browse(owner,revision,kind,category,relay_art=d.get('artwork_thumbs') is True,
-                        cat_key=d.get('cat_key'),category_keys=d.get('category_keys') is True,**args)
+                        if d.get('vod_groups') is True:
+                            from vod_grouped_index import browse,Pending
+                            try:result=browse(store,owner,revision,kind,category,relay_art=d.get('artwork_thumbs') is True,
+                                cat_key=d.get('cat_key'),category_keys=d.get('category_keys') is True,**args)
+                            except Pending:return self.send(503,{'state':'vod_groups_pending','vod_groups':False,'error':'Preparando versões do catálogo'},headers={'Retry-After':'2','Cache-Control':'no-store'})
+                        else:
+                            result=store.vod_browse(owner,revision,kind,category,relay_art=d.get('artwork_thumbs') is True,
+                                cat_key=d.get('cat_key'),category_keys=d.get('category_keys') is True,**args)
                     with store.connect() as catalog_db:
                         current=CATALOG_V3._active(catalog_db,owner)
                     if not current or current['id']!=revision or CATALOG_V3.selected_owner(device['code'])!=owner:
@@ -21895,7 +21929,13 @@ class Handler(BaseHTTPRequestHandler):
                     if policy.configured:
                         protected_adult=store.parental_item(owner,version,seq)
                         self.parental_require(policy,protected_adult)
-                    episodes=store.series_episodes(owner,version,seq,parental_filter=not (policy.configured and policy.allowed),relay_art=d.get('artwork_thumbs') is True)
+                    grouped=d.get('vod_groups') is True
+                    if grouped:
+                        from vod_grouped_index import episodes as grouped_episodes,Pending
+                        try:episodes=grouped_episodes(store,owner,version,seq,parental_filter=not (policy.configured and policy.allowed))
+                        except Pending:return self.send(503,{'state':'vod_groups_pending','vod_groups':False,'error':'Preparando versões do catálogo'},headers={'Retry-After':'2','Cache-Control':'no-store'})
+                    else:
+                        episodes=store.series_episodes(owner,version,seq,parental_filter=not (policy.configured and policy.allowed),relay_art=d.get('artwork_thumbs') is True)
                     if episodes is None:return self.send(404,{'error':'Série indisponível nesta lista'})
                     with store.connect() as catalog_db:
                         current=store._active(catalog_db,owner)
@@ -21904,6 +21944,7 @@ class Handler(BaseHTTPRequestHandler):
                     denied=recheck_license()
                     if denied:return self.send(*denied)
                     issue_page_artwork(episodes,version)
+                    if grouped:return self.send_episode_response(episodes,version,vod_groups=True)
                     return self.send_episode_response(episodes,version)
                 if path.endswith('/summary'):
                     result=store.summary(owner,parental_filter=parental_filter,category_keys=d.get('category_keys') is True,group_series=True);version=result['version']
