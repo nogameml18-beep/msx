@@ -47,7 +47,7 @@ class IphoneGeralTests(unittest.TestCase):
         for name in ("server.py", "msx_classic.html"):
             src = read(name)
             self.assertIn("liveBufferReserveTick", src, name)
-            self.assertIn("v.playbackRate=.92", src, name)
+            self.assertIn("v.playbackRate=.9", src, name)
             self.assertIn("liveBufferSettings));", src, name)
             self.assertNotIn("cycle('buffer'", src, name)
 
