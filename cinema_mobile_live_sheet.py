@@ -140,6 +140,22 @@ body.wvUnifiedLive #content .wvLiveTouchPremium .wvLiveCategoryRows button[aria-
  body.wvUnifiedLive .mobileNav,body.wvUnifiedLive #mobileNav{padding:3px 3px calc(3px + env(safe-area-inset-bottom,0px))!important}
  body.wvUnifiedLive .mobileNav .nav,body.wvUnifiedLive #mobileNav .nav{padding:3px 2px!important;font-size:10px!important;min-height:44px!important}
 }
+/* ===== Correcao senior iPhone: sem ghosting/sobreposicao, safe-area ===== */
+body.wvUnifiedLive #content .wvLiveTouchPremium .liveChannels{display:flex!important;flex-direction:column!important;min-height:0!important}
+body.wvUnifiedLive #content .wvLiveTouchPremium .wvLiveCategoryStatus{position:static!important;flex:0 0 auto!important;margin:0!important;padding:10px 4px!important;font-size:12px!important}
+body.wvUnifiedLive #content .wvLiveTouchPremium .wvLiveCategoryStatus[hidden]{display:none!important}
+body.wvUnifiedLive #content .wvLiveTouchPremium .liveChannels .liveScroll{flex:1 1 0!important;height:auto!important;min-height:0!important;contain:layout paint!important;isolation:isolate!important}
+body.wvUnifiedLive #content .wvLiveTouchPremium .liveChannels .channelButton{transition:none!important;transform:none!important;contain:layout paint!important;-webkit-backface-visibility:hidden!important;backface-visibility:hidden!important}
+body.wvUnifiedLive #content .wvLiveTouchPremium .wvLiveCategorySheet{background:#05030b!important;isolation:isolate!important;contain:layout paint!important}
+body.wvUnifiedLive #content .wvLiveTouchPremium .wvLiveSheetPanel{transform:none!important;transition:none!important;contain:layout paint!important;padding-top:calc(8px + env(safe-area-inset-top,0px))!important}
+body.wvUnifiedLive #content .wvLiveTouchPremium .wvLiveCategoryRows{contain:layout paint!important;isolation:isolate!important;background:#17121f!important}
+body.wvUnifiedLive #content .wvLiveTouchPremium .wvLiveCategoryRows button{transition:none!important;transform:none!important;contain:layout paint!important;-webkit-backface-visibility:hidden!important;backface-visibility:hidden!important}
+body.wvUnifiedLive #content .wvLiveTouchPremium .wvMobileCurrentCard{box-sizing:border-box!important;width:100%!important;max-width:100%!important}
+body.wvUnifiedLive #content .wvLiveTouchPremium .wvGradeGuide{box-sizing:border-box!important;width:100%!important;max-width:100%!important;padding-inline:1px!important}
+body.wvUnifiedLive #content .wvLiveTouchPremium .wvGradeNowHeader,body.wvUnifiedLive #content .wvLiveTouchPremium .wvGradeNext{box-sizing:border-box!important;width:100%!important;max-width:100%!important;min-width:0!important}
+body.wvUnifiedLive #content .wvLiveTouchPremium .wvGradeRemaining{margin-left:auto!important;padding-right:1px!important}
+body.wvUnifiedLive #content .wvLiveTouchPremium .wvGradeNext h3{flex:0 0 auto!important;margin-left:0!important;padding-left:1px!important}
+body.wvUnifiedLive #content .wvLiveTouchPremium .liveCinema{padding-top:calc(6px + env(safe-area-inset-top,0px))!important}
 </style>"""
 
 def apply(html):

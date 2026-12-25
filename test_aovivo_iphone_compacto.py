@@ -16,7 +16,7 @@ class AoVivoIphoneCompactoTests(unittest.TestCase):
             src = (ROOT / name).read_text()
             self.assertNotIn("v.playbackRate=.9", src, name)
             self.assertIn("stashInitialSize:512*1024", src, name)
-            self.assertIn("ahead>=2.4", src, name)
+            self.assertIn("ahead>=Math.min(reserveTarget,2)", src, name)
             self.assertIn("droppedVideoFrames/q.totalVideoFrames>.08", src, name)
         classic = (ROOT / "msx_classic.html").read_text()
         self.assertIn("Ao Vivo iPhone compacto real", classic)
