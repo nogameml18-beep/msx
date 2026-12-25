@@ -594,9 +594,10 @@ def home_html(kind, panel_host, app_host, pwa_head=""):
         + '</main><footer><p><strong>WhoVision oficial</strong> · '
         + escape(panel_host if is_panel else app_host) + '</p>'
         '<nav class="footerLinks" aria-label="Links oficiais">'
-        f'<a href="{escape(panel_admin, quote=True)}">Área de revenda</a>'
-        f'<a href="{escape(open_app, quote=True)}">Abrir o aplicativo</a>'
-        f'<a href="{escape(download, quote=True)}">Baixar o aplicativo</a>'
+        '<a href="/privacidade">Privacidade</a>'
+        '<a href="/termos">Termos de uso</a>'
+        '<a href="/denuncias">Denúncias</a>'
+        '<a href="/ativar-tv">Ativar TV</a>'
         '</nav></footer>'
     )
 
