@@ -303,6 +303,9 @@ public final class NativePlayerSmokeTest {
             if(accessibility){
                 assertTrue("Ação acessível do botão real: "+startsWith,row.performAccessibilityAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK,null));
             }else{
+                if("Áudio: Inglês".equals(startsWith)){
+                    assertFalse("Primeiro toque precisa selecionar faixa ainda sem foco",row.isFocused());
+                }
                 // Use the focused dialog's own coordinate space (not stale
                 // physical-screen coordinates during landscape rotation).
                 int[] rowXY=new int[2],decorXY=new int[2];

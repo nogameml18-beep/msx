@@ -2021,11 +2021,11 @@ public final class NativePlayerActivity extends Activity {
         for(int i=0;i<rows.getChildCount();i++){
             View child=rows.getChildAt(i);
             if(child instanceof Button&&child.isEnabled()){
-                Button button=(Button)child;button.setFocusableInTouchMode(true);trackFocusRows.add(button);
+                Button button=(Button)child;enableTrackRowFocus(button);trackFocusRows.add(button);
                 button.setOnFocusChangeListener((v,focused)->{if(focused)v.post(()->{if(trackPanel!=null&&v.hasFocus())revealTrackRow(v);});});
             }
         }
-        close.setFocusableInTouchMode(true);trackFocusRows.add(close);
+        enableTrackRowFocus(close);trackFocusRows.add(close);
         // Keep the menu inside the existing immersive player window.
         // A separately measured Dialog can shift under rotation/system bars.
         final FrameLayout overlay=new FrameLayout(this){
@@ -2070,6 +2070,20 @@ public final class NativePlayerActivity extends Activity {
         showOsd();
         if(tv&&control instanceof LinearLayout&&((LinearLayout)control).getChildCount()>0)
             ((LinearLayout)control).getChildAt(0).requestFocus();
+    }
+    // AOSP View.onTouchEvent suppresses the first tap on an unfocused
+    // focusable-in-touch-mode View when ACTION_UP acquires focus. Leave
+    // unfocused touchscreen targets in standard Button touch mode; remote
+    // navigation explicitly re-enables focus before moving to each row.
+    private void enableTrackRowFocus(Button button){
+        button.setFocusableInTouchMode(true);
+        button.setOnTouchListener((v,event)->{
+            if(event.getActionMasked()==MotionEvent.ACTION_DOWN&&!v.isFocused()&&v.isFocusableInTouchMode())
+                v.setFocusableInTouchMode(false);
+            // Do not consume DOWN/MOVE/UP or CANCEL: ScrollView and Button
+            // keep normal drag cancellation, click and accessibility rules.
+            return false;
+        });
     }
     void revealTrackRow(View target){
         if(target==null||target.getWidth()<=0||target.getHeight()<=0)return;
@@ -2616,7 +2630,7 @@ public final class NativePlayerActivity extends Activity {
                 if(down){
                     int delta=(code==KeyEvent.KEYCODE_DPAD_UP||(code==KeyEvent.KEYCODE_TAB&&key.isShiftPressed()))?-1:1;
                     Button target=trackFocusRows.get(current<0?0:(current+delta+count)%count);
-                    target.requestFocus();revealTrackRow(target);
+                    target.setFocusableInTouchMode(true);target.requestFocus();revealTrackRow(target);
                 }
                 return true;
             }
