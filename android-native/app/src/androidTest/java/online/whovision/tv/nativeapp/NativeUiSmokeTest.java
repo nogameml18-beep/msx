@@ -509,7 +509,7 @@ public final class NativeUiSmokeTest {
         }
         assertTrue("Real video progresses",playing[0]&&position[0]>700);
         assertTrue("Authentication continues while the intro is visible",statusChecks.get()>previousChecks);
-        screenshot("startup-intro");
+        screenshot("startupintro");
         assertTrue("Intro finishes without a click",ui.wait(Until.hasObject(By.text("Quem está assistindo?")),18000));
         assertFalse(ui.hasObject(By.desc("Abertura WhoVision, toque ou OK para pular")));
         assertEquals("Device orientation must not change",orientation,activity.getResources().getConfiguration().orientation);
@@ -542,7 +542,7 @@ public final class NativeUiSmokeTest {
         UiObject2 logo=ui.findObject(By.text("WhoVision"));assertNotNull(logo);
         assertTrue("Logo must be horizontally centered",
             Math.abs(logo.getVisibleBounds().centerX()-ui.getDisplayWidth()/2)<ui.getDisplayWidth()/12);
-        screenshot("premium-login");
+        screenshot("premiumlogin");
         UiObject2 mac=ui.findObject(By.descStartsWith("MAC fixo deste aparelho:"));assertNotNull(mac);
         mac.longClick();
         assertTrue("Recovery remains available without a permanent button",ui.wait(Until.hasObject(By.text("Recuperar acesso")),5000));
