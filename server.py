@@ -19272,7 +19272,7 @@ class Handler(BaseHTTPRequestHandler):
                 mode=parse_qs(urlsplit(self.path).query,keep_blank_values=True).get('mode')
                 if (not msx_cinema_shell.excluded(ua) and not tv_known_native_only(ua)
                         and mode not in (['json'],['plugin'])):
-                    start={'name':'WhoVision','version':'2.2.0',
+                    start={'name':'WhoVision','version':'2.2.1',
                            'parameter':'content:'+self.origin()+MSX_LAUNCH_PATH}
                     return self.send(200,start,'application/json; charset=utf-8',
                                      headers={'Cache-Control':'private, max-age=60, must-revalidate'})

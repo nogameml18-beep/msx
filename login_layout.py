@@ -150,6 +150,44 @@ html,body{scrollbar-width:none;-ms-overflow-style:none}
 @media (display-mode:standalone){
  body{background:#07060c}
 }
+/* Centralizado sem arrasto lateral (captura real iOS 25/12): a entrada
+   premium antiga era uma fileira horizontal na TV e deixava
+   margin-left nos filhos (.entry > * + * e .entryGrid > * + *). Ao
+   virar coluna/grid no celular, essas margens empurravam os cards
+   para a direita e a página ficava mais larga que a tela. Zerar na
+   origem e travar a largura útil em 100%, sem pan horizontal. */
+html,body{max-width:100%;overflow-x:hidden;overflow-x:clip}
+body.wv-login-reference .stage,body.wv-login-reference .main{
+ box-sizing:border-box;width:100%;max-width:100%;min-width:0;
+ margin-left:0!important;margin-right:0!important}
+body.wv-login-reference #activation.entry{
+ width:100%;max-width:100%;margin-left:auto;margin-right:auto;
+ overflow-x:hidden;overflow-x:clip;align-items:center}
+body.wv-login-reference #activation.entry>*{
+ margin-left:0!important;margin-right:0!important;max-width:100%}
+body.wv-login-reference #activation .entryBrand,
+body.wv-login-reference #activation .entryGrid,
+body.wv-login-reference #activation .entryFooter{
+ box-sizing:border-box;margin-left:auto;margin-right:auto}
+body.wv-login-reference #activation .entryGrid>*{
+ margin-left:0!important;margin-right:0!important;
+ min-width:0;max-width:100%}
+body.wv-login-reference #activation .entryLogin,
+body.wv-login-reference #activation .entryRight{
+ width:100%;max-width:100%;transform:none;will-change:auto;
+ backface-visibility:hidden;-webkit-backface-visibility:hidden}
+body.wv-login-reference #catalog,body.wv-login-reference #content{
+ box-sizing:border-box;min-width:0;max-width:100%}
+@media (pointer:coarse){
+ html,body{overscroll-behavior-x:none}
+ body{touch-action:pan-y}
+ body.wv-login-reference #activation.entry{touch-action:pan-y}
+ /* Fileiras intencionais rolam só dentro delas, sem mover a página. */
+ .rail,.continueRail,.channelRail,.liveScroll,.wvDayPrograms{
+  max-width:100%;overflow-x:auto;overscroll-behavior-inline:contain;
+  touch-action:pan-x pan-y;-webkit-overflow-scrolling:touch}
+ img,canvas{max-width:100%}
+}
 """
 
 SCRIPT = """
