@@ -309,4 +309,138 @@ public final class NativePlayerSmokeTest {
             NativePlayerActivity.installTestLiveSource(null);
         }
     }
+    private static boolean checkpointFor(java.util.Queue<String> received,int seq){
+        for(String item:received)if(item.startsWith(seq+":"))return true;
+        return false;
+    }
+    @Test public void episodeSideActionsSeekAuthorizeAndCheckpointActualEpisode() throws Exception {
+        Instrumentation instrumentation=InstrumentationRegistry.getInstrumentation();
+        Context target=instrumentation.getTargetContext();
+        File fixture=new File(target.getCacheDir(),"wv-player-fixture.mp4");
+        try(InputStream in=instrumentation.getContext().getAssets().open("wv-player-fixture.mp4");
+                OutputStream out=new FileOutputStream(fixture)){
+            byte[] bytes=new byte[4096];int n;while((n=in.read(bytes))!=-1)out.write(bytes,0,n);
+        }
+        final String token="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",revision="0123456789abcdef0123456789abcdef";
+        final org.json.JSONObject first=NativeApi.json("kind","episode","seq",41,"category","Anime fixture",
+            "name","Episódio fixture 1","season",1,"episode",2,"intro_start_ms",0,"intro_end_ms",8000);
+        final org.json.JSONObject second=NativeApi.json("kind","episode","seq",42,"category","Anime fixture",
+            "name","Episódio fixture 2","season",2,"episode",1);
+        final java.util.concurrent.atomic.AtomicInteger grants=new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.atomic.AtomicReference<Throwable> contract=new java.util.concurrent.atomic.AtomicReference<>();
+        NativeApi api=new NativeApi((path,body,bearer)->{
+            try{
+                if(path.equals("/api/device/catalog/episodes")){
+                    assertEquals(token,body.optString("token"));
+                    assertEquals(revision,body.optString("version"));
+                    assertEquals(41,body.optInt("seq"));
+                    return NativeApi.json("episodes",new org.json.JSONArray().put(second).put(first));
+                }
+                if(path.equals("/api/device/catalog/play")){
+                    assertEquals(token,body.optString("token"));
+                    assertEquals(revision,body.optString("version"));
+                    assertEquals(42,body.optInt("seq"));
+                    // First denied grant must leave the currently playing
+                    // episode intact; second selection is authorized.
+                    if(grants.incrementAndGet()==1)throw new NativeApi.ApiError(403,"blocked");
+                    return NativeApi.json("url","https://fixture.invalid/authorized-episode.mp4");
+                }
+                if(path.contains("profile-cloud"))return NativeApi.json("account","fedcba9876543210fedcba9876543210","records",new org.json.JSONArray());
+                if(path.endsWith("/player-presence"))return NativeApi.json("ok",true);
+                throw new AssertionError("Unexpected fixture route "+path);
+            }catch(NativeApi.ApiError rejected){throw rejected;}
+            catch(Throwable invalid){contract.set(invalid);throw new IOException(invalid);}
+        });
+        NativeApi.Session session=new NativeApi.Session(token,NativeApi.json("status","active","catalog_v3",true,
+            "revision",revision,"catalog_mode","m3u","code","CTSEPISODE1","expires",4102444800L));
+        NativeLiveSession.install(api,session,new org.json.JSONArray().put(first),0,"fixture-profile");
+        NativePlaybackPrefs prefs=new NativePlaybackPrefs(target,"CTSEPISODE1","fixture-profile");
+        prefs.setEnabled("marathon",false);
+        final java.util.concurrent.ConcurrentLinkedQueue<String> received=new java.util.concurrent.ConcurrentLinkedQueue<>();
+        final java.util.concurrent.atomic.AtomicLong lastSequence=new java.util.concurrent.atomic.AtomicLong();
+        android.os.ResultReceiver receipt=new android.os.ResultReceiver(new android.os.Handler(android.os.Looper.getMainLooper())){
+            @Override protected void onReceiveResult(int code,android.os.Bundle data){
+                try{
+                    long sequence=data.getLong("progress_sequence");
+                    assertTrue(sequence>lastSequence.getAndSet(sequence));
+                    org.json.JSONObject item=new org.json.JSONObject(data.getString("playing_item"));
+                    assertFalse(item.has("url"));assertFalse(item.has("token"));
+                    received.add(item.optInt("seq")+":"+data.getLong("position_ms"));
+                }catch(Throwable invalid){contract.set(invalid);}
+            }
+        };
+        NativePlayerActivity activity=null;NativePlayerActivity.installTestMedia(true);
+        try{
+            activity=(NativePlayerActivity)instrumentation.startActivitySync(new Intent(target,NativePlayerActivity.class)
+                .putExtra("title","Episódio fixture 1").putExtra("live",false)
+                .putExtra("progress_receiver",receipt).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            final NativePlayerActivity screen=activity;
+            androidx.test.uiautomator.UiDevice ui=androidx.test.uiautomator.UiDevice.getInstance(instrumentation);
+            assertTrue("Contextual intro action must be visible on a decoded marked episode",
+                ui.wait(androidx.test.uiautomator.Until.hasObject(androidx.test.uiautomator.By.desc("Pular abertura")),18000));
+            instrumentation.runOnMainSync(()->{
+                Player player=findPlayer(screen.getWindow().getDecorView()).getPlayer();
+                player.pause();player.seekTo(1000);
+            });
+            long introDeadline=SystemClock.elapsedRealtime()+8000;
+            boolean openingReady=false;
+            while(SystemClock.elapsedRealtime()<introDeadline){
+                final boolean[] ready={false};
+                instrumentation.runOnMainSync(()->{
+                    Player player=findPlayer(screen.getWindow().getDecorView()).getPlayer();
+                    View opening=findByDescription(screen.getWindow().getDecorView(),"Pular abertura");
+                    ready[0]=player.getPlaybackState()==Player.STATE_READY&&opening.isShown();
+                });
+                if(ready[0]){openingReady=true;break;}
+                SystemClock.sleep(100);
+            }
+            assertTrue(openingReady);
+            instrumentation.runOnMainSync(()->{
+                Player player=findPlayer(screen.getWindow().getDecorView()).getPlayer();
+                assertFalse(findByDescription(screen.getWindow().getDecorView(),"Próximo episódio").isShown());
+                View opening=findByDescription(screen.getWindow().getDecorView(),"Pular abertura");
+                assertTrue(opening.isShown());assertTrue(opening.performClick());
+                assertTrue("Real Media3 seek must advance to the opening end",player.getCurrentPosition()>=7900);
+                player.seekTo(player.getDuration()-500);
+            });
+            assertTrue("Near the actual ending, a contextual next action appears",
+                ui.wait(androidx.test.uiautomator.Until.hasObject(androidx.test.uiautomator.By.desc("Próximo episódio")),10000));
+            instrumentation.runOnMainSync(()->findByDescription(screen.getWindow().getDecorView(),"Próximo episódio").performClick());
+            long until=SystemClock.elapsedRealtime()+8000;
+            while(SystemClock.elapsedRealtime()<until&&grants.get()<1)SystemClock.sleep(100);
+            assertEquals(1,grants.get());
+            assertEquals(41,NativeLiveSession.get().current().optInt("seq"));
+            assertTrue("Rejected next action returns without changing title",
+                ui.wait(androidx.test.uiautomator.Until.hasObject(androidx.test.uiautomator.By.desc("Próximo episódio")),8000));
+            instrumentation.runOnMainSync(()->findByDescription(screen.getWindow().getDecorView(),"Próximo episódio").performClick());
+            until=SystemClock.elapsedRealtime()+16000;
+            boolean started=false;
+            while(SystemClock.elapsedRealtime()<until){
+                final boolean[] ready={false};
+                instrumentation.runOnMainSync(()->{
+                    Player player=findPlayer(screen.getWindow().getDecorView()).getPlayer();
+                    ready[0]=NativeLiveSession.get().current().optInt("seq")==42
+                        &&player!=null&&player.getPlaybackState()==Player.STATE_READY;
+                });
+                if(ready[0]){started=true;break;}
+                SystemClock.sleep(100);
+            }
+            assertTrue("Next season begins actual playback of the authorized fixture",started);
+            assertEquals(2,grants.get());
+            instrumentation.runOnMainSync(()->{
+                Player player=findPlayer(screen.getWindow().getDecorView()).getPlayer();
+                player.seekTo(6000);
+                player.pause();
+            });
+            until=SystemClock.elapsedRealtime()+5000;
+            while(SystemClock.elapsedRealtime()<until&&!checkpointFor(received,42))SystemClock.sleep(80);
+            assertTrue("Old episode retains its own checkpoint",checkpointFor(received,41));
+            assertTrue("New episode checkpoints carry the new identity",checkpointFor(received,42));
+            assertNull("No unexpected API or checkpoint contract error",contract.get());
+        }finally{
+            if(activity!=null){final NativePlayerActivity screen=activity;instrumentation.runOnMainSync(screen::finish);instrumentation.waitForIdleSync();}
+            NativePlayerActivity.installTestMedia(false);NativeLiveSession.clear(NativeLiveSession.get());fixture.delete();
+        }
+    }
+
 }

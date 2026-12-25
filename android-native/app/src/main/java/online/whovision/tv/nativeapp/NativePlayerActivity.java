@@ -127,6 +127,9 @@ public final class NativePlayerActivity extends Activity {
     private View panelScrim,audioBox,subtitleBox,previousBox;
     private android.app.Dialog trackPanel;
     private View episodesBox,nextBox,relatedBox,seekHint;
+    private LinearLayout episodeActionPanel;
+    private Button skipOpeningButton,nextEpisodeButton;
+    private JSONObject nextEpisodeCandidate;
     private TextView playerState,programTitle,programNext,titleView,categoryView;
     private TextView errorDetail,timeNow,timeEnd,playCaption,favoriteCaption;
     private TextView clockTimeView,clockDateView,seekHintText;
@@ -171,7 +174,10 @@ public final class NativePlayerActivity extends Activity {
     private java.util.TreeMap<Integer,List<JSONObject>> programByDay;
     private boolean programLoading, programFailed;
     private int episodeGeneration;
-    private boolean progressDetached;
+    private int episodesRequest;
+    private boolean episodeSwitchPending;
+    private boolean progressSwitching,hasSwitchedVod;
+    private long progressSequence;
     private long lastDoubleTapAt;
     private int doubleTapSide, doubleTapCount;
     private final Runnable hideSeekHint=new Runnable(){public void run(){
@@ -180,6 +186,7 @@ public final class NativePlayerActivity extends Activity {
     private final Runnable hideOsd=new Runnable(){public void run(){
         if(guidePanel!=null&&guidePanel.getVisibility()==View.VISIBLE)return;
         if(trackPanel!=null&&trackPanel.isShowing())return;
+        if(episodeActionPanel!=null&&episodeActionPanel.hasFocus())return;
         if(player!=null&&!playingRequested()&&!failed)return; // paused: keep controls
         setOsdVisible(false);
     }};
@@ -221,7 +228,14 @@ public final class NativePlayerActivity extends Activity {
             return;
         }
         live = getIntent().getBooleanExtra("live", false);
-        liveHolder=NativeLiveSession.get();if(live&&liveHolder!=null){guideImages=new NativeImages(this);guideImages.scope(liveHolder.session.token+"|"+liveHolder.session.code+"|"+liveHolder.session.playlist);}
+        liveHolder=NativeLiveSession.get();
+        hasSwitchedVod=state!=null&&state.getBoolean("switched_vod",false);
+        if(!live&&hasSwitchedVod&&liveHolder==null){
+            // Cannot recreate a switched episode from the original Intent's
+            // receiver alone. Its last authorized checkpoint is preserved.
+            finish();return;
+        }
+        if(live&&liveHolder!=null){guideImages=new NativeImages(this);guideImages.scope(liveHolder.session.token+"|"+liveHolder.session.code+"|"+liveHolder.session.playlist);}
         preferences=new NativePlaybackPrefs(this,liveHolder==null?"preview":liveHolder.session.code,liveHolder==null?"principal":liveHolder.profile);
         fillScreen=live&&preferences.cover();
         tv = isTv();
@@ -234,6 +248,7 @@ public final class NativePlayerActivity extends Activity {
         if (state != null) {
             saved = live ? 0 : Math.max(0L, state.getLong("position", saved));
             lastDuration = Math.max(0L, state.getLong("duration", 0L));
+            progressSequence=Math.max(0L,state.getLong("progress_sequence",0L));
             resumePlay = state.getBoolean("resume_play", true);
             fillScreen = state.getBoolean("fill_screen", false);
             playbackSpeed = NativeLiveSession.nearestSpeed(
@@ -628,6 +643,7 @@ public final class NativePlayerActivity extends Activity {
         scroll.setFillViewport(true);scroll.addView(row,new HorizontalScrollView.LayoutParams(-2,-2));
         osdBar.addView(scroll,new LinearLayout.LayoutParams(-1,-2));
         stage.addView(osdBar,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
+        buildEpisodeActions();
         // Scrim: tapping the playing screen closes any floating panel,
         // same pattern as the live button. Only present while a panel is open.
         panelScrim=new View(this);panelScrim.setVisibility(View.GONE);
@@ -658,6 +674,84 @@ public final class NativePlayerActivity extends Activity {
             Gravity.CENTER_HORIZONTAL|Gravity.BOTTOM);
         hp.bottomMargin=dp(tv?150:126);
         stage.addView(hint,hp);
+    }
+    /** Contextual series controls, separate from the bottom transport row. */
+    private void buildEpisodeActions(){
+        if(live)return;
+        episodeActionPanel=new LinearLayout(this);
+        episodeActionPanel.setOrientation(LinearLayout.VERTICAL);
+        episodeActionPanel.setGravity(Gravity.END);
+        skipOpeningButton=action("Pular abertura",false,this::skipOpening);
+        skipOpeningButton.setContentDescription("Pular abertura");
+        skipOpeningButton.setVisibility(View.GONE);
+        skipOpeningButton.setOnLongClickListener(v->{
+            NativeEpisodeActions.Opening opening=currentOpening();
+            if(opening==null||opening.exact)return false;
+            chooseManualOpeningDuration();return true;
+        });
+        nextEpisodeButton=action("Próximo episódio  ›",true,this::playNextEpisode);
+        nextEpisodeButton.setContentDescription("Próximo episódio");
+        nextEpisodeButton.setVisibility(View.GONE);
+        episodeActionPanel.addView(skipOpeningButton,new LinearLayout.LayoutParams(-2,-2));
+        LinearLayout.LayoutParams nextParams=new LinearLayout.LayoutParams(-2,-2);
+        nextParams.topMargin=dp(8);episodeActionPanel.addView(nextEpisodeButton,nextParams);
+        episodeActionPanel.setVisibility(View.GONE);
+        FrameLayout.LayoutParams panel=new FrameLayout.LayoutParams(-2,-2,Gravity.END|Gravity.CENTER_VERTICAL);
+        panel.rightMargin=dp(tv?32:18);
+        stage.addView(episodeActionPanel,panel);
+    }
+    private NativeEpisodeActions.Opening currentOpening(){
+        if(player==null||liveHolder==null||liveHolder.revoked||live||failed
+                ||episodeSwitchPending||progressSwitching||vodReloading
+                ||player.getPlaybackState()!=Player.STATE_READY)return null;
+        JSONObject current=liveHolder.current();
+        return NativeEpisodeActions.opening(current,player.getCurrentPosition(),
+            player.getDuration(),player.isCurrentMediaItemSeekable(),preferences.skipOpeningSeconds());
+    }
+    private void refreshEpisodeActions(){
+        if(episodeActionPanel==null)return;
+        boolean pip=Build.VERSION.SDK_INT>=26&&isInPictureInPictureMode();
+        boolean available=foreground&&!pip&&!live&&!failed&&!vodReloading&&!episodeSwitchPending&&!progressSwitching
+            &&player!=null&&(player.getPlaybackState()==Player.STATE_READY||player.getPlaybackState()==Player.STATE_ENDED)&&liveHolder!=null&&!liveHolder.revoked
+            &&(guidePanel==null||guidePanel.getVisibility()!=View.VISIBLE);
+        if(!available){episodeActionPanel.setVisibility(View.GONE);return;}
+        NativeEpisodeActions.Opening opening=currentOpening();
+        boolean next=NativeEpisodeActions.nextVisible(liveHolder.current(),nextEpisodeCandidate!=null,
+            player.getCurrentPosition(),player.getDuration(),player.getPlaybackState()==Player.STATE_ENDED);
+        if(opening!=null&&!opening.label.equals(skipOpeningButton.getText().toString())){
+            skipOpeningButton.setText(opening.label);
+            skipOpeningButton.setContentDescription(opening.label+(opening.exact?"":" · Mantenha pressionado para mudar duração"));
+        }
+        // Do not repeatedly request focus while the viewer watches; D-pad UP
+        // can reach these contextual actions directly once they are visible.
+        boolean losingFocus=(!next&&nextEpisodeButton.hasFocus())||(opening==null&&skipOpeningButton.hasFocus());
+        skipOpeningButton.setVisibility(opening==null?View.GONE:View.VISIBLE);
+        nextEpisodeButton.setVisibility(next?View.VISIBLE:View.GONE);
+        episodeActionPanel.setVisibility(opening==null&&!next?View.GONE:View.VISIBLE);
+        if(losingFocus&&tv&&osdVisible&&playButton!=null)playButton.requestFocus();
+    }
+    private void skipOpening(){
+        NativeEpisodeActions.Opening opening=currentOpening();
+        if(opening==null)return;
+        long delta=opening.target-player.getCurrentPosition();
+        player.seekTo(opening.target);
+        showSeekTarget(opening.target,delta);
+        refreshOsdClock();
+        publishProgress();
+    }
+    private void chooseManualOpeningDuration(){
+        int[] options=NativeEpisodeActions.MANUAL_SECONDS;
+        String[] labels=new String[options.length];
+        int checked=0;
+        for(int i=0;i<options.length;i++){
+            labels[i]="Avançar "+options[i]+" segundos";
+            if(options[i]==preferences.skipOpeningSeconds())checked=i;
+        }
+        new AlertDialog.Builder(this).setTitle("Abertura sem marcador · escolha o avanço manual")
+            .setSingleChoiceItems(labels,checked,(dialog,which)->{
+                preferences.setSkipOpeningSeconds(options[which]);
+                dialog.dismiss();refreshEpisodeActions();
+            }).setNegativeButton("Cancelar",null).show();
     }
     private void showSeekHint(String text){
         if(seekHint==null||seekHintText==null)return;
@@ -711,6 +805,7 @@ public final class NativePlayerActivity extends Activity {
             osdBar.setVisibility(shown);
         if(!visible&&getCurrentFocus()!=null)getCurrentFocus().clearFocus();
         if(visible){updateClockCapsule();refreshOsdClock();}
+        else refreshEpisodeActions();
     }
     private void showOsd(){setOsdVisible(true);pokeOsd();}
     private void pokeOsd(){
@@ -770,6 +865,7 @@ public final class NativePlayerActivity extends Activity {
                 if(timeEnd!=null)timeEnd.setText(clock(duration));
             }
         }
+        refreshEpisodeActions();
     }
     private static String clock(long ms){
         long total=Math.max(0,ms/1000),h=total/3600,m=(total%3600)/60,s=total%60;
@@ -836,6 +932,7 @@ public final class NativePlayerActivity extends Activity {
         closePanels();handler.removeCallbacks(hideOsd);setOsdVisible(false);
         if(loadingChip!=null)loadingChip.setVisibility(View.GONE);
         if(seekHint!=null)seekHint.setVisibility(View.GONE);
+        if(episodeActionPanel!=null)episodeActionPanel.setVisibility(View.GONE);
         try{enterPictureInPictureMode(pipParams());}
         catch(Exception e){
             showOsd();
@@ -848,6 +945,7 @@ public final class NativePlayerActivity extends Activity {
             wasInPip=true;closePanels();setOsdVisible(false);
             if(loadingChip!=null)loadingChip.setVisibility(View.GONE);
             if(seekHint!=null)seekHint.setVisibility(View.GONE);
+            if(episodeActionPanel!=null)episodeActionPanel.setVisibility(View.GONE);
         }else{
             // Back to fullscreen: restore landscape, bars and OSD cleanly.
             forceLandscape();hideBars();showOsd();
@@ -892,7 +990,7 @@ public final class NativePlayerActivity extends Activity {
         if(playerHeader!=null)playerHeader.setVisibility(osdVisible?View.VISIBLE:View.GONE);
         if(panelScrim!=null)panelScrim.setVisibility(View.GONE);
         if(osdBar!=null&&osdVisible)osdBar.setVisibility(View.VISIBLE);
-        pokeOsd();
+        refreshEpisodeActions();pokeOsd();
     }
     private JSONArray availableGuideCategories(){
         JSONArray all=new JSONArray().put(NativeApi.json("id","","name","Todos","count",-1));
@@ -988,14 +1086,15 @@ public final class NativePlayerActivity extends Activity {
     // sem sair do player. Relacionados só existem se o payload do item
     // trouxer linhas reais; sem isso o botão nem aparece.
     private boolean episodesAvailable(){
-        return !live&&liveHolder!=null
+        return !live&&liveHolder!=null&&!liveHolder.revoked
             &&NativeLiveSession.seriesRef(liveHolder.session,liveHolder.current())!=null;
     }
     private void refreshVodButtons(){
         if(episodesBox!=null)
             episodesBox.setVisibility(episodesAvailable()?View.VISIBLE:View.GONE);
-        JSONObject next=episodesCache==null||liveHolder==null?null
+        JSONObject next=episodesCache==null||!episodesAvailable()?null
             :NativeLiveSession.nextEpisode(episodesCache,liveHolder.current());
+        nextEpisodeCandidate=next;
         if(nextBox!=null){
             nextBox.setVisibility(next!=null?View.VISIBLE:View.GONE);
             nextBox.setContentDescription(next==null?"Próximo episódio"
@@ -1004,6 +1103,7 @@ public final class NativePlayerActivity extends Activity {
         if(relatedBox!=null)
             relatedBox.setVisibility(!live&&liveHolder!=null
                 &&!liveHolder.related().isEmpty()?View.VISIBLE:View.GONE);
+        refreshEpisodeActions();
     }
     private void loadEpisodes(){
         if(!episodesAvailable()||episodesLoading)return;
@@ -1011,6 +1111,7 @@ public final class NativePlayerActivity extends Activity {
         final NativeLiveSession.Holder holder=liveHolder;
         final JSONObject current=holder.current();
         final JSONObject ref=NativeLiveSession.seriesRef(holder.session,current);
+        final int request=++episodesRequest;
         episodesLoading=true;episodesFailed=false;
         io.submit(()->{
             try{
@@ -1021,8 +1122,10 @@ public final class NativePlayerActivity extends Activity {
                 List<JSONObject> episodes=
                     NativeLiveSession.sortedEpisodes(rows,current);
                 handler.post(()->{
+                    if(request!=episodesRequest)return;
                     episodesLoading=false;
-                    if(isFinishing()||liveHolder!=holder)return;
+                    if(isFinishing()||liveHolder!=holder||holder.revoked
+                        ||!NativeLiveSession.sameEpisode(holder.current(),current))return;
                     episodesCache=episodes;
                     refreshVodButtons();
                     if(guidePanel!=null&&guidePanel.getVisibility()==View.VISIBLE
@@ -1031,8 +1134,10 @@ public final class NativePlayerActivity extends Activity {
                 });
             }catch(Exception e){
                 handler.post(()->{
+                    if(request!=episodesRequest)return;
                     episodesLoading=false;episodesFailed=true;
-                    if(isFinishing()||liveHolder!=holder)return;
+                    if(isFinishing()||liveHolder!=holder||holder.revoked
+                        ||!NativeLiveSession.sameEpisode(holder.current(),current))return;
                     refreshVodButtons();
                     if(guidePanel!=null&&guidePanel.getVisibility()==View.VISIBLE
                             &&"episodios".equals(panelKind))
@@ -1045,7 +1150,7 @@ public final class NativePlayerActivity extends Activity {
         panelScrim.setVisibility(View.VISIBLE);
         guidePanel.setVisibility(View.VISIBLE);
         if(osdBar!=null)osdBar.setVisibility(View.GONE);
-        handler.removeCallbacks(hideOsd);
+        refreshEpisodeActions();handler.removeCallbacks(hideOsd);
     }
     private void toggleEpisodes(){
         if(guidePanel==null||!episodesAvailable())return;
@@ -1175,7 +1280,8 @@ public final class NativePlayerActivity extends Activity {
         return row;
     }
     private void playNextEpisode(){
-        if(episodesCache==null||liveHolder==null){loadEpisodes();return;}
+        if(episodeSwitchPending||!episodesAvailable())return;
+        if(episodesCache==null){loadEpisodes();return;}
         JSONObject next=NativeLiveSession.nextEpisode(
             episodesCache,liveHolder.current());
         if(next==null){
@@ -1231,54 +1337,69 @@ public final class NativePlayerActivity extends Activity {
         }
     }
     /**
-     * Troca o título sem sair do player: o atual continua tocando até o
-     * novo ser autorizado pela lista (mesmo padrão do zapping). Ao trocar,
-     * o progresso deixa de ser publicado: o receptor do catálogo está
-     * vinculado ao título original e gravaria a posição no episódio
-     * errado; sem identidade no receptor, não gravar é o correto.
+     * Switch only after the server authorizes the actual selected episode
+     * in the current session. Publish the old title before replacing it;
+     * progress results identify the real playback item after the switch.
      */
     private void switchToItem(JSONObject item){
-        if(liveHolder==null||player==null||item==null||vodReloading)return;
+        if(liveHolder==null||liveHolder.revoked||player==null||item==null
+                ||vodReloading||episodeSwitchPending)return;
         final NativeLiveSession.Holder holder=liveHolder;
+        final JSONObject previous=holder.current();
         final int generation=++episodeGeneration;
+        episodeSwitchPending=true;refreshEpisodeActions();
         Toast.makeText(this,"Abrindo "+NativeLiveSession.episodeLabel(item)+"…",
             Toast.LENGTH_SHORT).show();
         io.submit(()->{
             try{
                 String url=holder.api.authorize(holder.session,item);
-                handler.post(()->applySwitch(holder,item,url,generation));
+                handler.post(()->applySwitch(holder,previous,item,url,generation));
             }catch(Exception e){
                 handler.post(()->{
-                    if(generation!=episodeGeneration||isFinishing())return;
+                    if(generation!=episodeGeneration||isFinishing()||liveHolder!=holder)return;
+                    episodeSwitchPending=false;refreshEpisodeActions();
                     Toast.makeText(this,"Etapa: troca de episódio. Não foi "
-                        +"possível abrir este título; o atual continua tocando.",
+                        +"possível abrir este título; o atual continua disponível.",
                         Toast.LENGTH_LONG).show();
                 });
             }
         });
     }
-    private void applySwitch(NativeLiveSession.Holder holder,JSONObject item,
+    private void applySwitch(NativeLiveSession.Holder holder,JSONObject previous,JSONObject item,
                              String url,int generation){
         if(generation!=episodeGeneration||isFinishing()||player==null
                 ||liveHolder!=holder)return;
+        if(holder.revoked||holder.current()!=previous||!NativeMediaPolicy.https(url)){
+            episodeSwitchPending=false;refreshEpisodeActions();return;
+        }
+        // Publish immediately while the holder and timeline still describe
+        // the previous title. Never attach its position to the next item.
+        publishProgress();
+        progressSwitching=true;
         if(!holder.replaceCurrent(item)){
+            progressSwitching=false;episodeSwitchPending=false;refreshEpisodeActions();
             Toast.makeText(this,"Etapa: troca de episódio. Título indisponível.",
                 Toast.LENGTH_LONG).show();
             return;
         }
-        progressDetached=true;
+        // Suppress stale callbacks while replacing the timeline; subsequent
+        // checkpoints use the new current item and independent dedup state.
+        lastSentPosition=-1;lastSentDuration=0;lastSentAt=0;lastDuration=0;
         vodRetryUsed=false;vodReloading=false;vodRejected=false;vodRetryNotBefore=0;vodTerminalDetail="";vodTerminalHttp=0;
         saved=0;failed=false;openingStarted=SystemClock.elapsedRealtime();openingShown=false;marathonHandled=false;telemetry.reset(openingStarted,"ExoPlayer","VOD");
         if(errorCard!=null)errorCard.setVisibility(View.GONE);
         cacheAuthorized(holder.index,url);
-        player.setMediaItem(MediaItem.fromUri(Uri.parse(url)));
-        player.seekTo(0);
+        hasSwitchedVod=true;
+        getIntent().putExtra("url",url).putExtra("title",item.optString("name","Reprodução"));
+        player.setMediaItem(MediaItem.fromUri(Uri.parse(fixtureMedia==null?url:fixtureMedia)),0L);
         player.setPlaybackSpeed(playbackSpeed);
+        player.prepare();
         player.setPlayWhenReady(true);
+        episodeSwitchPending=false;
         refreshHeader();
         selectedSeason=-2;
-        // Cache só continua válido se o novo título é episódio da mesma
-        // lista já consultada; filme ou outra série reconsulta a lista.
+        // Ignore any late episode list from a previous playback item.
+        episodesRequest++;episodesLoading=false;
         boolean sameSeries=false;
         if(episodesCache!=null)
             for(JSONObject episode:episodesCache)
@@ -2200,8 +2321,10 @@ public final class NativePlayerActivity extends Activity {
             @Override public void onPlaybackStateChanged(int state) {
                 // Badge stays AO VIVO/CINEMA; buffering only drives the
                 // hysteresis loading chip (no CARREGANDO/AO VIVO flicker).
-                if(state==Player.STATE_READY&&!failed&&errorCard!=null)
-                    errorCard.setVisibility(View.GONE);
+                if(state==Player.STATE_READY){
+                    progressSwitching=false;
+                    if(!failed&&errorCard!=null)errorCard.setVisibility(View.GONE);
+                }
                 if(alternate==null)telemetry.state(SystemClock.elapsedRealtime(),state==Player.STATE_BUFFERING&&player.getPlayWhenReady(),player.isPlaying());
                 if(state==Player.STATE_ENDED&&live&&alternate==null&&!recovering&&!failed&&fixtureMedia==null&&liveHolder!=null){recoverLive(NativeRecoveryPolicy.Fault.NETWORK,0,false,"SOURCE_ENDED",0);return;}
                 if(state==Player.STATE_ENDED&&!live&&!marathonHandled&&preferences.marathon()&&episodesCache!=null&&liveHolder!=null){
@@ -2324,7 +2447,7 @@ public final class NativePlayerActivity extends Activity {
     private void release() {
         if(trackPanel!=null){trackPanel.setOnDismissListener(null);trackPanel.dismiss();trackPanel=null;}
         handler.removeCallbacks(checkpoint);engineEpoch++;recovering=false;closeAlternate(()->{});
-        zapGeneration++;if(!live){episodeGeneration++;vodReloading=false;}
+        zapGeneration++;if(!live){episodeGeneration++;episodeSwitchPending=false;vodReloading=false;}
         if(playerPresence!=null)playerPresence.stop();
         if (player != null) {
             publishProgress();
@@ -2332,31 +2455,35 @@ public final class NativePlayerActivity extends Activity {
             player.release();
             player = null;
         }
+        progressSwitching=false;
     }
 
     private void publishProgress() {
-        // Após trocar de episódio/relacionado dentro do player, o
-        // receptor do catálogo ainda aponta para o título original:
-        // publicar gravaria esta posição no título errado.
-        if (player == null || live || progressDetached) return;
-        long duration = player.getDuration();
-        if (!NativeMediaPolicy.validProgress(live, player.isCurrentMediaItemSeekable(), duration)) return;
-        saved = NativeMediaPolicy.position(player.getCurrentPosition(), duration);
-        lastDuration = duration;
-        // Activity result has only authorized playback position, never URL,
-        // token or any provider credentials.
-        Intent result = new Intent().putExtra("position_ms", saved)
-            .putExtra("duration_ms", lastDuration);
-        setResult(Activity.RESULT_OK, result);
-        long now = SystemClock.elapsedRealtime();
-        if (progressReceiver != null && (saved != lastSentPosition
-                || lastDuration != lastSentDuration || now - lastSentAt >= 1000L)) {
-            lastSentPosition = saved; lastSentDuration = lastDuration; lastSentAt = now;
-            Bundle progress = new Bundle();
-            progress.putLong("position_ms", saved);
-            progress.putLong("duration_ms", lastDuration);
-            try { progressReceiver.send(Activity.RESULT_OK, progress); }
-            catch (RuntimeException ignored) {}
+        if(player==null||live||progressSwitching||liveHolder!=null&&liveHolder.revoked)return;
+        long duration=player.getDuration();
+        if(!NativeMediaPolicy.validProgress(live,player.isCurrentMediaItemSeekable(),duration))return;
+        JSONObject actual=liveHolder==null?null:NativeLiveSession.progressItem(liveHolder.session,liveHolder.current());
+        // Process-local holder may be absent after process recreation:
+        // the original receiver identity is the only permitted fallback.
+        // If a holder exists but cannot produce a canonical identity, fail closed.
+        if(liveHolder!=null&&actual==null)return;
+        saved=NativeMediaPolicy.position(player.getCurrentPosition(),duration);
+        lastDuration=duration;
+        long sequence=++progressSequence;
+        Intent result=new Intent().putExtra("position_ms",saved)
+            .putExtra("duration_ms",lastDuration).putExtra("progress_sequence",sequence);
+        if(actual!=null)result.putExtra("playing_item",actual.toString());
+        setResult(Activity.RESULT_OK,result);
+        long now=SystemClock.elapsedRealtime();
+        if(progressReceiver!=null&&(saved!=lastSentPosition||lastDuration!=lastSentDuration||now-lastSentAt>=1000L)){
+            lastSentPosition=saved;lastSentDuration=lastDuration;lastSentAt=now;
+            Bundle progress=new Bundle();
+            progress.putLong("position_ms",saved);
+            progress.putLong("duration_ms",lastDuration);
+            progress.putLong("progress_sequence",sequence);
+            if(actual!=null)progress.putString("playing_item",actual.toString());
+            try{progressReceiver.send(Activity.RESULT_OK,progress);}
+            catch(RuntimeException ignored){}
         }
     }
 
@@ -2463,7 +2590,14 @@ public final class NativePlayerActivity extends Activity {
                                     ||code==KeyEvent.KEYCODE_ENTER))togglePlay();
                             else{
                                 showOsd();
-                                if(tv){if(playButton!=null)playButton.requestFocus();else if(guideButton!=null)guideButton.requestFocus();}
+                                if(tv){
+                                    if(code==KeyEvent.KEYCODE_DPAD_UP&&episodeActionPanel!=null
+                                        &&episodeActionPanel.getVisibility()==View.VISIBLE){
+                                        if(nextEpisodeButton.getVisibility()==View.VISIBLE)nextEpisodeButton.requestFocus();
+                                        else if(skipOpeningButton.getVisibility()==View.VISIBLE)skipOpeningButton.requestFocus();
+                                    }else if(playButton!=null)playButton.requestFocus();
+                                    else if(guideButton!=null)guideButton.requestFocus();
+                                }
                                 if(!live&&(code==KeyEvent.KEYCODE_DPAD_LEFT
                                         ||code==KeyEvent.KEYCODE_DPAD_RIGHT))
                                     seek(code==KeyEvent.KEYCODE_DPAD_RIGHT,repeats);
@@ -2496,6 +2630,8 @@ public final class NativePlayerActivity extends Activity {
         }
         out.putLong("position", saved);
         out.putLong("duration", lastDuration);
+        out.putLong("progress_sequence",progressSequence);
+        out.putBoolean("switched_vod",hasSwitchedVod);
         out.putBoolean("resume_play",
             foreground && player != null ? playingRequested() : resumePlay);
         out.putBoolean("fill_screen", fillScreen);

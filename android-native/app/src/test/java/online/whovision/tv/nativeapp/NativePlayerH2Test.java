@@ -162,6 +162,32 @@ public class NativePlayerH2Test {
         assertEquals("series", rows.optJSONObject(1).optString("kind"));
     }
 
+    @Test public void nextRejectsDuplicateForeignAndUnknownOrderRows() throws Exception {
+        JSONObject current=json("{\"kind\":\"episode\",\"id\":\"12\",\"category\":\"2\",\"series_id\":\"8\",\"season\":1,\"episode\":2}");
+        JSONObject duplicate=json("{\"kind\":\"episode\",\"id\":\"99\",\"series_id\":\"8\",\"season\":1,\"episode\":2}");
+        JSONObject foreign=json("{\"kind\":\"episode\",\"id\":\"12\",\"series_id\":\"9\",\"season\":1,\"episode\":2}");
+        JSONObject next=json("{\"kind\":\"episode\",\"id\":\"21\",\"series_id\":\"8\",\"season\":2,\"episode\":1}");
+        List<JSONObject> rows=NativeLiveSession.sortedEpisodes(new JSONArray()
+            .put(current).put(duplicate).put(current).put(foreign).put(next)
+            .put(json("{\"kind\":\"episode\",\"id\":\"999\",\"series_id\":\"8\"}")),current);
+        assertFalse(NativeLiveSession.sameEpisode(duplicate,current));
+        assertFalse(NativeLiveSession.sameEpisode(foreign,current));
+        assertEquals("21",NativeLiveSession.nextEpisode(rows,current).optString("id"));
+        assertNull(NativeLiveSession.nextEpisode(rows,next));
+    }
+
+    @Test public void progressSnapshotOnlyContainsAuthorizedCanonicalIdentityAndSafeDisplayFields() throws Exception {
+        JSONObject item=json("{\"kind\":\"episode\",\"seq\":42,\"name\":\"Episode fixture\",\"season\":2,\"episode\":4,\"token\":\"secret\",\"url\":\"https://provider.example/private\",\"thumb\":\"https://provider.example/secret?password=x\"}");
+        JSONObject copy=NativeLiveSession.progressItem(session("m3u"),item);
+        assertNotNull(copy);
+        assertEquals(42,copy.getInt("seq"));
+        assertEquals(4,copy.getInt("episode"));
+        assertFalse(copy.has("token"));
+        assertFalse(copy.has("url"));
+        assertFalse(copy.has("thumb"));
+        assertNull(NativeLiveSession.progressItem(session("m3u"),json("{\"kind\":\"episode\",\"name\":\"missing seq\"}")));
+    }
+
     @Test public void relatedOnlyFromRealPayloadRows() throws Exception {
         // Current catalogue payload: no related field -> empty, no button.
         assertTrue(NativeLiveSession.relatedItems(

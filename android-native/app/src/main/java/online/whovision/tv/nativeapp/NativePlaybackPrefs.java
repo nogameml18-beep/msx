@@ -29,6 +29,11 @@ final class NativePlaybackPrefs {
         String memory=key+"liveSuccess|"+playlist+"|"+NativeRecoveryPolicy.normalize(sourceFormat);
         return System.currentTimeMillis()-p.getLong(memory+"|at",0)<86400000L?p.getString(memory,""):"";
     }
+    int skipOpeningSeconds(){
+        try{return NativeEpisodeActions.manualSeconds(Integer.parseInt(get("skipOpening","60")));}
+        catch(NumberFormatException invalid){return 60;}
+    }
+    void setSkipOpeningSeconds(int seconds){set("skipOpening",String.valueOf(NativeEpisodeActions.manualSeconds(seconds)));}
     boolean marathon(){return enabled("marathon");}
     String buffer(){return get("buffer","normal");}
     String liveMode(){return get("liveMode","auto");}
