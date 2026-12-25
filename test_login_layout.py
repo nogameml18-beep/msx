@@ -21,6 +21,14 @@ class LoginLayoutTests(unittest.TestCase):
             self.assertIn("scrollbar-width:none", html, name)
             self.assertIn("viewport-fit=cover", html, name)
             self.assertIn("-webkit-tap-highlight-color:transparent", html, name)
+            # Centralizado sem arrasto lateral: margens de irmão da
+            # entrada horizontal antiga zeradas e largura travada.
+            self.assertIn("#activation.entry>*{", html, name)
+            self.assertIn("#activation .entryGrid>*{", html, name)
+            self.assertIn("margin-left:0!important", html, name)
+            self.assertIn("overflow-x:clip", html, name)
+            self.assertIn("touch-action:pan-y", html, name)
+            self.assertIn("overscroll-behavior-x:none", html, name)
             self.assertIn("prefers-reduced-motion", html, name)
             self.assertNotIn("teste grátis por 7 dias", html.lower(), name)
         self.assertNotIn(login_layout.MARKER,
@@ -64,11 +72,15 @@ class LoginLayoutTests(unittest.TestCase):
                 executable_path=os.getenv("WV_CHROMIUM_PATH") or None)
             try:
                 for name, viewport, ua in (
+                        ("retrato320", {"width": 320, "height": 700}, None),
                         ("retrato", {"width": 390, "height": 844}, None),
+                        ("retrato430", {"width": 430, "height": 932}, None),
                         ("paisagem", {"width": 844, "height": 390}, None),
                         ("tv", {"width": 1280, "height": 720},
                          "Mozilla/5.0 (SMART-TV; Linux; Tizen 6.0) Chrome/87.0")):
-                    context = browser.new_context(viewport=viewport, user_agent=ua)
+                    context = browser.new_context(
+                        viewport=viewport, user_agent=ua,
+                        has_touch=name != "tv")
                     page = context.new_page()
                     page.route("**/*", serve)
                     page.add_init_script(
@@ -117,12 +129,39 @@ class LoginLayoutTests(unittest.TestCase):
                             "e=>e.scrollWidth<=e.clientWidth+1"), selector)
                     self.assertTrue(page.evaluate(
                         "document.documentElement.scrollWidth <= innerWidth + 1"))
+                    self.assertTrue(page.evaluate(
+                        "document.body.scrollWidth <= innerWidth + 1"))
+                    # Sem pan lateral: tentar rolar para o lado não desloca.
+                    self.assertEqual(page.evaluate(
+                        "() => {window.scrollTo(200, 0); return window.scrollX}"),
+                        0)
+                    # Cards centralizados: margens esquerda/direita iguais.
+                    geo = page.evaluate("""() => {
+                      const r = s => document.querySelector(s)
+                        .getBoundingClientRect();
+                      const grid = r('.entryGrid'), left = r('.entryLogin'),
+                            right = r('.entryRight');
+                      return {inner: innerWidth, gridX: grid.x,
+                              gridRight: innerWidth - grid.right,
+                              leftX: left.x, rightRight: innerWidth - right.right,
+                              centerOff: Math.abs((grid.x + grid.right) / 2
+                                                  - innerWidth / 2)};
+                    }""")
+                    self.assertLessEqual(
+                        abs(geo["gridX"] - geo["gridRight"]), 1, geo)
+                    self.assertLessEqual(geo["centerOff"], 1, geo)
+                    if name.startswith("retrato"):
+                        self.assertLessEqual(
+                            abs(geo["leftX"] - geo["rightRight"]), 1, geo)
+                        self.assertEqual(page.evaluate(
+                            "getComputedStyle(document.body).touchAction"),
+                            "pan-y")
                     boxes = page.evaluate("""() => {
                       const box = s => {const r=document.querySelector(s)
                         .getBoundingClientRect(); return [r.x,r.y,r.width,r.height]};
                       return {left:box('.entryLogin'),right:box('.entryRight')};
                     }""")
-                    if name == "retrato":
+                    if name.startswith("retrato"):
                         self.assertLess(boxes["left"][1], boxes["right"][1])
                     else:
                         self.assertLess(boxes["left"][0], boxes["right"][0])
