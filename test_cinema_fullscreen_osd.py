@@ -56,7 +56,7 @@ class BundleTests(unittest.TestCase):
             self.assertIn(name, runtime)
         # Lock depois do fullscreen (promise/fullscreenchange),
         # bridge nativa tentada e fallback CSS em retrato.
-        self.assertIn('p.then(lockLandscape', runtime)
+        self.assertIn('nativeLandscape=true;lockLandscape()', runtime)
         self.assertIn("screen.orientation.lock('landscape')", runtime)
         self.assertIn('setOrientation', runtime)
         self.assertIn('wvFsLandscape', cinema_fullscreen_osd.STYLE)

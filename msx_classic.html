@@ -5740,6 +5740,53 @@ body.wvPhoneDevice #play.cinemaIdle.wvOsdTouch .premiumTransport{
 body.wvPhoneDevice #play.cinemaIdle.wvOsdTouch .wvLiveFullBack{
  pointer-events:auto}
 body.wvPhoneDevice #play.wvLiveMode .wvLiveHints{display:none}
+/* ===== VOD (filmes/series) paisagem no celular =====
+   Assistir abre horizontal igual ao Ao Vivo: mesmo overlay
+   girado/fullscreen nativo (wvVodFull), controles VOD dentro
+   da area segura, sem letterbox vertical. */
+body.wvPhoneDevice #play.wvVodFull .player{
+ height:100%;position:relative;overflow:hidden;background:#000}
+body.wvPhoneDevice #play.wvVodFull #video{
+ width:100%;height:100%;max-height:none;object-fit:contain;
+ display:block;background:#000}
+body.wvPhoneDevice #play.wvVodFull .playerbar{
+ position:absolute;top:0;left:0;right:0;margin:0;z-index:4;
+ display:flex;align-items:center;flex-wrap:nowrap;gap:8px;
+ padding:10px calc(16px + env(safe-area-inset-right,0px)) 26px
+  calc(16px + env(safe-area-inset-left,0px));
+ background:linear-gradient(180deg,rgba(7,8,11,.88),transparent)}
+body.wvPhoneDevice #play.wvVodFull .playerbar h2{
+ flex:1 1 auto;min-width:0;font-size:19px;line-height:1.15;margin:0;
+ white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+body.wvPhoneDevice #play.wvVodFull .playerbar button{
+ flex:0 0 auto;min-height:42px}
+body.wvPhoneDevice #play.wvVodFull #cinemaToggle,
+body.wvPhoneDevice #play.wvVodFull .sleepLabel{display:none!important}
+body.wvPhoneDevice #play.wvVodFull .premiumTransport{
+ position:absolute;bottom:0;left:0;right:0;z-index:4;
+ padding:26px calc(16px + env(safe-area-inset-right,0px))
+  calc(8px + env(safe-area-inset-bottom,0px))
+  calc(16px + env(safe-area-inset-left,0px));
+ background:linear-gradient(0deg,rgba(7,8,11,.92),transparent)}
+body.wvPhoneDevice #play.wvVodFull .transportButtons{
+ display:flex;justify-content:center;flex-wrap:nowrap;gap:14px}
+body.wvPhoneDevice #play.wvVodFull #playMsg{
+ position:absolute;left:16px;right:16px;bottom:128px;z-index:5;
+ margin:0;text-align:center}
+body.wvPhoneDevice #play.wvVodFull #playRetry{
+ position:absolute;left:50%;bottom:168px;z-index:5;
+ transform:translateX(-50%);min-height:44px}
+/* Overlay girado: eixos locais trocados (esquerda local = topo
+   fisico/status, direita local = rodape fisico/home indicator,
+   topo local = direita fisica). */
+body.wvPhoneDevice #play.wvVodFull.wvFsLandscape .playerbar{
+ padding-top:calc(10px + env(safe-area-inset-right,0px));
+ padding-left:calc(16px + env(safe-area-inset-top,0px));
+ padding-right:calc(16px + env(safe-area-inset-bottom,0px))}
+body.wvPhoneDevice #play.wvVodFull.wvFsLandscape .premiumTransport{
+ padding-left:calc(16px + env(safe-area-inset-top,0px));
+ padding-right:calc(16px + env(safe-area-inset-bottom,0px));
+ padding-bottom:calc(8px + env(safe-area-inset-left,0px))}
 /* ===== Home mobile: cartazes 2:3 sem numeral gigante, nomes de duas linhas ===== */
 @media(max-width:900px) and (orientation:portrait) and (pointer:coarse){
  body.wvHome.wv-mobile-portrait #catalog #content .wvHomeView .homeRankings .rankRail{
@@ -19892,7 +19939,8 @@ function wvCatCacheWrite(key,data){
     Em retrato o fullscreen e overlay girado fora do nativo; o
     nativo so entra em paisagem real (ai nao precisa girar). */
  var fullWanted=false,nativeLandscape=false,suppressExit=false,
-     nativeTried=false,nativeWindowActive=false;
+     nativeTried=false,nativeWindowActive=false,
+     vodFull=false,vodSuppressed=false;
  function setNativeWindow(active){
   var api=window.WhoVisionNative;
   if(!api||typeof api.setLiveFullscreen!=='function')return false;
@@ -19937,7 +19985,8 @@ function wvCatCacheWrite(key,data){
   if(!req){lockLandscape();return}
   try{
    var p=req.call(root,{navigationUI:'hide'});
-   if(p&&p.then)p.then(lockLandscape,function(){lockLandscape()});
+   if(p&&p.then)p.then(function(){nativeLandscape=true;lockLandscape()},
+    function(){lockLandscape()});
    else setTimeout(lockLandscape,300);
   }catch(e){
    try{
@@ -19965,6 +20014,8 @@ function wvCatCacheWrite(key,data){
   if(!phone())return;
   fullWanted=true;nativeLandscape=false;suppressExit=false;
   nativeTried=false;
+  if(vodPlayback()){vodFull=true;
+   var vr=play();if(vr)vr.classList.add('wvVodFull')}
   nativeWindowActive=setNativeWindow(true);
   var root=play();
   document.body.classList.add('wvFsActive');
@@ -19982,6 +20033,9 @@ function wvCatCacheWrite(key,data){
  window.wvMobileExitFull=function(){
   fullWanted=false;nativeLandscape=false;suppressExit=false;
   nativeTried=false;
+  if(vodFull&&vodPlayback())vodSuppressed=true;
+  vodFull=false;
+  var vr2=play();if(vr2)vr2.classList.remove('wvVodFull');
   clearTimeout(osdTimer);hideOsd();
   var root=play();
   if(root)root.classList.remove(
@@ -20028,8 +20082,15 @@ function wvCatCacheWrite(key,data){
     'wvFsLandscape','wvFsFill','wvFsTarget','wvPanelOpen');
    document.body.classList.remove('wvFsActive');
    unlockOrientation();
-   var back=document.querySelector('#play .wvLiveFullBack');
-   if(back)back.click();
+   if(vodFull){
+    /* Gesto do sistema saiu do fullscreen do filme: fica em
+       retrato sem o watcher girar de novo; voltar fecha. */
+    vodFull=false;vodSuppressed=true;
+    if(root)root.classList.remove('wvVodFull');
+   }else{
+    var back=document.querySelector('#play .wvLiveFullBack');
+    if(back)back.click();
+   }
   }else{
    nativeLandscape=false;settleLandscape();
   }
@@ -20040,6 +20101,41 @@ function wvCatCacheWrite(key,data){
  window.addEventListener('pagehide',function(){
   if(nativeWindowActive){setNativeWindow(false);nativeWindowActive=false}
  });
+ /* ===== VOD paisagem: Assistir abre horizontal =====
+    Filme/serie nao chamava wvMobileEnterFull (so o Ao Vivo
+    promovia): ficava vertical letterbox. Watcher gira assim
+    que #play abre fora do Ao Vivo/preview e desfaz ao fechar,
+    voltando ao retrato sem travar. */
+ function vodPlayback(){
+  var root=play();
+  return !!(root&&!root.classList.contains('hidden')&&
+   !root.classList.contains('wvLiveMode')&&
+   !root.classList.contains('wvLiveDocked'));
+ }
+ function vodWatch(){
+  if(!phone())return;
+  var root=play();if(!root)return;
+  if(vodPlayback()){
+   if(!vodFull&&!vodSuppressed&&!fullWanted)
+    window.wvMobileEnterFull();
+  }else{
+   vodSuppressed=false;
+   if(vodFull){
+    vodFull=false;root.classList.remove('wvVodFull');
+    /* Ao Vivo assumiu a tela cheia: nao desfaz o giro dele. */
+    if(!root.classList.contains('wvLiveMode')&&fullWanted)
+     window.wvMobileExitFull();
+   }
+  }
+ }
+ try{
+  if(typeof MutationObserver==='function'){
+   var vodRoot=play();
+   if(vodRoot)new MutationObserver(vodWatch).observe(vodRoot,
+    {attributes:true,attributeFilter:['class']});
+  }
+ }catch(e){}
+ setInterval(vodWatch,300);
  // Safety: if playback was stopped by another route, restore system bars.
  setInterval(function(){
   if(nativeWindowActive&&fullWanted){
