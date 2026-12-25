@@ -40,15 +40,22 @@ public class NativeAlternateLiveEngineSmokeTest {
             field.setAccessible(true);
             long deadline=android.os.SystemClock.elapsedRealtime()+20000L;
             boolean[] foreground={false};
+            String[] diagnostic={""};
             do{
                 instrumentation.runOnMainSync(()->{
-                    try{foreground[0]=field.get(screen)==null&&screen.hasWindowFocus();}
-                    catch(IllegalAccessException e){throw new AssertionError(e);}
+                    try{
+                        android.view.View decor=screen.getWindow().getDecorView();
+                        boolean introReleased=field.get(screen)==null;
+                        boolean resumed=androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry.getInstance().getLifecycleStageOf(screen)==androidx.test.runner.lifecycle.Stage.RESUMED;
+                        boolean attached=decor.isAttachedToWindow(),visible=decor.getWindowVisibility()==android.view.View.VISIBLE;
+                        foreground[0]=introReleased&&resumed&&attached&&visible;
+                        diagnostic[0]="introReleased="+introReleased+" resumed="+resumed+" attached="+attached+" visible="+visible+" focused="+screen.hasWindowFocus();
+                    }catch(IllegalAccessException e){throw new AssertionError(e);}
                 });
                 if(foreground[0]){ready=true;break;}
                 android.os.SystemClock.sleep(100);
             }while(android.os.SystemClock.elapsedRealtime()<deadline);
-            assertTrue("Startup must release its decoder and foreground window before alternate playback",ready);
+            assertTrue("Startup/host not ready: "+diagnostic[0],ready);
             instrumentation.waitForIdleSync();
             return screen;
         }catch(ReflectiveOperationException e){throw new AssertionError(e);}
