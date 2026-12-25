@@ -61,4 +61,57 @@ class GroupedVodTests(unittest.TestCase):
             except Pending:time.sleep(.02)
         else:self.fail('background index did not publish')
         with self.store.connect() as db:self.assertTrue(db.execute("SELECT 1 FROM catalog_vod_group_optin WHERE owner='legacy'").fetchone())
+
+    def test_xtream_staged_index_and_bounded_episode_sources(self):
+        import contextlib,sqlite3
+        from test_xtream_sync import Fixture
+        from xtream_sync import lookup_snapshot,lookup_summary,migrate_snapshot,save_snapshot
+        from vod_grouped_index import xtream_indexed,xtream_work_sources,xtream_grouped_episodes,xtream_episode_variants
+        f=Fixture()
+        for action in ('get_vod_streams','get_series'):
+            for row,label in zip(f.answers[(action,'')],('HD','FHD','L')):
+                row['name']='Filme (2003) ['+label+']' if action=='get_vod_streams' else 'Série (2020) ['+label+']'
+        with sqlite3.connect(':memory:') as db:
+            db.execute('CREATE TABLE direct_playlists(owner,revision,source)')
+            db.execute('CREATE TABLE catalog_vod_group_optin(owner PRIMARY KEY)')
+            db.execute("INSERT INTO catalog_vod_group_optin VALUES ('owner')")
+            migrate_snapshot(db);db.commit()
+            @contextlib.contextmanager
+            def connect():
+                with db:yield db
+            staged=f.run(db=db,owner='owner',revision='r1')
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM xtream_vod_group_ready').fetchone()[0],2)
+            save_snapshot(db,'owner','r1',staged)
+            db.execute("INSERT INTO direct_playlists VALUES ('owner','r1','protected')");db.commit()
+            direct=f.adapter
+            direct.snapshot_lookup=lambda owner,rev,action,params:lookup_snapshot(connect,owner,rev,action,params)
+            direct.snapshot_summary=lambda owner,rev:lookup_summary(connect,owner,rev)
+            before=list(f.calls)
+            response=direct.vod_browse('owner','r1',f.source,'movie',vod_groups=True)
+            self.assertEqual((response['total'],response['catalog_total'],response['vod_groups']),(1,1,True))
+            self.assertEqual([c['count'] for c in response['categories']],[1,1])
+            self.assertEqual(direct.vod_browse('owner','r1',f.source,'movie',vod_groups=True,query='FHD')['total'],1)
+            self.assertEqual(direct.vod_browse('owner','r1',f.source,'movie')['total'],3)
+            index=xtream_indexed(direct,'owner','r1','movie');names={'1':'One','2':'Two'}
+            page=xtream_work_sources(index,names,'1','1',limit=1)
+            self.assertEqual(page['anchor']['id'],'1');self.assertEqual(page['next'],1)
+            self.assertEqual({r['id'] for r in xtream_work_sources(index,names,'2','3')['items']},{'1','2','3'})
+            self.assertEqual(f.calls,before)
+            real_cached=direct._cached;calls=[]
+            def cached(owner,revision,source,action,**params):
+                if action=='get_series_info':
+                    ident=int(params['series_id']);calls.append(ident)
+                    return {'info':{'name':'Série'},'episodes':{'1':[{'id':str(ident*10+1),'episode_num':1,'title':'Piloto [HD]'},{'id':str(ident*10+2),'episode_num':2,'title':'Segundo'}],
+                        '2':[{'id':str(ident*10+3),'episode_num':1,'title':'Continuação'}]}}
+                return real_cached(owner,revision,source,action,**params)
+            direct._cached=cached
+            eps=xtream_grouped_episodes(direct,'owner','r1',f.source,'1','1')
+            self.assertEqual([(e['season'],e['episode'],e['variants_count']) for e in eps],[('1','1',3),('1','2',3),('2','1',3)])
+            ep=xtream_episode_variants(direct,'owner','r1',f.source,'2','3','31')
+            self.assertEqual(ep['anchor']['series_id'],'3');self.assertEqual({r['id'] for r in ep['items']},{'11','21','31'})
+            self.assertEqual(ep['episode_key'],eps[0]['episode_key'])
+            self.assertNotIn('token',json.dumps(ep));self.assertNotIn('http',json.dumps(ep));self.assertEqual(set(calls),{1,2,3})
+            db.execute("DELETE FROM direct_playlists WHERE owner='owner'")
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM xtream_vod_group_members').fetchone()[0],0)
+
 if __name__=='__main__':unittest.main()

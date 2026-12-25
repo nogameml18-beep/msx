@@ -282,3 +282,220 @@ def annotate_home(store,owner,revision,items):
             if row['kind']=='movie':item['variants_count']=db.execute("SELECT COUNT(*) FROM catalog_vod_group_members WHERE version=? AND kind='movie' AND work=? AND adult=0",(key,row['work'])).fetchone()[0]
             out.append(item)
         return out
+
+
+def xtream_schema(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS xtream_vod_group_members(
+      collection INTEGER NOT NULL,kind TEXT NOT NULL,category TEXT NOT NULL,ident TEXT NOT NULL,pos INTEGER NOT NULL,
+      base TEXT NOT NULL,strong TEXT NOT NULL,tmdb TEXT NOT NULL,imdb TEXT NOT NULL,provider TEXT NOT NULL,
+      known_year INTEGER NOT NULL,tagged INTEGER NOT NULL,title TEXT NOT NULL,year TEXT NOT NULL,adult INTEGER NOT NULL,
+      quality TEXT NOT NULL,audio TEXT NOT NULL,subtitles TEXT NOT NULL,added INTEGER NOT NULL,rating REAL NOT NULL,duration_ms INTEGER NOT NULL,
+      work TEXT NOT NULL DEFAULT '',PRIMARY KEY(collection,kind,category,ident)) WITHOUT ROWID""")
+    db.execute("CREATE INDEX IF NOT EXISTS xtream_vod_work ON xtream_vod_group_members(collection,kind,work,adult,category,ident)")
+    db.execute("CREATE INDEX IF NOT EXISTS xtream_vod_base ON xtream_vod_group_members(collection,kind,base)")
+    db.execute("CREATE INDEX IF NOT EXISTS xtream_vod_category ON xtream_vod_group_members(collection,kind,category,adult,work)")
+    db.execute("CREATE TABLE IF NOT EXISTS xtream_vod_group_ready(collection INTEGER NOT NULL,kind TEXT NOT NULL,PRIMARY KEY(collection,kind)) WITHOUT ROWID")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS xtream_clear_vod_groups AFTER DELETE ON xtream_collections BEGIN
+       DELETE FROM xtream_vod_group_members WHERE collection=OLD.id;DELETE FROM xtream_vod_group_ready WHERE collection=OLD.id;END""")
+
+def xtream_indexed(direct,owner,revision,kind):
+    from xtream_index import IndexedRows
+    from xtream_direct import KINDS
+    if not direct.snapshot_lookup or not direct.snapshot_summary or not direct.snapshot_summary(owner,revision):return None
+    data=direct.snapshot_lookup(owner,revision,KINDS[kind][1],{})
+    return data[1] if data and isinstance(data[1],IndexedRows) else None
+
+def xt_ready(db,collection,kind):
+    return db.execute('SELECT 1 FROM xtream_vod_group_ready WHERE collection=? AND kind=?',(collection,kind)).fetchone() is not None
+
+def xt_build(db,collection,kind,names,check,guard=None):
+    from xtream_direct import SAFE_EXT
+    with db:
+        db.execute('BEGIN IMMEDIATE');check(db)
+        if xt_ready(db,collection,kind):return
+        db.execute('DELETE FROM xtream_vod_group_members WHERE collection=? AND kind=?',(collection,kind))
+    cat='';pos=-1
+    while True:
+        with db:
+            db.execute('BEGIN IMMEDIATE');check(db)
+            if xt_ready(db,collection,kind):return
+            if guard:guard(db=db)
+            rows=db.execute("""SELECT category,ident,pos,payload,added,rating,visibility FROM xtream_entries
+              WHERE collection=? AND kind=? AND (category,pos)>(?,?) ORDER BY category,pos LIMIT 1000""",(collection,kind,cat,pos)).fetchall()
+            if not rows:
+                db.execute('CREATE TEMP TABLE wv_xt_clusters(base TEXT PRIMARY KEY,tmdbs INTEGER,imdbs INTEGER,strengths INTEGER,only_id TEXT,undifferentiated INTEGER,labelled INTEGER) WITHOUT ROWID')
+                db.execute("""INSERT INTO wv_xt_clusters SELECT base,COUNT(DISTINCT NULLIF(tmdb,'')),COUNT(DISTINCT NULLIF(imdb,'')),
+                  COUNT(DISTINCT NULLIF(strong,'')),MIN(NULLIF(strong,'')),COUNT(DISTINCT CASE WHEN tagged=0 AND strong='' THEN ident END),MAX(tagged)
+                  FROM xtream_vod_group_members WHERE collection=? AND kind=? GROUP BY base""",(collection,kind))
+                db.execute("""UPDATE xtream_vod_group_members AS m SET work=(SELECT CASE
+                  WHEN c.tmdbs>1 OR c.imdbs>1 OR c.strengths>1 THEN CASE WHEN m.strong<>'' THEN m.base||'|'||m.strong||'|'||m.tmdb||'|'||m.imdb ELSE m.base||'|seq:'||m.ident END
+                  WHEN m.strong<>'' THEN m.base||'|'||m.strong
+                  WHEN c.only_id IS NOT NULL AND m.known_year=1 AND c.labelled=1 AND c.undifferentiated<=1 THEN m.base||'|'||c.only_id
+                  WHEN m.known_year=1 AND c.labelled=1 AND c.undifferentiated<=1 THEN m.base
+                  ELSE m.base||'|seq:'||m.ident END FROM wv_xt_clusters c WHERE c.base=m.base)
+                  WHERE collection=? AND kind=?""",(collection,kind))
+                db.execute('DROP TABLE wv_xt_clusters')
+                if guard:guard(db=db)
+                db.execute('INSERT INTO xtream_vod_group_ready VALUES (?,?)',(collection,kind))
+                return
+            entries=[]
+            for category,ident,rowpos,payload,added,rating,visibility in rows:
+                if not visibility or category not in names:continue
+                raw=json.loads(payload)
+                if kind=='movie' and not SAFE_EXT.fullmatch(str(raw.get('container_extension') or 'mp4')):continue
+                fields=dict(raw);fields.pop('series_id',None) # physical Xtream source id is not canonical work id
+                if visibility==2:fields['is_adult']=True
+                values=describe(kind,raw.get('name') or 'Sem título',names.get(str(raw.get('category_id')),names[category]),fields,ident)
+                entries.append((collection,kind,category,ident,rowpos,*values[:13],added,rating,values[-1]))
+            db.executemany('INSERT INTO xtream_vod_group_members VALUES ('+','.join('?'*21)+",'')",entries)
+            cat,_,pos,*_=rows[-1]
+            if guard:guard(db=db)
+
+def xt_build_stage(stage,pages):
+    if stage.private:return
+    db=stage.db
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='catalog_vod_group_optin'").fetchone():return
+    if not db.execute('SELECT 1 FROM catalog_vod_group_optin WHERE owner=?',(stage.owner,)).fetchone():return
+    from xtream_direct import KINDS
+    def check(db):
+        if not db.execute('SELECT 1 FROM xtream_collections WHERE id=? AND owner=? AND revision=?',(stage.id,stage.owner,stage.revision)).fetchone():raise ValueError('Lista alterada')
+    for kind in ('movie','series'):
+        names={str(row['category_id']):str(row['category_name']) for row in json.loads(pages.get((KINDS[kind][0],()),b'[]'))}
+        xt_build(db,stage.id,kind,names,check,stage.guard)
+
+def xt_scope(index,names,guard=None):
+    with index.reader() as db:
+        if xt_ready(db,index.collection,index.kind):return index.reader()
+    identity=(index.owner,index.revision,index.kind,'xtream')
+    with _LOCK:
+        if not _ACTIVE and _RETRY.get(identity,0)<=time.monotonic():
+            _ACTIVE.add(identity)
+            def worker():
+                try:
+                    with index.connect() as db:
+                        def check(db):
+                            if not db.execute("""SELECT 1 FROM xtream_collections c JOIN direct_playlists d USING(owner,revision)
+                                 JOIN xtream_sync_meta m USING(owner,revision) WHERE c.owner=? AND c.revision=? AND c.id=?""",(index.owner,index.revision,index.collection)).fetchone():raise ValueError('Lista alterada')
+                        with db:
+                            check(db)
+                            if db.execute("SELECT 1 FROM sqlite_master WHERE name='catalog_vod_group_optin'").fetchone():
+                                db.execute('INSERT OR IGNORE INTO catalog_vod_group_optin VALUES (?)',(index.owner,))
+                        xt_build(db,index.collection,index.kind,names,check,guard)
+                except Exception:
+                    with _LOCK:_RETRY.clear();_RETRY[identity]=time.monotonic()+30
+                finally:
+                    with _LOCK:_ACTIVE.discard(identity)
+            threading.Thread(target=worker,daemon=True,name='xtream-vod-retrofit').start()
+    raise Pending('Preparando versões do catálogo')
+
+def xt_ref(index,row):
+    out={'kind':index.kind,'id':row['ident'],'category':row['category'],'name':row['title'],
+         'work_key':h('wv-vod-work-v1',index.owner,row['work'],index.collection if '|seq:' in row['work'] else None),'adult':bool(row['adult']),'alignment':'unknown'}
+    for field,value in [('year',row['year']),('variant_quality',row['quality']),('variant_audio',row['audio']),('variant_subtitles',row['subtitles']),('duration_ms',row['duration_ms'])]:
+        if value:out[field]=value
+    return out
+
+def xtream_browse(index,names,make_row,category,order,terms,offset,limit,recent_only,parental_filter,relay_art,now,release_year=None,guard=None):
+    if category is not None and category not in names:raise ValueError('Categoria não autorizada')
+    with xt_scope(index,names,guard) as db:
+        family=' AND adult=0' if parental_filter else ''
+        base=[index.collection,index.kind];where='collection=? AND kind=?'+family
+        counts=dict(db.execute('SELECT category,COUNT(DISTINCT work) FROM xtream_vod_group_members WHERE '+where+' GROUP BY category',base))
+        groups=[dict(id=k,name=v,count=counts.get(k,0)) for k,v in names.items() if not parental_filter or not adult_category(v)]
+        catalog_total=db.execute('SELECT COUNT(DISTINCT work) FROM xtream_vod_group_members WHERE '+where,base).fetchone()[0]
+        recent=db.execute('SELECT COUNT(DISTINCT work) FROM xtream_vod_group_members WHERE '+where+' AND added>=?',(*base,now-30*86400)).fetchone()[0]
+        args=base[:]
+        if category is not None:where+=' AND category=?';args.append(category)
+        if recent_only:where+=' AND added>=?';args.append(now-30*86400)
+        if release_year:where+=' AND year=?';args.append(release_year)
+        from xtream_direct import search_terms
+        db.create_function('wv_vod_search',1,lambda value:' '.join(search_terms(value)),deterministic=True)
+        for term in terms:
+            where+=" AND instr(wv_vod_search(title||' '||quality||CASE quality WHEN 'Full HD' THEN ' FHD 1080p' WHEN '4K' THEN ' UHD 2160p' ELSE '' END||' '||audio||' '||subtitles||' '||year),?)>0";args.append(term)
+        source=' FROM xtream_vod_group_members WHERE '+where
+        total=db.execute('SELECT COUNT(DISTINCT work)'+source,args).fetchone()[0]
+        sort={'az':'search,category,ident','za':'search DESC,category,ident','recent':'newest DESC,search,category,ident','year':'year DESC,search,category,ident','rating':'best_rating DESC,search,category,ident'}[order]
+        query="""WITH ranked AS (SELECT *,ROW_NUMBER() OVER(PARTITION BY work ORDER BY pos,category,ident) AS rn,
+          MAX(added) OVER(PARTITION BY work) AS newest,MAX(rating) OVER(PARTITION BY work) AS best_rating,wv_vod_search(title) AS search"""+source+"""),
+          wanted AS (SELECT * FROM ranked WHERE rn=1 ORDER BY """+sort+""" LIMIT ? OFFSET ?)
+          SELECT w.*,e.payload FROM wanted w CROSS JOIN xtream_entries e ON
+          (e.collection,e.kind,e.category,e.ident)=(w.collection,w.kind,w.category,w.ident)
+          ORDER BY """+','.join('w.'+v.strip() for v in sort.split(','))
+        import sqlite3
+        db.row_factory=sqlite3.Row
+        items=[]
+        for row in db.execute(query,(*args,limit,offset)):
+            item=make_row(json.loads(row['payload']),names,row['category'])
+            if not item:continue
+            item={k:v for k,v in item.items() if k not in ('_search','_series_group') and (relay_art or not k.startswith('_relay_'))};item.update(xt_ref(index,row))
+            if index.kind=='movie':item['variants_count']=db.execute('SELECT COUNT(DISTINCT ident) FROM xtream_vod_group_members WHERE collection=? AND kind=? AND work=?'+family,(*base,row['work'])).fetchone()[0]
+            items.append(item)
+        return {'version':index.revision,'vod_groups':True,'categories':groups,'catalog_total':catalog_total,'partial_all':False,'recent_total':recent,'total':total,'items':items,'next':offset+limit if offset+limit<total else None}
+
+def xtream_work_sources(index,names,category,ident,parental_filter=True,offset=0,limit=36,guard=None):
+    import sqlite3
+    with xt_scope(index,names,guard) as db:
+        db.row_factory=sqlite3.Row
+        anchor=db.execute('SELECT * FROM xtream_vod_group_members WHERE collection=? AND kind=? AND category=? AND ident=?',(index.collection,index.kind,category,str(ident))).fetchone()
+        if anchor is None or parental_filter and anchor['adult']:return None
+        where='collection=? AND kind=? AND work=?'+(' AND adult=0' if parental_filter else '')
+        rows=db.execute("""WITH ranked AS (SELECT *,ROW_NUMBER() OVER(PARTITION BY ident ORDER BY pos,category) AS rn
+          FROM xtream_vod_group_members WHERE """+where+""") SELECT * FROM ranked WHERE rn=1 ORDER BY pos,category,ident LIMIT ? OFFSET ?""",(index.collection,index.kind,anchor['work'],limit+1,offset)).fetchall()
+        ref=xt_ref(index,anchor)
+        return {'version':index.revision,'vod_groups':True,'work_key':ref['work_key'],'anchor':ref,'items':[xt_ref(index,row) for row in rows[:limit]],'next':offset+limit if len(rows)>limit else None}
+
+MAX_SERIES_SOURCES=8
+def xtream_episode_set(direct,owner,revision,source,category,series_id,parental_filter=True):
+    index=xtream_indexed(direct,owner,revision,'series')
+    if index is None:return None
+    names={str(c['id']):c['name'] for c in direct.categories(owner,revision,source,'series')}
+    group=xtream_work_sources(index,names,str(category),str(series_id),parental_filter,limit=MAX_SERIES_SOURCES,guard=direct.vod_group_guard)
+    if not group or group['next'] is not None:return None
+    rows=[];seen=set()
+    for series in sorted(group['items'],key=lambda item:str(item['id'])!=str(series_id)):
+        if parental_filter and series['adult']:continue
+        grant=direct.resolve_item(owner,revision,source,'series',series['category'],series['id'])
+        for item in direct.episodes(owner,revision,source,grant['token'],all_variants=True):
+            if parental_filter and item.get('adult'):continue
+            identity=(str(item['series_id']),str(item['id']))
+            if identity in seen:continue
+            seen.add(identity);item.pop('token',None)
+            item.update(category=series['category'],work_key=group['work_key'],series_title=series['name'],adult=bool(series['adult'] or item.get('adult')),alignment='unknown')
+            if str(item.get('season','')).isdigit() and str(item.get('episode','')).isdigit():item['episode_key']=h(group['work_key'],int(item['season']),int(item['episode']))
+            for field in ('variant_quality','variant_audio','variant_subtitles'):
+                if not item.get(field) and series.get(field):item[field]=series[field]
+            rows.append(item)
+    return group['work_key'],rows
+
+def xtream_grouped_episodes(direct,owner,revision,source,category,series_id,parental_filter=True):
+    result=xtream_episode_set(direct,owner,revision,source,category,series_id,parental_filter)
+    if result is None:return None
+    slots={}
+    for item in result[1]:slots.setdefault(item.get('episode_key') or (item['series_id'],item['id']),[]).append(item)
+    picks=[dict(entries[0],variants_count=len(entries)) for entries in slots.values()]
+    return sorted(picks,key=lambda r:(int(r['season']) if str(r.get('season','')).isdigit() else 100000,int(r['episode']) if str(r.get('episode','')).isdigit() else 100000,str(r['series_id']),str(r['id'])))
+
+def xtream_episode_variants(direct,owner,revision,source,category,series_id,ident,parental_filter=True,offset=0,limit=36):
+    result=xtream_episode_set(direct,owner,revision,source,category,series_id,parental_filter)
+    if result is None:return None
+    work,rows=result
+    anchor=next((r for r in rows if str(r['series_id'])==str(series_id) and str(r['id'])==str(ident)),None)
+    if not anchor or not anchor.get('episode_key'):return None
+    matching=[r for r in rows if r.get('episode_key')==anchor['episode_key']]
+    return {'version':revision,'vod_groups':True,'work_key':work,'episode_key':anchor['episode_key'],'anchor':anchor,'items':matching[offset:offset+limit],'next':offset+limit if offset+limit<len(matching) else None}
+
+def annotate_xtream_home(direct,owner,revision,source,kind,items):
+    index=xtream_indexed(direct,owner,revision,kind)
+    if index is None:return None
+    names={str(c['id']):c['name'] for c in direct.categories(owner,revision,source,kind)}
+    with xt_scope(index,names,direct.vod_group_guard) as db:
+        import sqlite3
+        db.row_factory=sqlite3.Row
+        seen=set();out=[]
+        for item in items:
+            row=db.execute("SELECT * FROM xtream_vod_group_members WHERE collection=? AND kind=? AND category=? AND ident=? AND adult=0",(index.collection,kind,str(item.get('category','')),str(item.get('id','')))).fetchone()
+            if row is None:continue
+            ref=xt_ref(index,row)
+            if ref['work_key'] in seen:continue
+            seen.add(ref['work_key']);out.append(dict(item,work_key=ref['work_key'],name=ref['name']))
+        return out

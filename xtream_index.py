@@ -268,6 +268,10 @@ def migrate_index(db):
         END""")
 
 
+    from vod_grouped_index import xtream_schema
+    xtream_schema(db)
+
+
 def discard_unpublished(db, owner, revision):
     db.execute("""DELETE FROM xtream_collections WHERE owner=? AND revision=? AND NOT EXISTS
         (SELECT 1 FROM xtream_sync_meta m WHERE m.owner=? AND m.revision=?)""",

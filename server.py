@@ -21732,6 +21732,14 @@ class Handler(BaseHTTPRequestHandler):
                         from vod_grouped_index import annotate_home,Pending
                         try:result=annotate_home(store,owner,revision,result);grouped_home=True
                         except Pending:grouped_pending=True
+                    if mode=='xtream' and d.get('vod_groups') is True:
+                        from vod_grouped_index import annotate_xtream_home,Pending
+                        selected_source=CATALOG_V3.direct_source(owner)
+                        if selected_source and selected_source[0]==revision:
+                            try:
+                                grouped_result=annotate_xtream_home(CATALOG_V3.direct,owner,revision,selected_source[1],kind,result)
+                                if grouped_result is not None:result=grouped_result;grouped_home=True
+                            except Pending:grouped_pending=True
                     hero_refreshing=False
                     if d.get('artwork_thumbs') is True:
                         from home_curator import HOME_HERO_WARMUP
@@ -21770,21 +21778,43 @@ class Handler(BaseHTTPRequestHandler):
                 source=CATALOG_V3.direct_source(owner)
                 if path=='/api/device/catalog/vod-variants':
                     revision,kind,seq=d.get('version'),d.get('kind'),d.get('seq')
-                    if not isinstance(revision,str) or kind not in ('movie','episode') or type(seq) is not int:
+                    if not isinstance(revision,str) or kind not in ('movie','episode'):
                         return self.send(400,{'error':'Referência inválida'})
-                    if source:return self.send(501,{'error':'Variantes agrupadas indisponíveis nesta origem'})
                     if not self.rate(('vod-variants',device['code']),60,60):
                         return self.send(429,{'error':'Aguarde antes de consultar variantes'})
                     with store.connect() as db:current=store._active(db,owner)
                     if not current or current['id']!=revision:return self.send(409,{'error':'Lista alterada; atualize o catálogo'})
-                    protected_adult=store.parental_item(owner,revision,seq)
-                    self.parental_require(policy,protected_adult)
-                    from vod_grouped_index import variants,Pending
-                    try:result=variants(store,owner,revision,kind,seq,parental_filter=parental_filter,offset=d.get('offset',0),limit=d.get('limit',36))
+                    offset=max(0,min(2**31-1,int(d.get('offset',0))))
+                    limit=max(1,min(100,int(d.get('limit',36))))
+                    from vod_grouped_index import variants,Pending,xtream_indexed,xtream_work_sources,xtream_episode_variants
+                    try:
+                        if source:
+                            if source[0]!=revision:return self.send(409,{'error':'Lista alterada; atualize o catálogo'})
+                            from xtream_direct import identifier
+                            category,ident=identifier(d.get('category')),identifier(d.get('id'))
+                            series_id=identifier(d.get('series_id')) if kind=='episode' else None
+                            direct=CATALOG_V3.direct
+                            index=xtream_indexed(direct,owner,revision,'series' if kind=='episode' else kind)
+                            if index is None:return self.send(501,{'error':'Variantes agrupadas indisponíveis nesta origem'})
+                            protected_adult=direct.parental_item(owner,revision,source[1],kind,ident,series_id=series_id)
+                            self.parental_require(policy,protected_adult)
+                            if kind=='episode':
+                                result=xtream_episode_variants(direct,owner,revision,source[1],category,series_id,ident,parental_filter,offset,limit)
+                            else:
+                                names={str(c['id']):c['name'] for c in direct.categories(owner,revision,source[1],kind)}
+                                result=xtream_work_sources(index,names,category,ident,parental_filter,offset,limit,guard=direct.vod_group_guard)
+                        else:
+                            if type(seq) is not int:return self.send(400,{'error':'Referência inválida'})
+                            protected_adult=store.parental_item(owner,revision,seq)
+                            self.parental_require(policy,protected_adult)
+                            result=variants(store,owner,revision,kind,seq,parental_filter=parental_filter,offset=offset,limit=limit)
                     except Pending:return self.send(503,{'state':'vod_groups_pending','vod_groups':False,'error':'Preparando versões do catálogo'},headers={'Retry-After':'2','Cache-Control':'no-store'})
                     if result is None:return self.send(404,{'error':'Título indisponível nesta lista'})
+                    protected_adult=protected_adult or any(row.get('adult') for row in result['items'])
                     with store.connect() as db:current=store._active(db,owner)
                     if not current or current['id']!=revision or CATALOG_V3.selected_owner(device['code'])!=owner:
+                        return self.send(409,{'error':'Lista alterada; atualize o catálogo'})
+                    if source and CATALOG_V3.direct_source(owner)!=source:
                         return self.send(409,{'error':'Lista alterada; atualize o catálogo'})
                     denied=recheck_license()
                     if denied:return self.send(*denied)
@@ -21804,10 +21834,15 @@ class Handler(BaseHTTPRequestHandler):
                         snapshot=direct.snapshot_summary(owner,revision) if d.get('category_keys') is True or d.get('cat_key') else None
                         category=xtream_category(owner,revision,kind,category,d.get('cat_key'),snapshot)
                         xtream_category_guard(kind,category,revision,source[1])
-                        result=direct.vod_browse(owner,revision,source[1],kind,category,
-                            relay_art=d.get('artwork_thumbs') is True,**args)
+                        from vod_grouped_index import Pending
+                        try:result=direct.vod_browse(owner,revision,source[1],kind,category,
+                            relay_art=d.get('artwork_thumbs') is True,**args,**({'vod_groups':True} if d.get('vod_groups') is True else {}))
+                        except Pending:return self.send(503,{'state':'vod_groups_pending','vod_groups':False,'error':'Preparando versões do catálogo'},headers={'Retry-After':'2','Cache-Control':'no-store'})
                         if snapshot:
+                            native_counts={row['id']:row['count'] for row in result['categories']} if result.get('vod_groups') else {}
                             result['categories']=describe_xtream_categories(result['categories'],owner,revision,kind,snapshot)
+                            for row in result['categories']:
+                                if row['id'] in native_counts:row['count']=native_counts[row['id']]
                             result['partial_all']=False
                     else:
                         m3u_category_guard()
@@ -21858,7 +21893,16 @@ class Handler(BaseHTTPRequestHandler):
                         result=direct.page(owner,revision,config,kind,category,offset=d.get('after',0),limit=d.get('limit',60),
                             query=d.get('query') or '',order=d.get('order','provider'),parental_filter=parental_filter,
                             relay_art=d.get('artwork_thumbs') is True,**({'live_index':True} if live_index else {}))
-                    elif path.endswith('/episodes'):result=direct.episodes(owner,revision,config,d.get('item_token'),episode_id=d.get('episode_id'),**({'relay_art':True} if d.get('artwork_thumbs') is True else {}))
+                    elif path.endswith('/episodes'):
+                        grouped_xtream=False;result=None
+                        if d.get('vod_groups') is True and d.get('episode_id') is None and d.get('category') is not None:
+                            from vod_grouped_index import xtream_grouped_episodes,Pending
+                            tkind,series_id,_=direct._verify(owner,revision,d.get('item_token'))
+                            if tkind!='series':raise ValueError('Item não é uma série')
+                            try:result=xtream_grouped_episodes(direct,owner,revision,config,d.get('category'),series_id,parental_filter)
+                            except Pending:return self.send(503,{'state':'vod_groups_pending','vod_groups':False,'error':'Preparando versões do catálogo'},headers={'Retry-After':'2','Cache-Control':'no-store'})
+                            grouped_xtream=result is not None
+                        if result is None:result=direct.episodes(owner,revision,config,d.get('item_token'),episode_id=d.get('episode_id'),**({'relay_art':True} if d.get('artwork_thumbs') is True else {}))
                     elif path.endswith('/search'):result=direct.search(owner,revision,config,d.get('query',''),d.get('cursor'),d.get('limit',60),parental_filter=parental_filter,relay_art=d.get('artwork_thumbs') is True,**({'kind':kind} if kind is not None else {}))
                     elif path.endswith('/resolve'):
                         native_requested=d.get('msx_native') is True and d.get('kind') in ('movie','series')
@@ -21901,7 +21945,9 @@ class Handler(BaseHTTPRequestHandler):
                         issue_page_artwork(result if isinstance(result,list) else [result],revision,config)
                     denied=recheck_license()
                     if denied:return self.send(*denied)
-                    if path.endswith('/episodes'):return self.send_episode_response(result)
+                    if path.endswith('/episodes'):
+                        if grouped_xtream:return self.send_episode_response(result,revision,vod_groups=True)
+                        return self.send_episode_response(result)
                     return self.send(200,result)
                 if source:return self.send(409,{'error':'Use o modo Xtream do player'})
                 if path=='/api/device/catalog/epg':

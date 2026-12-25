@@ -673,6 +673,7 @@ class CatalogJobs:
         self.direct.snapshot_lookup=lambda owner,revision,action,params:lookup_snapshot(self.store.connect,owner,revision,action,params)
         self.direct.snapshot_legacy_identity=lambda owner,revision,ident:lookup_legacy_live_identity(self.store.connect,owner,revision,ident)
         self.direct.snapshot_summary=lambda owner,revision:lookup_summary(self.store.connect,owner,revision)
+        self.direct.vod_group_guard=self.check_space
         self.direct.snapshot_live_page=lambda owner,revision,c,start,limit:lookup_live_window(self.store.connect,owner,revision,c,start,limit)
         self.direct.snapshot_live_index=lambda owner,revision,c,start,limit,parental:lookup_live_station_window(self.store.connect,owner,revision,c,start,limit,parental)
         self.direct.cache_allowed=self._direct_cache_allowed

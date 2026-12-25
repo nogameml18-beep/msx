@@ -176,6 +176,7 @@ class XtreamDirect:
         self.catalog_opener=None
         self.snapshot_lookup=None
         self.snapshot_summary=None
+        self.vod_group_guard=None
         self.snapshot_live_page=None
         self.snapshot_live_index=None
         self.snapshot_legacy_identity=None
@@ -602,7 +603,7 @@ class XtreamDirect:
                 flight['event'].set()
 
     def vod_browse(self,owner,revision,source,kind,category=None,*,order='az',query='',offset=0,
-                   limit=60,recent_only=False,parental_filter=False,adult_category_open=False,release_year=None,relay_art=False):
+                   limit=60,recent_only=False,parental_filter=False,adult_category_open=False,release_year=None,relay_art=False,vod_groups=False):
         """Return one sorted window of permitted VOD; never sign the whole catalogue."""
         if kind not in ('movie','series') or order not in ('az','za','recent','year','rating'):
             raise ValueError('Tipo ou ordenação inválida')
@@ -721,6 +722,9 @@ class XtreamDirect:
         adult_ids=compiled['adult'] if compiled else frozenset(ident for ident,name in names.items() if adult_category(name))
         adult=adult_ids if parental_filter else frozenset()
         if isinstance(all_rows,IndexedRows):
+            if vod_groups:
+                from vod_grouped_index import xtream_browse
+                return xtream_browse(all_rows,names,make_row,category,order,search_terms(str(query)[:180]),offset,limit,recent_only,parental_filter,relay_art,now,release_year,guard=self.vod_group_guard)
             return all_rows.browse(names,make_row,category,order,search_terms(str(query)[:180]),
                                    offset,limit,recent_only,parental_filter,adult_category_open and not query,
                                    release_year,relay_art,now,adult_ids)
@@ -1412,7 +1416,7 @@ class XtreamDirect:
         result['timezone']=str(zone)
         return result
 
-    def episodes(self,owner,revision,source,token,*,episode_id=None,relay_art=False):
+    def episodes(self,owner,revision,source,token,*,episode_id=None,relay_art=False,all_variants=False):
         kind,ident,_=self._verify(owner,revision,token)
         if kind!='series':raise ValueError('Item não é uma série')
         selected=identifier(episode_id) if episode_id is not None else None
@@ -1422,7 +1426,7 @@ class XtreamDirect:
         provider_info=result.get('info')
         series_title=(provider_info.get('name') or provider_info.get('title')) if isinstance(provider_info,dict) else ''
         private=tuple(source.get('auth',{}).values())
-        picks={};seen=set()
+        picks={};seen=set();variants=[]
         for season,rows in episodes.items():
             if not isinstance(rows,list):raise ValueError('Temporada inválida')
             for row in rows:
@@ -1457,6 +1461,12 @@ class XtreamDirect:
                         item['_provider_posters']=posters[1:]
                     if backdrops:item['_relay_backdrop']=backdrops[0]
                 if selected is not None:return [item]
+                if all_variants:
+                    from vod_grouped_index import split_title
+                    _,_,quality,audio,subtitles=split_title(raw_name)
+                    for field,value in (('variant_quality',quality),('variant_audio',audio),('variant_subtitles',subtitles)):
+                        if value:item[field]=value
+                    variants.append(item);continue
                 # Keep unnumbered specials; their position is not episode identity.
                 slot=(season_no,num) if season_no is not None and num is not None else ('id',episode)
                 info=row.get('info')
@@ -1464,6 +1474,7 @@ class XtreamDirect:
                 score=(*quality,int(episode),episode)
                 if slot not in picks or score<picks[slot][0]:
                     picks[slot]=(score,item)
+        if all_variants:return variants
         return [item for _,item in sorted(picks.values(),key=lambda pair:(
             int(pair[1]['season']) if pair[1]['season'].isdigit() else 1000,
             int(pair[1]['episode']) if pair[1]['episode'] else 1000, pair[0]))]
