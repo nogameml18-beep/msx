@@ -22,8 +22,8 @@ STYLE = r"""
 #play #mediaSeek::-webkit-slider-thumb {background:#b98cff}
 #play #wvParityFullscreen[hidden]{display:none}
 #play #wvParityFullscreen {flex:0 0 auto}
-#play #wvLiveOpenTime {position:absolute;top:calc(env(safe-area-inset-top,0px) + 8px);right:max(8px,env(safe-area-inset-right,0px));z-index:30;pointer-events:none;border:1px solid #7f4dbc;background:#211334;color:#faf5ff;
-  max-width:88vw;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#play #wvLiveOpenTime {position:absolute;bottom:calc(10px + env(safe-area-inset-bottom,0px));left:10px;z-index:30;pointer-events:none;border:1px solid #7f4dbc;background:#211334;color:#faf5ff;
+  max-width:88vw;font-size:11px;padding:5px 9px;opacity:.94;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media(max-width:600px) {
   #play:not(.wvLiveMode) .transportButtons > * + *{margin-left:5px}
   #play:not(.wvLiveMode) .transportButtons button span{width:35px;height:35px}

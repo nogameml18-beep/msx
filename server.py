@@ -5887,7 +5887,7 @@ if(!onlyFavorites&&homePremiumEnabled()&&homeView()){
 queue.forEach(function(load){load()});
 }
 /* BEGIN LIVE BUFFER */
-var liveBufferProfiles={rapido:{id:'rapido',label:'Rápido',maxBufferLength:10,maxMaxBufferLength:20,backBufferLength:8,timeoutMs:6000,stashInitialSize:64*1024,liveBufferLatencyChasing:true,stallMs:2500,reserve:0},equilibrado:{id:'equilibrado',label:'Equilibrado',maxBufferLength:20,maxMaxBufferLength:35,backBufferLength:12,timeoutMs:8000,stashInitialSize:512*1024,liveBufferLatencyChasing:true,stallMs:2400,reserve:3},estavel:{id:'estavel',label:'Estável',maxBufferLength:35,maxMaxBufferLength:60,backBufferLength:15,timeoutMs:12000,stashInitialSize:768*1024,liveBufferLatencyChasing:false,stallMs:3200,reserve:5}};
+var liveBufferProfiles={rapido:{id:'rapido',label:'Rápido',maxBufferLength:10,maxMaxBufferLength:20,backBufferLength:8,timeoutMs:6000,stashInitialSize:64*1024,liveBufferLatencyChasing:true,stallMs:2500,reserve:0},equilibrado:{id:'equilibrado',label:'Equilibrado',maxBufferLength:20,maxMaxBufferLength:35,backBufferLength:12,timeoutMs:8000,stashInitialSize:2048*1024,liveBufferLatencyChasing:true,stallMs:2400,reserve:3},estavel:{id:'estavel',label:'Estável',maxBufferLength:35,maxMaxBufferLength:60,backBufferLength:15,timeoutMs:12000,stashInitialSize:4096*1024,liveBufferLatencyChasing:false,stallMs:3200,reserve:5}};
 var liveBufferKey='whovision_buffer_config',liveBufferLearnKey='whovision_buffer_auto_learn',liveBufferConfig={mode:'auto',manualProfile:'rapido'},liveBufferAuto='equilibrado',liveBufferAt=0,liveBufferFaults=[],liveBufferSamples=[],liveBufferLastProbe=null,liveBufferProbeJob=null,liveBufferLearnUntil=0;
 function liveBufferValid(c){return {mode:c&&c.mode==='manual'?'manual':'auto',manualProfile:c&&Object.prototype.hasOwnProperty.call(liveBufferProfiles,c.manualProfile)?c.manualProfile:'rapido'}}
 var liveBufferLocal=false;
@@ -5972,24 +5972,41 @@ function liveBufferProbe(){
  return liveBufferProbeJob
 }
 function liveBufferHlsOptions(p){var policy={default:{maxTimeToFirstByteMs:p.timeoutMs,maxLoadTimeMs:p.timeoutMs,timeoutRetry:null,errorRetry:null}};return {lowLatencyMode:false,startFragPrefetch:true,maxBufferLength:p.maxBufferLength,maxMaxBufferLength:p.maxMaxBufferLength,liveSyncDurationCount:p.syncCount||(p.id==='rapido'?2:p.id==='estavel'?6:3),backBufferLength:p.backBufferLength,manifestLoadPolicy:policy,playlistLoadPolicy:policy,fragLoadPolicy:policy}}
-function liveBufferTsOptions(p){return {enableStashBuffer:true,stashInitialSize:p.stashInitialSize,autoCleanupSourceBuffer:true,liveBufferLatencyChasing:p.liveBufferLatencyChasing,liveBufferLatencyMaxLatency:p.maxLatency||(p.id==='rapido'?4:7),liveBufferLatencyMinRemain:p.minRemain||(p.id==='rapido'?1:2)}}
+function liveBufferTsOptions(p){return {enableWorker:typeof Worker==='function',lazyLoad:false,deferLoadAfterSourceOpen:false,enableStashBuffer:true,stashInitialSize:p.stashInitialSize,autoCleanupSourceBuffer:true,autoCleanupMaxBackwardDuration:30,autoCleanupMinBackwardDuration:15,liveBufferLatencyChasing:p.liveBufferLatencyChasing,liveBufferLatencyMaxLatency:p.maxLatency||(p.id==='rapido'?4:7),liveBufferLatencyMinRemain:p.minRemain||(p.id==='rapido'?1:2)}}
 function liveBufferReserveTick(){
  try{
   if(typeof document==='undefined')return;
   var p=liveBufferProfile(),target=Number(p.reserve)||0;
   ['video','livePreview'].forEach(function(id){
    var v=document.getElementById(id);
-   if(!v||v.paused||v.ended||v.seeking)return;
+   if(!v||v.ended||v.seeking)return;
    var metric=v._wvMetric;
    if(!metric||!metric.live)return;
-   if(!target){if(v.playbackRate!==1)v.playbackRate=1;return}
    var t=v.currentTime,r=v.buffered,ahead=null;
    for(var n=0;n<r.length;n++){if(r.start(n)<=t+0.25&&r.end(n)>=t){ahead=Math.max(0,r.end(n)-t);break}}
-   if(ahead===null)return;
+   if(ahead===null)ahead=0;
    metric.bufferAhead=ahead;metric.reserveAhead=Math.max(metric.reserveAhead||0,ahead);
    if(v.playbackRate!==1)v.playbackRate=1;
+   // Entrega do provedor/relay vem em rajadas (diagnostico: download
+   // 0<->16,9 Mbps, buffer 0,0-6,2s): sem rebuffer controlado o canal
+   // drena ate zero, pixela em blocos e acumula travamentos/STALL.
+   // Pausa curta com download seguindo reconstrói a reserva; retoma
+   // com folga real ou no teto, sem camera lenta e sem reconectar.
+   if(metric._wvRebuffer){
+    if(ahead>=2.5||Date.now()-metric._wvRebuffer>6000){
+     metric._wvRebuffer=0;metric._wvLowBuffer=0;
+     if(v.paused){var pr=v.play();if(pr&&pr.catch)pr.catch(function(){})}
+    }
+    return;
+   }
+   if(v.paused||!target)return;
    metric._wvLowBuffer=ahead<.6?(metric._wvLowBuffer||0)+1:0;
-   if(metric._wvLowBuffer>=3&&typeof liveBufferAdapt==='function')liveBufferAdapt(v,metric);
+   if(metric._wvLowBuffer>=2&&typeof liveBufferAdapt==='function')liveBufferAdapt(v,metric);
+   if(metric.openMs!==undefined&&ahead<.35&&metric._wvLowBuffer>=2){
+    metric._wvRebuffer=Date.now();metric.rebuffers=(metric.rebuffers||0)+1;
+    try{v.pause()}catch(e){}
+    return;
+   }
    try{var q=v.getVideoPlaybackQuality&&v.getVideoPlaybackQuality();if(q&&q.totalVideoFrames>180&&q.droppedVideoFrames/q.totalVideoFrames>.08&&typeof liveBufferAdapt==='function')liveBufferAdapt(v,metric)}catch(e){}
   });
  }catch(e){}
@@ -6115,6 +6132,39 @@ function wvWaitLiveFrame(v,valid,ready){
  if(modern)arm();
  return function(){done=true;clean()}
 }
+
+function wvEnginePlan(v,hls,ts){
+ // Selecao automatica do reprodutor por capacidade real; UA so como pista.
+ // iOS Safari/PWA: HLS nativo; MSX/TV (LG/Samsung/demais): nativo da TV;
+ // Windows/Android navegador: MSE (HLS.js/mpegts.js com worker).
+ var ua='';try{ua=String(navigator.userAgent||'')}catch(e){}
+ var touch=0;try{touch=Number(navigator.maxTouchPoints)||0}catch(e){}
+ var platform='navegador';
+ if(typeof window!=='undefined'&&(window.tvx||window.MSX)||/Media Station X|MSX/i.test(ua))platform='MSX/TV';
+ else if(/iPhone|iPad|iPod/i.test(ua)||(/Macintosh/i.test(ua)&&touch>1))platform='iOS Safari';
+ else if(/webOS|NetCast|Tizen|VIDAA|Foxxum|SmartTV|BRAVIA|Android TV|Google TV|CrKey|AFT/i.test(ua))platform='TV';
+ else if(/Windows/i.test(ua))platform='Windows';
+ else if(/Android/i.test(ua))platform='Android';
+ else if(/Macintosh|Mac OS/i.test(ua))platform='macOS';
+ var nativeHls='',nativeTs='',mse=false;
+ try{nativeHls=v.canPlayType('application/vnd.apple.mpegurl')||''}catch(e){}
+ try{nativeTs=v.canPlayType('video/mp2t')||''}catch(e){}
+ try{mse=typeof MediaSource!=='undefined'||typeof ManagedMediaSource!=='undefined'}catch(e){}
+ var nativeFirst=platform==='iOS Safari'||platform==='MSX/TV'||platform==='TV';
+ if(hls){
+  if(nativeFirst&&nativeHls)return{platform:platform,engine:'hls-native',reason:platform+': HLS nativo'};
+  if(mse)return{platform:platform,engine:'hls-js',reason:platform+': HLS.js/MSE'};
+  if(nativeHls)return{platform:platform,engine:'hls-native',reason:platform+': HLS nativo (sem MSE)'};
+  return{platform:platform,engine:'hls-js',reason:platform+': HLS.js'};
+ }
+ if(ts){
+  if(nativeFirst&&nativeTs)return{platform:platform,engine:'ts-native',reason:platform+': TS nativo da TV/sistema'};
+  if(mse)return{platform:platform,engine:'mpegts-js',reason:platform+': mpegts.js/MSE'+(typeof Worker==='function'?' + worker':'')};
+  if(nativeTs)return{platform:platform,engine:'ts-native',reason:platform+': TS nativo (sem MSE)'};
+  return{platform:platform,engine:'mpegts-js',reason:platform+': mpegts.js'};
+ }
+ return{platform:platform,engine:'native',reason:platform+': HTML5 nativo'};
+}
 function attachMedia(v,url,isLive,onMessage,onFailure,forceLibrary,opening){detachMedia(v,url);if(!isLive&&chosen&&chosen._wvWebVod&&chosen._wvWebVod.url===url)v._wvWebVod=chosen._wvWebVod;var liveStarted=opening&&opening.liveStarted!=null?opening.liveStarted:performance.now();var tvTicket=tvRelayTicket(url);if(tvTicket)v._wvTvRelay={ticket:tvTicket,token:token};var epoch=v._wvMediaEpoch,prefs=preferences(),started=Date.now(),profile=bufferProfile(bootVodBuffer(prefs.buffer),isLive),effective=opening&&opening.liveProfile||isLive&&liveBufferProfile(),metric={format:'HTML5',waits:0,mode:effective?effective.id:bootVodBuffer(prefs.buffer),live:!!isLive,bufferAhead:null,maxBufferAhead:null,stallMs:0};if(!isLive&&chosen&&chosen._wvWebVodRoute&&wvWebVodContext&&wvNativeVodFor(chosen)===wvWebVodContext.g)metric.wvVod=wvWebVodDiagnosticText(wvWebVodContext);if(!isLive&&opening&&opening.audit){metric.retryCount=opening.audit.count;metric.retryCause=opening.audit.cause;metric.retryCauses=Array.isArray(opening.audit.recent)?opening.audit.recent.slice(-5):[]}if(v!==livePreview)lastMedia=metric;v._wvMetric=metric;
  var compatStartup=!isLive&&v._wvWebVod&&chosen._wvWebVodRoute==='Compatível / H.264'?
   {started:started,last:started,bytes:0,segments:0,limit:50000,idle:14000}:null;
@@ -6154,8 +6204,9 @@ if(isLive)liveFrameStop=wvWaitLiveFrame(v,function(){return valid()&&!failed&&!r
 v._wvStartupTimer=setTimeout(checkStartup,compatStartup?compatStartup.idle:opening&&opening.startupLimit||25000);function start(){if(!valid()||failed)return;if(reserveTarget&&!reserveHeld){var holdOnce=function(){v.removeEventListener('playing',holdOnce);reserveHold()};v.addEventListener('playing',holdOnce)}var promise=v.play();if(promise&&promise.catch)promise.catch(function(e){if(valid()&&e.name!=='AbortError'){if(e.name==='NotAllowedError'){clearTimeout(v._wvStartupTimer);v._wvStartupTimer=null;metric.failure='AUTOPLAY';mediaLoadingState(v,'ready');msg('Pressione reproduzir para iniciar.')}else fail('Não foi possível iniciar a reprodução.',false)}})}
 var parsed;try{parsed=new URL(url);if(!/^https?:$/.test(parsed.protocol))throw Error()}catch(e){fail('Endereço de mídia inválido.',false,'ADDRESS');return}var path=parsed.pathname.toLowerCase(),hls=/\.m3u8$/.test(path),ts=/\.ts$/.test(path);
 if(location.protocol==='https:'&&parsed.protocol==='http:'){fail(cinemaOnly?'Não foi possível preparar o transporte seguro desta transmissão.':'Origem HTTP: utilize o player nativo MSX.',false,'HTTP');return}
-if(hls&&!forceLibrary&&v.canPlayType('application/vnd.apple.mpegurl')&&!(parsed.origin===location.origin&&path.indexOf('/api/device/hls/')===0&&typeof MediaSource!=='undefined')){metric.format='HLS nativo';v.src=url;start();return}
-if(ts&&!forceLibrary&&(!isLive||tvTicket)&&v.canPlayType('video/mp2t')){metric.format='TS nativo';v.src=url;start();return}
+var enginePlan=wvEnginePlan(v,hls,ts);metric.platform=enginePlan.platform;metric.engineReason=enginePlan.reason;
+if(hls&&!forceLibrary&&enginePlan.engine==='hls-native'&&!(parsed.origin===location.origin&&path.indexOf('/api/device/hls/')===0&&typeof MediaSource!=='undefined')){metric.format='HLS nativo';v.src=url;start();return}
+if(ts&&!forceLibrary&&(!isLive||tvTicket)&&enginePlan.engine==='ts-native'){metric.format='TS nativo';v.src=url;start();return}
 if(hls||ts){var name=hls?'hls':'mpegts';metric.format=hls?'HLS.js':'mpegts.js';if(ts&&!isLive)metric.linearOnly=true;loadMediaLibrary(name).then(function(){if(!valid()||failed)return;if(hls){if(!window.Hls||!Hls.isSupported()){if(!forceLibrary&&v.canPlayType('application/vnd.apple.mpegurl')){metric.format='HLS nativo';v.src=url;start();return}throw Error('HLS não suportado neste navegador.');}var quality=hlsVodQuality(prefs,isLive,typeof navigator==='undefined'?'':navigator.userAgent,screenHighDynamicRange());var player=new Hls(Object.assign({enableWorker:false,debug:false,lowLatencyMode:!!isLive,startLevel:-1,maxBufferLength:profile.target,maxMaxBufferLength:profile.max,maxBufferSize:profile.bytes,backBufferLength:profile.back},quality,effective?liveBufferHlsOptions(effective):{},v._wvWebVod?{startPosition:0,liveDurationInfinity:false}:{}));
 if(metric.wvVod&&Hls.Events.FRAG_LOADED)player.on(Hls.Events.FRAG_LOADED,function(_,data){
  var frag=data&&data.frag,sn=frag&&Number(frag.sn);
@@ -6180,7 +6231,7 @@ if(effective&&Hls.Events.FRAG_LOADED)player.on(Hls.Events.FRAG_LOADED,function(_
   if(n>=0)player.currentLevel=n
  }
  start()
-});player.attachMedia(v);player.loadSource(url)}else{if(!window.mpegts||!mpegts.isSupported()||(isLive&&!mpegts.getFeatureList().mseLivePlayback))throw Error('MPEG-TS não suportado neste navegador.');if(mpegts.LoggingControl)mpegts.LoggingControl.enableAll=false;var tsOptions=Object.assign({enableWorker:false,enableStashBuffer:profile.stash,stashInitialSize:profile.stashBytes,autoCleanupSourceBuffer:true,autoCleanupMaxBackwardDuration:profile.cleanupMax,autoCleanupMinBackwardDuration:profile.cleanupMin},effective?liveBufferTsOptions(effective):{});var player=mpegts.createPlayer({type:'mpegts',isLive:!!isLive,url:url,cors:true,withCredentials:false},tsOptions);v._wvTsOptions=tsOptions;v._wvMediaEngine=player;
+});player.attachMedia(v);player.loadSource(url)}else{if(!window.mpegts||!mpegts.isSupported()||(isLive&&!mpegts.getFeatureList().mseLivePlayback))throw Error('MPEG-TS não suportado neste navegador.');if(mpegts.LoggingControl)mpegts.LoggingControl.enableAll=false;var tsOptions=Object.assign({enableWorker:typeof Worker==='function',lazyLoad:false,deferLoadAfterSourceOpen:false,enableStashBuffer:true,stashInitialSize:profile.stashBytes,autoCleanupSourceBuffer:true,autoCleanupMaxBackwardDuration:30,autoCleanupMinBackwardDuration:15},effective?liveBufferTsOptions(effective):{});var player=mpegts.createPlayer({type:'mpegts',isLive:!!isLive,url:url,cors:true,withCredentials:false},tsOptions);v._wvTsOptions=tsOptions;v._wvMediaEngine=player;
 if(effective&&mpegts.Events.STATISTICS_INFO)player.on(mpegts.Events.STATISTICS_INFO,function(data){
  var speed=Number(data.currentKBps||data.speed)||0;if(valid()&&!failed&&speed>0){metric.downloadMbps=speed*8192/1000000;metric.downloadAt=Date.now();liveBufferMediaSample(metric.downloadMbps)}
 });player.on(mpegts.Events.ERROR,function(type,detail,info){if(valid()){
@@ -7512,12 +7563,12 @@ function liveUnifiedGrid(c){
   }
  },'categoryRetry');
  categoryRetry.hidden=true;middle.appendChild(categoryRetry);status.setAttribute('aria-live','polite');
- var stage=el('div','wvPreviewStage'),badge=el('span','wvChannelQuality'),title=el('h2','','Ao vivo'),msg=el('p','caption',''),actions=el('div','wvUnifiedActions'),epg=[];
+ var stage=el('div','wvPreviewStage'),badge=el('span','wvChannelQuality'),title=el('h2','','Ao vivo'),msg=el('p','caption',''),actions=el('div','wvUnifiedActions'),epg=[],epgSettled=false;
  var overlay=el('div','wvPreviewOverlay'),overlayTop=el('div','wvPreviewOverlayTop'),overlayBottom=el('div','wvPreviewOverlayBottom'),overlayLogo=el('span','wvPreviewLogo','TV'),overlayPicture=el('span','wvPreviewIdentity'),overlayHint=el('span','wvPreviewHint','OK tela cheia');
  overlay.hidden=true;overlayTop.appendChild(el('strong','','● AO VIVO'));overlayTop.appendChild(badge);var expand=btn('⤢',function(){promote()},'wvPreviewExpand');expand.setAttribute('aria-label','Expandir vídeo');overlayTop.appendChild(expand);overlayBottom.appendChild(overlayLogo);overlayBottom.appendChild(overlayPicture);overlayPicture.appendChild(title);overlayPicture.appendChild(overlayHint);overlay.appendChild(overlayTop);overlay.appendChild(overlayBottom);stage.appendChild(overlay);
  var schedule=el('section','wvGradeGuide'),unavailable=el('p','caption wvGradeUnavailable','Programação indisponível no momento'),nowCard=el('div','wvGradeNow'),nowHeader=el('div','wvGradeNowHeader'),remaining=el('span','wvGradeRemaining'),nowTitle=el('h3','wvGradeNowTitle'),progress=el('div','wvGradeProgress'),fill=el('span','wvGradeProgressFill'),hours=el('div','wvGradeHours'),startAt=el('time',''),endAt=el('time',''),synopsis=el('p','caption wvGradeSynopsis'),upcoming=el('section','wvGradeNext'),nextList=el('ol','');
  schedule.setAttribute('aria-label','Programação do canal em reprodução');nowHeader.appendChild(el('strong','','AGORA'));nowHeader.appendChild(remaining);nowCard.appendChild(nowHeader);nowCard.appendChild(nowTitle);progress.setAttribute('role','progressbar');progress.setAttribute('aria-label','Progresso do programa atual');progress.setAttribute('aria-valuemin','0');progress.setAttribute('aria-valuemax','100');progress.appendChild(fill);nowCard.appendChild(progress);hours.appendChild(startAt);hours.appendChild(endAt);nowCard.appendChild(hours);nowCard.appendChild(synopsis);upcoming.appendChild(el('h3','','A SEGUIR'));upcoming.appendChild(nextList);schedule.appendChild(unavailable);schedule.appendChild(nowCard);schedule.appendChild(upcoming);
- nowCard.hidden=true;upcoming.hidden=true;
+ nowCard.hidden=true;upcoming.hidden=true;unavailable.hidden=true;
  msg.setAttribute('role','status');right.appendChild(aside);right.appendChild(stage);right.appendChild(schedule);right.appendChild(msg);right.appendChild(actions);
  var fav=btn('☆ Favoritar',function(){if(!selectedRaw)return;toggleFav(selectedRaw);fav.textContent=favorite(selectedRaw)?'★ Favoritado':'☆ Favoritar';updateCounts();if(mode==='fav')display(false)});
  var filters=el('div','wvLivePhoneFilters'),categoryTrigger=btn('Todos',function(){showCategories(categoryTrigger)}),searchTrigger=btn('Buscar',function(){showSearch(searchTrigger,true)});
@@ -8039,7 +8090,7 @@ function liveUnifiedGrid(c){
  }
  function paintSchedule(){
   var model=liveProgramWindow(epg),current=model.current,next=model.next,at=model.at;
-  unavailable.hidden=!!(current||next.length);nowCard.hidden=!current;upcoming.hidden=!next.length;
+  unavailable.hidden=!epgSettled||!!(current||next.length);nowCard.hidden=!current;upcoming.hidden=!next.length;
   if(current){
    var pct=Math.max(0,Math.min(100,Math.floor((at-current.start)*100/(current.end-current.start))));
    remaining.textContent='faltam '+Math.max(1,Math.ceil((current.end-at)/60))+' min';nowTitle.textContent=current.title||'Programa sem título';
@@ -8058,16 +8109,16 @@ function liveUnifiedGrid(c){
  }
  function playEPG(item,stamp){
   var key=selected&&selected.key;
-  if(playEPG._wvKey!==key){epg=[];playEPG._wvKey=key}
+  if(playEPG._wvKey!==key){epg=[];epgSettled=false;playEPG._wvKey=key}
   paintSchedule();
-  if(!key||!liveGuideReference(item))return;
+  if(!key||!liveGuideReference(item)){epgSettled=true;paintSchedule();return}
   // This is the exact same coalesced request the guide and fullscreen use.
   // It starts independently of the relay; a network failure can still
   // leave the fast short-program subtitle available.
   liveExtendedSchedule(item).then(function(result){return result?liveExtendedPrograms(result):gradeRequest(key,item,true)}).then(function(rows){
    if(!valid()||channelStamp!==stamp||!selectedRaw||itemKey(selectedRaw)!==itemKey(item))return;
    if(!item.direct){m3uGuideWarmed=true;scheduleRows()}
-   epg=rows;var guideKey=itemKey(item),entry=gradeEpg[guideKey];if(!entry||!entry.promise)gradeEpg[guideKey]={rows:rows,at:Date.now()};rememberLiveInfo(item,rows);paintSchedule();paintRow(activeRow);
+   epg=rows;epgSettled=true;var guideKey=itemKey(item),entry=gradeEpg[guideKey];if(!entry||!entry.promise)gradeEpg[guideKey]={rows:rows,at:Date.now()};rememberLiveInfo(item,rows);paintSchedule();paintRow(activeRow);
    var guide=$('wvDayGuide'),program=liveProgramWindow(rows).current;if(guide&&program)guide._wvShort=program
   })
  }
@@ -9004,7 +9055,7 @@ function openLiveDiagnostics(opener){
   var managed=!!(liveUnifiedView&&liveUnifiedView.valid()&&chosen._wvUnifiedKey);
   var waiting=a.waits||m.waits||0,error=a.last||v.error&&('MEDIA '+v.error.code)||'';
   var data=[
-   (m.format&&m.format!=='HTML5'?m.format:'HTML5 nativo')+(format!=='—'?' · '+format:''),
+   (m.format&&m.format!=='HTML5'?m.format:'HTML5 nativo')+(format!=='—'?' · '+format:'')+(m.engineReason?' · '+m.engineReason:''),
    v.videoWidth&&v.videoHeight?v.videoWidth+' × '+v.videoHeight:'—',
    (v.muted||v.volume===0)?'Mudo':audio?'Faixa '+(engine.audioTrack+1)+(/^[a-z]{2,3}(?:-[a-z]{2})?$/i.test(audio.lang||'')?' · '+audio.lang:''):v.readyState>=2&&!v.paused?'Ativo':'—',
    bitrate>0?Math.round(bitrate/1000)+' kbps':'—',

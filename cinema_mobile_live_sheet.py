@@ -156,6 +156,13 @@ body.wvUnifiedLive #content .wvLiveTouchPremium .wvGradeNowHeader,body.wvUnified
 body.wvUnifiedLive #content .wvLiveTouchPremium .wvGradeRemaining{margin-left:auto!important;padding-right:1px!important}
 body.wvUnifiedLive #content .wvLiveTouchPremium .wvGradeNext h3{flex:0 0 auto!important;margin-left:0!important;padding-left:1px!important}
 body.wvUnifiedLive #content .wvLiveTouchPremium .liveCinema{padding-top:calc(6px + env(safe-area-inset-top,0px))!important}
+
+/* ===== Pixelacao/ghosting iPhone pos-#291: overlays opacos, sem transicao ===== */
+.wvHomePreload,.wvCatalogSync{background:#07080b!important;transition:none!important;animation:none!important}
+body.wvUnifiedLive #content .wvLiveTouchPremium .liveChannels .liveScroll{background:#090810!important}
+body.wvUnifiedLive #content .wvLiveTouchPremium .channelButton{background:#181321!important}
+body.wvUnifiedLive #content .wvLiveTouchPremium .channelButton.selected{background:#322147!important}
+#play #wvLiveOpenTime{top:auto!important;bottom:calc(10px + env(safe-area-inset-bottom,0px))!important;left:10px!important;right:auto!important;font-size:11px!important;padding:5px 9px!important;opacity:.94}
 </style>"""
 
 def apply(html):

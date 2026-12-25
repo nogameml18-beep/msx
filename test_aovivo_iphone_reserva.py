@@ -61,7 +61,7 @@ class AovivoIphoneReservaTests(unittest.TestCase):
     def test_epg_kept_for_same_channel(self):
         for name in ("server.py", "msx_classic.html"):
             src = read(name)
-            self.assertIn("if(playEPG._wvKey!==key){epg=[];playEPG._wvKey=key}",
+            self.assertIn("if(playEPG._wvKey!==key){epg=[];epgSettled=false;playEPG._wvKey=key}",
                           src, name)
 
 

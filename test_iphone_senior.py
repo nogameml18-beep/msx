@@ -9,7 +9,7 @@ class SeniorTests(unittest.TestCase):
    self.assertNotIn("reserveTarget>=5?8000:6000",src,name)
    self.assertIn("mediaLoadingState(v,'ready');msg('Criando reserva",src,name)
    self.assertIn("stallChecks<4",src,name)
-   self.assertIn("_wvLowBuffer>=3",src,name)
+   self.assertIn("_wvLowBuffer>=2",src,name)
    self.assertIn("wvLiveCategoryStatus",src,name)
  def test_sheet_sem_ghosting(self):
   for name in ("cinema_mobile_live_sheet.py","msx_classic.html"):

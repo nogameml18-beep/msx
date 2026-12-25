@@ -44,14 +44,20 @@ def native_vod_metadata(url, *labels, width=0, height=0, extension=''):
 
 MANIFEST_MAX=2*1024*1024
 MEDIA_MAX=16*1024*1024
-CHUNK=32*1024
+CHUNK=64*1024
 INITIAL_CHUNK=8*1024
 CONNECT_TIMEOUT=5
 ORIGIN_TIMEOUT=12
 LIVE_START_TIMEOUT=8
 def low_latency_socket(sock):
+    # Provedor entrega TS em rajadas (0<->16,9 Mbps no diagnostico):
+    # buffers de socket maiores capturam a rajada sem descartar janela
+    # TCP, e NODELAY evita segurar chunk pequeno no relay.
     try:sock.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1)
     except (AttributeError,OSError):pass
+    for option in (socket.SO_RCVBUF,socket.SO_SNDBUF):
+        try:sock.setsockopt(socket.SOL_SOCKET,option,512*1024)
+        except (AttributeError,OSError):pass
 SESSION_SECONDS=4*3600
 START_SECONDS=90
 SESSION_BYTES=24*1024*1024*1024
