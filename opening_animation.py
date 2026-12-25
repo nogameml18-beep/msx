@@ -11,11 +11,15 @@ import re
 from functools import lru_cache
 
 import brand_assets
+import opening_animation_vertical
 
 VERSION = "20261224"
 VIDEO_PATH = f"/tv/abertura-whovision-{VERSION}.mp4"
 POSTER_PATH = f"/tv/abertura-whovision-{VERSION}.jpg"
-ASSET_PATHS = frozenset((VIDEO_PATH, POSTER_PATH))
+VIDEO_VERTICAL_PATH = f"/tv/abertura-whovision-vertical-{VERSION}.mp4"
+POSTER_VERTICAL_PATH = f"/tv/abertura-whovision-vertical-{VERSION}.jpg"
+ASSET_PATHS = frozenset((
+    VIDEO_PATH, POSTER_PATH, VIDEO_VERTICAL_PATH, POSTER_VERTICAL_PATH))
 DURATION_SECONDS = 13
 
 _HEAD = """
@@ -41,6 +45,9 @@ html.wv-opening-seen #wvOpeningAnimation{display:none!important}
  max-height:100%;margin:0;padding:0;border:0;background:#070412;
  -webkit-transform:translate(-50%,-50%);transform:translate(-50%,-50%);
  object-fit:contain;object-position:center}
+#wvOpeningAnimation.wvOpeningPortrait .wvOpeningVideo,
+#wvOpeningAnimation.wvOpeningPortrait .wvOpeningPoster{
+ width:100%;max-width:56.25vh;height:auto;max-height:100%}
 #wvOpeningAnimation .wvOpeningPoster{display:none}
 #wvOpeningAnimation.wvOpeningStatic .wvOpeningPoster{display:block}
 #wvOpeningAnimation.wvOpeningStatic .wvOpeningVideo{display:none}
@@ -64,8 +71,12 @@ _BODY = """
 <div id="wvOpeningAnimation" aria-hidden="true">
   <video class="wvOpeningVideo" muted playsinline webkit-playsinline
     preload="none" poster="" data-poster="__POSTER_PATH__"
-    data-src="__VIDEO_PATH__" disablepictureinpicture></video>
-  <img class="wvOpeningPoster" alt="" data-src="__POSTER_PATH__">
+    data-src="__VIDEO_PATH__"
+    data-poster-portrait="__POSTER_VERTICAL_PATH__"
+    data-src-portrait="__VIDEO_VERTICAL_PATH__"
+    disablepictureinpicture></video>
+  <img class="wvOpeningPoster" alt="" data-src="__POSTER_PATH__"
+    data-src-portrait="__POSTER_VERTICAL_PATH__">
   <p class="wvOpeningSkip">Toque ou pressione uma tecla para pular</p>
 </div>
 <script>
@@ -79,6 +90,14 @@ _BODY = """
 
   var video=root.getElementsByTagName('video')[0];
   var poster=root.getElementsByTagName('img')[0];
+  var portrait=false;
+  try{portrait=(window.innerHeight||0)>(window.innerWidth||0)}catch(e){}
+  if(portrait)root.className+=' wvOpeningPortrait';
+  var videoSrc=video?video.getAttribute(
+    portrait?'data-src-portrait':'data-src'):null;
+  var posterSrc=video?video.getAttribute(
+    portrait?'data-poster-portrait':'data-poster'):null;
+  var fellBack=false;
   var finished=false,playing=false,timers=[];
   function later(fn,ms){timers.push(window.setTimeout(fn,ms))}
   function cleanup(){
@@ -110,9 +129,31 @@ _BODY = """
   }
   function showPoster(ms){
     root.className+=' wvOpeningStatic';
-    if(poster&&!poster.getAttribute('src'))
-      poster.setAttribute('src',poster.getAttribute('data-src'));
+    if(poster&&posterSrc&&poster.getAttribute('src')!==posterSrc)
+      poster.setAttribute('src',posterSrc);
     later(finish,ms);
+  }
+  function loadVideo(src,posterPath){
+    videoSrc=src;posterSrc=posterPath;playing=false;
+    video.setAttribute('poster',posterPath);
+    video.setAttribute('src',src);
+    try{
+      var promise=video.play();
+      if(promise&&promise.catch)promise.catch(function(){showPoster(350)});
+    }catch(e){showPoster(350)}
+  }
+  function videoFailed(){
+    if(finished)return;
+    // Vertical falhou: tenta a horizontal uma vez; depois poster/login.
+    if(portrait&&!fellBack){
+      fellBack=true;
+      root.className=root.className.replace(' wvOpeningPortrait','');
+      loadVideo(video.getAttribute('data-src'),
+                video.getAttribute('data-poster'));
+      later(function(){if(!playing)showPoster(350)},3000);
+      return;
+    }
+    showPoster(350);
   }
 
   if(document.addEventListener){
@@ -135,21 +176,18 @@ _BODY = """
   video.setAttribute('muted','');
   video.setAttribute('playsinline','');
   video.setAttribute('webkit-playsinline','');
-  video.setAttribute('poster',video.getAttribute('data-poster'));
-  video.setAttribute('src',video.getAttribute('data-src'));
   if(video.addEventListener){
     video.addEventListener('playing',function(){playing=true});
     video.addEventListener('ended',finish);
-    video.addEventListener('error',function(){showPoster(350)},true);
+    video.addEventListener('error',videoFailed,true);
     video.addEventListener('stalled',function(){
-      later(function(){if(!finished&&video.readyState<3)showPoster(350)},4000);
+      later(function(){
+        if(!finished&&!playing&&video.readyState<3)videoFailed();
+      },4000);
     });
   }
-  later(function(){if(!playing)showPoster(350)},3000);
-  try{
-    var promise=video.play();
-    if(promise&&promise.catch)promise.catch(function(){showPoster(350)});
-  }catch(e){showPoster(350)}
+  later(function(){if(!playing)videoFailed()},3000);
+  loadVideo(videoSrc,posterSrc);
 })();
 </script>
 """
@@ -163,8 +201,10 @@ def apply(html):
         raise ValueError("Shell do aplicativo sem head/body para a abertura")
     head = brand_assets.APP_HEAD + _HEAD
     html = html.replace("</head>", head + "</head>", 1)
-    body = _BODY.replace("__VIDEO_PATH__", VIDEO_PATH).replace(
-        "__POSTER_PATH__", POSTER_PATH)
+    body = (_BODY.replace("__VIDEO_VERTICAL_PATH__", VIDEO_VERTICAL_PATH)
+            .replace("__POSTER_VERTICAL_PATH__", POSTER_VERTICAL_PATH)
+            .replace("__VIDEO_PATH__", VIDEO_PATH)
+            .replace("__POSTER_PATH__", POSTER_PATH))
     html = re.sub(r"(<body\b[^>]*>)", r"\1" + body, html, count=1)
     # Logomarca V+play ao lado do wordmark na tela de login/ativação.
     html = html.replace(
@@ -13368,19 +13408,25 @@ _POSTER_B64 = (
 )
 
 
-@lru_cache(maxsize=2)
+@lru_cache(maxsize=4)
 def _bytes(path):
     if path == VIDEO_PATH:
         return base64.b64decode("".join(_VIDEO_B64))
     if path == POSTER_PATH:
         return base64.b64decode("".join(_POSTER_B64))
+    if path == VIDEO_VERTICAL_PATH:
+        return base64.b64decode("".join(opening_animation_vertical.VIDEO_B64))
+    if path == POSTER_VERTICAL_PATH:
+        return base64.b64decode(
+            "".join(opening_animation_vertical.POSTER_B64))
     raise KeyError(path)
 
 
 def asset(path, range_header=None, if_none_match=None):
     """Resposta do asset com Range de um intervalo, ETag e cache imutável."""
     data = _bytes(path)
-    kind = "video/mp4" if path == VIDEO_PATH else "image/jpeg"
+    kind = ("video/mp4" if path in (VIDEO_PATH, VIDEO_VERTICAL_PATH)
+            else "image/jpeg")
     etag = '"' + hashlib.sha256(data).hexdigest()[:32] + '"'
     headers = {
         "Cache-Control": "public, max-age=31536000, immutable",
