@@ -47,7 +47,10 @@ APP_PREFIXES = (
     "/api/presence",
     "/api/build", "/media/", "/download",
 )
-SHARED_PATHS = ("/", "/ajuda", "/health", "/robots.txt", "/sitemap.xml", "/favicon.ico")
+SHARED_PATHS = ("/", "/ajuda", "/privacidade", "/termos", "/denuncias",
+                "/ativar-tv", "/api/public/copyright-reports",
+                "/api/public/activate-tv", "/health", "/robots.txt",
+                "/sitemap.xml", "/favicon.ico")
 
 
 def classify(path):
@@ -120,7 +123,8 @@ ROBOTS = "User-agent: *\nAllow: /$\nDisallow: /admin\nDisallow: /api/\nDisallow:
 
 def sitemap(kind):
     host = PANEL_HOST if kind == "panel" else APP_HOST
-    paths = ["/", "/admin"] if kind == "panel" else ["/", "/download"]
+    legal = ["/privacidade", "/termos", "/denuncias", "/ativar-tv"]
+    paths = ["/", "/admin"] + legal if kind == "panel" else ["/", "/download"] + legal
     urls = "".join(f"<url><loc>https://{host}{p}</loc></url>" for p in paths)
     return (
         '<?xml version="1.0" encoding="UTF-8"?>'

@@ -34,7 +34,8 @@ class HelpContentTests(unittest.TestCase):
             self.assertNotIn("password", page.lower())
         panel = hr.landing_html("panel")
         for text in ("WhoVision oficial", "Área de revenda",
-                     "Abrir o aplicativo", "Baixar o aplicativo"):
+                     "Privacidade", "Termos de uso", "Denúncias",
+                     "Ativar TV"):
             self.assertIn(text, panel)
         for termo in ("EPG", "DNS", "código do provedor", "login novo",
                       "sub-dispositivo", "MSX"):

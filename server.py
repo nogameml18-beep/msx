@@ -21,6 +21,8 @@ import android_device_cloud as android_cloud
 import android_ota
 import host_routing
 import help_page
+import legal_pages
+import legal_reports
 import admin_pwa
 from android_ota_ui import apply as with_android_ota
 import movie_favorites
@@ -53,7 +55,7 @@ from cinema_mobile_live_sheet import apply as with_cinema_mobile_live_sheet
 from cinema_capas_todas import apply as with_cinema_capas_todas
 from cinema_watching_presence import apply as with_watching_presence
 from tv_parity_catalog import apply as with_tv_parity_catalog
-from device_identity import device_code, device_mac, operator_device_code
+from device_identity import device_code, device_mac, normalize_mac, operator_device_code
 import credits
 import customer_whatsapp as customer_wa
 import mac_admin_password as mac_password
@@ -123,7 +125,7 @@ _API_KEY=secrets.token_bytes(32)
 _API_WINDOWS=dict(login=(8,8,600),register=(30,30,600),entry=(900,120,60),
     provider_login=(60,5,600),panel_activation=(120,30,60),search=(600,120,60),
     sync=(1200,100,60),sync_refresh=(60,3,60),playlist_refresh=(100,2,300),m3u_file=(300,200,60),
-    profile=(20,10,600))
+    profile=(20,10,600),copyright_report=(10,3,3600),tv_activation=(30,5,600))
 _API_SCOPE={'/api/admin/login':'login','/api/admin/profile':'profile','/api/device/register':'register',
     '/api/device/status':'entry','/api/device/provider/status':'entry',
     '/api/device/provider/connect':'provider_login','/api/device/playlists/refresh':'playlist_refresh',
@@ -134,7 +136,9 @@ _API_SCOPE={'/api/admin/login':'login','/api/admin/profile':'profile','/api/devi
     '/api/admin/catalog/file-finish':'m3u_file','/api/admin/catalog/file-status':'m3u_file','/api/admin/catalog/file-abort':'m3u_file',
     '/api/admin/playlist-access':'m3u_file','/api/admin/catalog/file-url':'m3u_file','/api/device/m3u-link/open':'m3u_file',
     '/api/device/m3u-link/chunk':'m3u_file','/api/device/m3u-link/finish':'m3u_file',
-    '/api/device/m3u-link/status':'m3u_file','/api/device/m3u-link/abort':'m3u_file'}
+    '/api/device/m3u-link/status':'m3u_file','/api/device/m3u-link/abort':'m3u_file',
+    '/api/public/copyright-reports':'copyright_report',
+    '/api/public/activate-tv':'tv_activation'}
 _APP_LOG=logging.getLogger('whovision')
 
 
@@ -10823,6 +10827,7 @@ function sync(full,cause){if(androidBridgeWaiting||cinemaExitCommitted||androidM
   token=d.token;bootBind(d);bootRequest(false);wvSaveDeviceToken(token);
  });
  registration.then(function(){if(cinemaExitCommitted)return;var data={token:token,catalog:false,supports_v3:true,supports_xtream:true,home_warmup:msxCinema&&!wvEntryGate,parental_filter:msxCinema,playlist_expiry:true,entry_diagnostics:true,catalog_gate:true};return licenseCheck(data,signal,entryLimit(8000)).catch(function(e){if(cinemaExitCommitted||!active||full||e.invalidDevice||e.code&&[502,503,504].indexOf(e.code)<0)throw e;return licenseCheck(data,signal)})}).then(function(d){return full?d:tvIdleStatus(d)}).then(function(d){
+ if(d&&d.adopt_session&&typeof wvAdoptProviderSession==='function'&&wvAdoptProviderSession(d.adopt_session)){pendingSync=true;return{wvSyncCancelled:true}}
  entryLookup=d;
  if(d&&d.code){wvParentalSyncCache(d);homeSnapshotRevoke(d.code,d.status==='active'&&!d.playlist_detached&&d.catalog_v3?d.revision:'',String(d.playlist_id||''),d.force_logout_at)}
  if(wvEntryGate&&(!d||d.status!=='active'||d.playlist_detached)){
@@ -14794,6 +14799,7 @@ def init():
         # Login do painel por e-mail OU usuário; e-mail opcional p/ revendas.
         panel_identity.migrate(c)
         client_pins.migrate(c)
+        legal_reports.migrate(c)
 
         credits.init(c)
         # Legacy devices lack reliable first-use timestamps. Start observing them without retroactive charges.
@@ -16155,6 +16161,158 @@ class Handler(BaseHTTPRequestHandler):
         self.provider_auth_route='verified_local_alias' if d.get('_alias_generation') else 'traditional'
         auth,_output=credentials(username,password,output)
         return username,auth
+
+    def public_copyright_report(self,d,now):
+        report=legal_reports.validate_report(d)
+        if report is None:
+            # Honeypot: sucesso genérico sem gravar nada.
+            return self.send(200,{'ok':True,'protocol':''},
+                             headers={'Cache-Control':'no-store'})
+        self.require_api_rate('copyright_report',report['contact'].lower())
+        with connect() as c:
+            c.execute('BEGIN IMMEDIATE')
+            _report_id,protocol=legal_reports.create_report(
+                c,report,digest(self.rate_client_address()),now)
+            c.execute('INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)',
+                      (0,'publico','Denúncia de direitos autorais recebida '+protocol,now))
+        return self.send(201,{'ok':True,'protocol':protocol},
+                         headers={'Cache-Control':'no-store'})
+
+    def admin_copyright_report(self,d,now):
+        identity=self.identity()
+        if not identity:return self.send(401,{'error':'Entre no painel'})
+        if identity['role']!='admin' or identity.get('delegated'):
+            return self.send(403,{'error':'Denúncias exclusivas do administrador'})
+        with connect() as c:
+            c.execute('BEGIN IMMEDIATE')
+            result=legal_reports.update_report_status(
+                c,d.get('id'),d.get('status'),now)
+            c.execute('INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)',
+                      (0,'admin','Denúncia '+result['protocol']+' atualizada para '+result['status'],now))
+        return self.send(200,{'ok':True,'report':result},
+                         headers={'Cache-Control':'private, no-store'})
+
+    def public_activate_tv(self,d,now):
+        """Ativação pública da TV: MAC + código de vínculo de 8 dígitos.
+
+        Reutiliza o mesmo vínculo do login por provedor: conta já vinculada
+        vira sub-dispositivo (sessão selada entregue à TV no próximo status
+        autenticado, nunca a esta página); lista nova importa no próprio
+        aparelho preservando o token da TV. Senha nunca é registrada nem
+        devolvida; erros não expõem DNS, credencial ou token.
+        """
+        if CATALOG_V3 is None:
+            return self.send(503,{'error':'Serviço indisponível agora. Tente novamente em instantes.'})
+        if not isinstance(d,dict) or set(d)-{'mac','pin','provider','username','password'}:
+            raise ValueError('Dados de ativação inválidos')
+        mac=normalize_mac(d.get('mac'))
+        code=device_code(mac) if mac else ''
+        pin=d.get('pin')
+        if not code or not isinstance(pin,str) or not re.fullmatch(r'[0-9]{8}',pin):
+            return self.send(403,{'state':'invalid_pairing','error_code':'invalid_pairing',
+                'error':'MAC ou código de vínculo inválido. Confira os dados exibidos na TV.'},
+                headers={'Cache-Control':'no-store'})
+        self.require_api_rate('tv_activation',code)
+        self.require_api_rate('provider_login',code)
+        if not isinstance(d.get('provider'),str) or not d['provider'].strip():
+            raise ValueError('Informe o código do provedor.')
+        _auth,output=credentials(d.get('username'),d.get('password'),'m3u8')
+        with connect() as c:
+            r=c.execute("""SELECT d.code,d.tokenhash,d.expires,d.blocked,d.playlist,d.name,
+                    COALESCE(m.archived,0) AS archived,COALESCE(m.group_id,0) AS owner,
+                    m.code AS owner_registered,p.account_hash,
+                    EXISTS(SELECT 1 FROM claimable_devices q WHERE q.code=d.code) AS claimable
+                FROM devices d LEFT JOIN client_meta m ON m.code=d.code
+                LEFT JOIN provider_account_devices p ON p.device=d.code
+                WHERE d.code=?""",(code,)).fetchone()
+        if not r or not any(hmac.compare_digest(pin,pairing_pin(r['tokenhash'],slot))
+                            for slot in (now//300,now//300-1)):
+            return self.send(403,{'state':'invalid_pairing','error_code':'invalid_pairing',
+                'error':'MAC ou código de vínculo inválido. Confira os dados exibidos na TV.'},
+                headers={'Cache-Control':'no-store'})
+        if r['blocked'] or r['archived']:
+            return self.send(403,{'state':'blocked',
+                'error':'Este aparelho está bloqueado no painel. Fale com quem vendeu o acesso.'},
+                headers={'Cache-Control':'no-store'})
+        if not r['claimable'] or r['expires'] or r['name'] or r['playlist']!='[]' or \
+                r['account_hash'] or CATALOG_V3.playlist_rows(code) or \
+                CATALOG_V3.primary_removed(code):
+            return self.send(409,{'state':'not_pending',
+                'error':'Esta TV não está aguardando ativação. Entre pelo aplicativo ou fale com quem vendeu o acesso.'},
+                headers={'Cache-Control':'no-store'})
+        if provider_import_pending(code):
+            return self.send(409,{'state':'importing',
+                'error':'A lista desta TV já está sendo importada. Mantenha a TV ligada e aguarde.'},
+                headers={'Cache-Control':'no-store'})
+        if r['owner_registered'] is not None:
+            group=r['owner']
+            urls,origin_hint=provider_login_scope(d['provider'],group)
+        else:
+            group,urls,origin_hint=provider_scope_new_device(d['provider'])
+        resolved=self.provider_alias_resolve(group,d,now,output)
+        if resolved is None:return
+        username,auth=resolved
+        info,reply=self.provider_probe_or_reply(urls,auth,output)
+        if reply:return
+        parent=d.get('_alias_owner')
+        if not parent:
+            with connect() as c:
+                parent=sub_parent_candidate(c,group,username,now)
+        if parent and parent!=code:
+            status,body=sub_attach_result(parent,mac,d,now)
+            if status!=200:
+                body={k:v for k,v in body.items() if k!='token'}
+                return self.send(status,body,headers={'Cache-Control':'no-store'})
+            handoff_id=secrets.token_hex(16)
+            sealed=CATALOG_V3.vault.seal(
+                json.dumps(body,ensure_ascii=False),
+                'tv-activation:'+code+':'+handoff_id)
+            with connect() as c:
+                c.execute('BEGIN IMMEDIATE')
+                legal_reports.store_handoff(c,code,sealed,parent,now,handoff_id)
+                c.execute('DELETE FROM claimable_devices WHERE code=?',(code,))
+                c.execute('INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)',
+                          (group,'ativar-tv','TV vinculada como sub-dispositivo pela página pública',now))
+            return self.send(200,{'ok':True,'state':'linked',
+                'message':'Vínculo enviado. Volte para a TV: ela recebe a ativação automaticamente.'},
+                headers={'Cache-Control':'no-store'})
+        with connect() as c:
+            c.execute('BEGIN IMMEDIATE')
+            current=c.execute("""SELECT d.blocked,COALESCE(m.archived,0) AS archived
+                FROM devices d LEFT JOIN client_meta m ON m.code=d.code
+                WHERE d.code=? AND d.tokenhash=?""",(code,r['tokenhash'])).fetchone()
+            if not current or current['blocked'] or current['archived'] or \
+                    credits.device_financial_blocked(c,code,now):
+                return self.send(403,{'state':'blocked',
+                    'error':'Este aparelho está bloqueado no painel. Fale com quem vendeu o acesso.'},
+                    headers={'Cache-Control':'no-store'})
+            try:
+                provider_screen_check(c,group,username,info,now,exclude=code)
+            except ProviderScreenLimit as e:
+                return self.send(403,{'state':'screen_limit','error':str(e)},
+                                 headers={'Cache-Control':'no-store'})
+            credits.provider_start_trial(c,code,group,now)
+            c.execute('UPDATE devices SET seen=? WHERE code=?',(now,code))
+            mark_principal_session(c,code,*session_auth_from(d,code))
+            provider_account_record(c,code,group,username,info,now)
+            c.execute('DELETE FROM claimable_devices WHERE code=?',(code,))
+            c.execute('INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)',
+                      (group,'ativar-tv','TV ativada pela página pública',now))
+        CATALOG_V3.scoped_provider_urls=scoped_provider_urls
+        CATALOG_V3.refresh_provider_urls=refresh_provider_urls
+        try:
+            CATALOG_V3.enqueue_scoped_provider(
+                code,group,auth['username'],auth['password'],output,
+                detached=False,origin_hint=origin_hint)
+        except ValueError as e:
+            if 'Já existe uma importação' in str(e) or 'já está sendo conectada' in str(e):
+                return self.send(409,{'state':'importing',
+                    'error':'A lista desta TV já está sendo importada. Mantenha a TV ligada e aguarde.'},
+                    headers={'Cache-Control':'no-store'})
+            raise
+        return self.send(202,{'ok':True,'state':'importing',
+            'message':'Ativação enviada. Volte para a TV: ela prepara a sua lista automaticamente.'},
+            headers={'Cache-Control':'no-store'})
 
     def provider_enqueue_claim(self,code,group,d,mac,detached,origin_hint,now):
         CATALOG_V3.scoped_provider_urls=scoped_provider_urls
@@ -18758,6 +18916,8 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/sitemap.xml':return self.send(200,host_routing.sitemap(_surface),'application/xml; charset=utf-8')
             if path=='/' and _surface:return self.send(200,host_routing.landing_html(_surface),'text/html; charset=utf-8')
             if path=='/ajuda':return self.send(302,b'',headers={'Location':'/'})
+            if path in legal_pages.PAGES:
+                return self.send(200,legal_pages.PAGES[path](host_routing.PANEL_HOST,host_routing.APP_HOST,_surface or 'app'),'text/html; charset=utf-8',headers={'Cache-Control':'no-cache'})
             if path=='/download':
                 info=android_version()
                 version=info.get('versionName') or ''
@@ -18835,6 +18995,12 @@ class Handler(BaseHTTPRequestHandler):
                 try:return self.device_bootstrap()
                 except ApiRateLimited as exc:return self.reply_api_rate(exc)
             if path=='/api/admin/dashboard/summary':return self.multiplatform_summary()
+            if path=='/api/admin/copyright-reports':
+                identity=self.identity()
+                if not identity:return self.send(401,{'error':'Entre no painel'})
+                if identity['role']!='admin' or identity.get('delegated'):return self.send(403,{'error':'Denúncias exclusivas do administrador'})
+                with connect() as c:reports=legal_reports.list_reports(c)
+                return self.send(200,{'reports':reports},headers={'Cache-Control':'private, no-store'})
             if path=='/api/admin/app-notice':
                 identity=self.identity()
                 if not identity:return self.send(401,{'error':'Entre no painel'})
@@ -19592,6 +19758,7 @@ class Handler(BaseHTTPRequestHandler):
         try:return self._do_POST()
         finally:BACKUP_GATE.leave()
     def _do_POST(self):
+        d={}
         self._checked_mac_passwords=set()
         self._panel_activation_limited=False
         try:
@@ -19645,6 +19812,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(200,movie_favorites.execute(connect,CATALOG_V3,self.read_json(4096),self.rate,kind=kind))
                 except movie_favorites.FavoriteProblem as error:
                     return self.send(error.status,{'error':str(error)})
+            if path=='/api/public/copyright-reports':return self.public_copyright_report(self.read_json(8192),int(time.time()))
+            if path=='/api/public/activate-tv':return self.public_activate_tv(self.read_json(8192),int(time.time()))
+            if path=='/api/admin/copyright-reports':return self.admin_copyright_report(self.read_json(4096),int(time.time()))
             limit=HTTP_DEVICE_BODY_LIMIT if path.startswith('/api/device/') or path=='/api/admin/login' else 21_000_000
             if path in (vod_remux_http.PREFIX+'live',vod_remux_http.PREFIX+'probe',vod_remux_http.PREFIX+'provider-status',vod_remux_http.PREFIX+'start',vod_remux_http.PREFIX+'compat',vod_remux_http.PREFIX+'status',vod_remux_http.PREFIX+'stop'):
                 body=self.read_json(4096)
@@ -21493,6 +21663,24 @@ class Handler(BaseHTTPRequestHandler):
                         'max_sub_devices':sub_devices.MAX_SUB_DEVICES,
                         'max_profiles':sub_devices.MAX_PROFILES}
                 if sub:result['sub_device']=sub_devices.public(sub)
+                if not sub and catalog is not None:
+                    # Ativação pública da TV: entrega única da sessão do
+                    # sub, selada, somente a quem prova o token antigo da
+                    # TV. A página pública nunca recebe este token.
+                    try:
+                        with connect() as handoff_db:
+                            handoff_db.execute('BEGIN IMMEDIATE')
+                            handoff=legal_reports.consume_handoff(
+                                handoff_db,r['code'],now)
+                        if handoff:
+                            session=json.loads(catalog.vault.open(
+                                handoff['sealed'],
+                                'tv-activation:'+r['code']+':'+handoff['id']))
+                            if isinstance(session,dict) and session.get('state')=='ready' and \
+                                    isinstance(session.get('token'),str):
+                                result['adopt_session']=session
+                    except Exception:
+                        pass
                 if status=='active':result['catalog_state']=stage
                 # Marca de quem vendeu o acesso, para o app (web/MSX) exibir
                 # sem precisar de APK novo; cliente direto do Administrador

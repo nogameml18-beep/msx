@@ -380,6 +380,7 @@ let filter='all',query='',groupFilter='',clientPage=1,historyPage=1,resellerView
 let version=0,toastTimer=0,searchFrame=0,activationDraft=null,renewals=new Map(),pinBusy=new Set();
 let settingsData=null,settingsOwner='',detailFromList=false,pendingFocusClient=null;
 let appNotice=null,appNoticeError='';
+let copyrightReports=null,copyrightReportsError='';
 let detailDraft=null,settingsDraft=null,sessionExpired=false;
 const params=new URLSearchParams(location.search);
 // SPA history: every page pushes a state; back/forward and deep links
@@ -1795,7 +1796,11 @@ function drawSettings(epoch){
   ?api('app-notice').then(data=>{appNotice=data;appNoticeError=''})
     .catch(err=>{appNotice=null;appNoticeError=err.message})
   :Promise.resolve();
- Promise.all([api('settings'),noticeLoad]).then(([data])=>{
+ const reportsLoad=account&&account.role==='admin'
+  ?api('copyright-reports').then(data=>{copyrightReports=data.reports||[];copyrightReportsError=''})
+    .catch(err=>{copyrightReports=null;copyrightReportsError=err.message})
+  :Promise.resolve();
+ Promise.all([api('settings'),noticeLoad,reportsLoad]).then(([data])=>{
   if(epoch!==version||!$('settingsBody'))return;
   settingsData=data;
   if(settingsOwner&&!(data.resellers||[]).some(r=>String(r.group_id)===settingsOwner))settingsOwner='';
@@ -1874,7 +1879,32 @@ function renderSettings(){
   field('noticeVersion','Versão Android recomendada (opcional)','text','maxlength="40" value="'+esc(notice.recommended_android_version||'')+'" placeholder="Ex.: 2.0.6"')+
   '<label class="checkRow"><input id="noticeActive" type="checkbox"'+(notice.active?' checked':'')+'> Aviso ativo</label>'+
   '<p id="noticeStatus" role="status"></p><button class="primary" id="noticeSave">Salvar aviso</button></form>')+'</section>':'';
- body.innerHTML=ownerSelect+'<div class="settingsGrid"><div class="stack">'+codeCard+connectCard+'</div>'+dnsCard+'</div>'+noticeCard;
+ const reportStatus={received:'Recebida',reviewing:'Em análise',action_taken:'Providência tomada',rejected:'Rejeitada'};
+ const reportsCard=isAdmin?'<section class="card stack"><div><span class="sectionLabel">DIREITOS AUTORAIS</span><h2>Denúncias</h2>'+
+  '<p class="subtle">Recebidas pelo formulário público e visíveis somente para o Administrador.</p></div>'+
+  (copyrightReportsError?'<p data-error>'+esc(copyrightReportsError)+'</p>':
+   (copyrightReports&&copyrightReports.length?'<div class="rows">'+copyrightReports.map(r=>
+    '<article class="entry"><div class="sectionHead"><strong>'+esc(r.protocol)+' · '+esc(r.work)+'</strong>'+
+    '<span class="badge">'+esc(reportStatus[r.status]||r.status)+'</span></div>'+
+    '<p><b>Titular:</b> '+esc(r.rights_holder)+'<br><b>Fonte:</b> '+esc(r.source)+
+    (r.process_ref?'<br><b>Processo/decisão:</b> '+esc(r.process_ref):'')+
+    '<br><b>Contato:</b> '+esc(r.name)+' · '+esc(r.contact)+
+    '<br><b>Recebida em:</b> '+esc(time(r.created_at))+'</p><p>'+esc(r.description)+'</p>'+
+    '<label>Status<select data-report-status="'+esc(r.id)+'">'+
+    Object.keys(reportStatus).map(k=>opt(k,reportStatus[k],r.status)).join('')+'</select></label>'+
+    btn('Salvar status','data-report-save="'+esc(r.id)+'"')+'</article>').join('')+'</div>'
+    :'<p class="subtle">Nenhuma denúncia recebida.</p>'))+'</section>':'';
+ body.innerHTML=ownerSelect+'<div class="settingsGrid"><div class="stack">'+codeCard+connectCard+'</div>'+dnsCard+'</div>'+noticeCard+reportsCard;
+ body.querySelectorAll('[data-report-save]').forEach(button=>{button.onclick=()=>busyButton(button,async()=>{
+  const id=Number(button.dataset.reportSave);
+  const select=body.querySelector('[data-report-status="'+id+'"]');
+  try{
+   const result=await api('copyright-reports',{id,status:select.value});
+   const row=(copyrightReports||[]).find(r=>Number(r.id)===id);
+   if(row)row.status=result.report.status;
+   renderSettings();tell('Status da denúncia atualizado.');
+  }catch(err){tell(err.message)}
+ })});
  if($('appNoticeForm'))$('appNoticeForm').onsubmit=e=>{
   e.preventDefault();
   busyButton($('noticeSave'),async()=>{
