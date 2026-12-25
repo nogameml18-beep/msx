@@ -50,6 +50,10 @@ jobs:
             # decoder crashes the emulator after repeated intro playback.
             # Keep actual guest MediaCodec video/audio and all assertions.
             features: '-Vulkan,-HardwareDecoder'
+            # Tablet layout repeatedly loses its emulator surface with the
+            # default OpenGL translator. Use Google's supported ANGLE backend
+            # while retaining software rendering, same viewport and tests.
+            gpu: swangle
           - name: Tablet API 35 playback
             api: 35
             target: google_apis
@@ -105,7 +109,7 @@ jobs:
           profile: ${{ matrix.profile }}
           cores: 2
           ram-size: ${{ matrix.ram || '2048M' }}
-          emulator-options: "-no-window -gpu swiftshader -feature ${{ matrix.features || '-Vulkan' }} -no-snapshot -noaudio -no-boot-anim"
+          emulator-options: "-no-window -gpu ${{ matrix.gpu || 'swiftshader' }} -feature ${{ matrix.features || '-Vulkan' }} -no-snapshot -noaudio -no-boot-anim"
           disable-animations: true
           script: bash android-native/ci/emulator_ui.sh
       - uses: actions/upload-artifact@v4
