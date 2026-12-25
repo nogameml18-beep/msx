@@ -25,7 +25,7 @@ class Pos293Tests(unittest.TestCase):
             self.assertIn("isLive?Math.min(opening&&opening.startupLimit||8000,6500)", src, name)
             self.assertIn("metric._wvStartupExtended", src, name)
             # recover troca formato sozinho, sem exigir buffer manual
-            self.assertIn("mediaFormat==='mpegts.js'&&['TIMEOUT','NETWORK'].indexOf(reason)>=0)formatOverride='m3u8'", src, name)
+            self.assertIn("mediaFormat==='mpegts.js'&&(['TIMEOUT','NETWORK'].indexOf(reason)>=0||(reason==='STALL'&&failureCount>=2)))formatOverride='m3u8'", src, name)
             self.assertIn("troca de motor automaticamente", src, name)
             self.assertNotIn("use o buffer estável", src, name)
 
