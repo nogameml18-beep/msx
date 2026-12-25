@@ -11616,6 +11616,39 @@ function wvWaitLiveFrame(v,valid,ready){
  if(modern)arm();
  return function(){done=true;clean()}
 }
+
+function wvEnginePlan(v,hls,ts){
+ // Selecao automatica do reprodutor por capacidade real; UA so como pista.
+ // iOS Safari/PWA: HLS nativo; MSX/TV (LG/Samsung/demais): nativo da TV;
+ // Windows/Android navegador: MSE (HLS.js/mpegts.js com worker).
+ var ua='';try{ua=String(navigator.userAgent||'')}catch(e){}
+ var touch=0;try{touch=Number(navigator.maxTouchPoints)||0}catch(e){}
+ var platform='navegador';
+ if(typeof window!=='undefined'&&(window.tvx||window.MSX)||/Media Station X|MSX/i.test(ua))platform='MSX/TV';
+ else if(/iPhone|iPad|iPod/i.test(ua)||(/Macintosh/i.test(ua)&&touch>1))platform='iOS Safari';
+ else if(/webOS|NetCast|Tizen|VIDAA|Foxxum|SmartTV|BRAVIA|Android TV|Google TV|CrKey|AFT/i.test(ua))platform='TV';
+ else if(/Windows/i.test(ua))platform='Windows';
+ else if(/Android/i.test(ua))platform='Android';
+ else if(/Macintosh|Mac OS/i.test(ua))platform='macOS';
+ var nativeHls='',nativeTs='',mse=false;
+ try{nativeHls=v.canPlayType('application/vnd.apple.mpegurl')||''}catch(e){}
+ try{nativeTs=v.canPlayType('video/mp2t')||''}catch(e){}
+ try{mse=typeof MediaSource!=='undefined'||typeof ManagedMediaSource!=='undefined'}catch(e){}
+ var nativeFirst=platform==='iOS Safari'||platform==='MSX/TV'||platform==='TV';
+ if(hls){
+  if(nativeFirst&&nativeHls)return{platform:platform,engine:'hls-native',reason:platform+': HLS nativo'};
+  if(mse)return{platform:platform,engine:'hls-js',reason:platform+': HLS.js/MSE'};
+  if(nativeHls)return{platform:platform,engine:'hls-native',reason:platform+': HLS nativo (sem MSE)'};
+  return{platform:platform,engine:'hls-js',reason:platform+': HLS.js'};
+ }
+ if(ts){
+  if(nativeFirst&&nativeTs)return{platform:platform,engine:'ts-native',reason:platform+': TS nativo da TV/sistema'};
+  if(mse)return{platform:platform,engine:'mpegts-js',reason:platform+': mpegts.js/MSE'+(typeof Worker==='function'?' + worker':'')};
+  if(nativeTs)return{platform:platform,engine:'ts-native',reason:platform+': TS nativo (sem MSE)'};
+  return{platform:platform,engine:'mpegts-js',reason:platform+': mpegts.js'};
+ }
+ return{platform:platform,engine:'native',reason:platform+': HTML5 nativo'};
+}
 function attachMedia(v,url,isLive,onMessage,onFailure,forceLibrary,opening){detachMedia(v,url);if(!isLive&&chosen&&chosen._wvWebVod&&chosen._wvWebVod.url===url)v._wvWebVod=chosen._wvWebVod;var liveStarted=opening&&opening.liveStarted!=null?opening.liveStarted:performance.now();var tvTicket=tvRelayTicket(url);if(tvTicket)v._wvTvRelay={ticket:tvTicket,token:token};var epoch=v._wvMediaEpoch,prefs=preferences(),started=Date.now(),profile=bufferProfile(bootVodBuffer(prefs.buffer),isLive),effective=opening&&opening.liveProfile||isLive&&liveBufferProfile(),metric={format:'HTML5',waits:0,mode:effective?effective.id:bootVodBuffer(prefs.buffer),live:!!isLive,bufferAhead:null,maxBufferAhead:null,stallMs:0};if(!isLive&&chosen&&chosen._wvWebVodRoute&&wvWebVodContext&&wvNativeVodFor(chosen)===wvWebVodContext.g)metric.wvVod=wvWebVodDiagnosticText(wvWebVodContext);if(!isLive&&opening&&opening.audit){metric.retryCount=opening.audit.count;metric.retryCause=opening.audit.cause;metric.retryCauses=Array.isArray(opening.audit.recent)?opening.audit.recent.slice(-5):[]}if(v!==livePreview)lastMedia=metric;v._wvMetric=metric;
  var compatStartup=!isLive&&v._wvWebVod&&chosen._wvWebVodRoute==='Compatível / H.264'?
   {started:started,last:started,bytes:0,segments:0,limit:50000,idle:14000}:null;
@@ -11656,8 +11689,9 @@ v._wvStartupTimer=setTimeout(checkStartup,compatStartup?compatStartup.idle:openi
 if(isLive&&typeof MediaSource!=='undefined'&&!wvMsxHost&&(window.WhoVisionNative||/Android|Fire\s?TV|\bAFT[A-Z0-9]+\b/i.test(navigator.userAgent||'')))forceLibrary=true;
 var parsed;try{parsed=new URL(url);if(!/^https?:$/.test(parsed.protocol))throw Error()}catch(e){fail('Endereço de mídia inválido.',false,'ADDRESS');return}var path=parsed.pathname.toLowerCase(),hls=/\.m3u8$/.test(path),ts=/\.ts$/.test(path);
 if(location.protocol==='https:'&&parsed.protocol==='http:'){fail(cinemaOnly?'Não foi possível preparar o transporte seguro desta transmissão.':'Origem HTTP: utilize o player nativo MSX.',false,'HTTP');return}
-if(hls&&!forceLibrary&&v.canPlayType('application/vnd.apple.mpegurl')&&!(parsed.origin===location.origin&&path.indexOf('/api/device/hls/')===0&&typeof MediaSource!=='undefined')){metric.format='HLS nativo';v.src=url;start();return}
-if(ts&&!forceLibrary&&(!isLive||tvTicket)&&v.canPlayType('video/mp2t')){metric.format='TS nativo';v.src=url;start();return}
+var enginePlan=wvEnginePlan(v,hls,ts);metric.platform=enginePlan.platform;metric.engineReason=enginePlan.reason;
+if(hls&&!forceLibrary&&enginePlan.engine==='hls-native'&&!(parsed.origin===location.origin&&path.indexOf('/api/device/hls/')===0&&typeof MediaSource!=='undefined')){metric.format='HLS nativo';v.src=url;start();return}
+if(ts&&!forceLibrary&&(!isLive||tvTicket)&&enginePlan.engine==='ts-native'){metric.format='TS nativo';v.src=url;start();return}
 if(hls||ts){var name=hls?'hls':'mpegts';metric.format=hls?'HLS.js':'mpegts.js';if(ts&&!isLive)metric.linearOnly=true;loadMediaLibrary(name).then(function(){if(!valid()||failed)return;if(hls){if(!window.Hls||!Hls.isSupported()){if(!forceLibrary&&v.canPlayType('application/vnd.apple.mpegurl')){metric.format='HLS nativo';v.src=url;start();return}throw Error('HLS não suportado neste navegador.');}var quality=hlsVodQuality(prefs,isLive,typeof navigator==='undefined'?'':navigator.userAgent,screenHighDynamicRange());var player=new Hls(Object.assign({enableWorker:false,debug:false,lowLatencyMode:!!isLive,startLevel:-1,maxBufferLength:profile.target,maxMaxBufferLength:profile.max,maxBufferSize:profile.bytes,backBufferLength:profile.back},quality,effective?liveBufferHlsOptions(effective):{},v._wvWebVod?{startPosition:0,liveDurationInfinity:false}:{}));
 if(metric.wvVod&&Hls.Events.FRAG_LOADED)player.on(Hls.Events.FRAG_LOADED,function(_,data){
  var frag=data&&data.frag,sn=frag&&Number(frag.sn);
@@ -14932,7 +14966,7 @@ function openLiveDiagnostics(opener){
   var managed=!!(liveUnifiedView&&liveUnifiedView.valid()&&chosen._wvUnifiedKey);
   var waiting=a.waits||m.waits||0,error=a.last||v.error&&('MEDIA '+v.error.code)||'';
   var data=[
-   (m.format&&m.format!=='HTML5'?m.format:'HTML5 nativo')+(format!=='—'?' · '+format:''),
+   (m.format&&m.format!=='HTML5'?m.format:'HTML5 nativo')+(format!=='—'?' · '+format:'')+(m.engineReason?' · '+m.engineReason:''),
    v.videoWidth&&v.videoHeight?v.videoWidth+' × '+v.videoHeight:'—',
    (v.muted||v.volume===0)?'Mudo':audio?'Faixa '+(engine.audioTrack+1)+(/^[a-z]{2,3}(?:-[a-z]{2})?$/i.test(audio.lang||'')?' · '+audio.lang:''):v.readyState>=2&&!v.paused?'Ativo':'—',
    bitrate>0?Math.round(bitrate/1000)+' kbps':'—',
