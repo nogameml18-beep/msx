@@ -38,6 +38,7 @@ public final class NativeUiSmokeTest {
     private Context target;
     private UiDevice ui;
     private NativeMainActivity activity;
+    @Rule public final org.junit.rules.TestName testName=new org.junit.rules.TestName();
     private final AtomicReference<Throwable> failure=new AtomicReference<>();
     private volatile String chosenCategory="";
     private volatile String activeRevision=REV;
@@ -77,10 +78,49 @@ public final class NativeUiSmokeTest {
             try{return fixture(path,body,bearer);}catch(NativeApi.ApiError expected){throw expected;}catch(Throwable error){failure.compareAndSet(null,error);throw new java.io.IOException("Fixture contract error",error);}
         });
         Intent launch=new Intent(target,NativeMainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TASK);
-        activity=(NativeMainActivity)instrumentation.startActivitySync(launch);
-        // Skip the intro for unrelated catalogue tests so the brief waiting
-        // state remains observable; the dedicated test below plays it fully.
-        if(ui.wait(Until.hasObject(By.desc("Abertura WhoVision, toque ou OK para pular")),2500))ui.pressBack();
+        boolean isolateScrollFixture=android.os.Build.VERSION.SDK_INT>=29
+            &&"tablet".equals(InstrumentationRegistry.getArguments().getString("wvExpectedShape",""))
+            &&"backgroundHomeRefreshKeepsVerticalPosition".equals(testName.getMethodName());
+        if(isolateScrollFixture){
+            // This test starts with a real authentication/catalogue request,
+            // but does not test video. Skip using the normal Activity Back
+            // action after onCreate and before onResume allocates a decoder.
+            // The dedicated startup and every other journey keep actual video.
+            android.app.Application app=(android.app.Application)target.getApplicationContext();
+            java.util.concurrent.atomic.AtomicBoolean skipped=new java.util.concurrent.atomic.AtomicBoolean();
+            android.app.Application.ActivityLifecycleCallbacks isolate=new android.app.Application.ActivityLifecycleCallbacks(){
+                @Override public void onActivityCreated(android.app.Activity a,android.os.Bundle state){}
+                @Override public void onActivityStarted(android.app.Activity a){}
+                @Override public void onActivityResumed(android.app.Activity a){}
+                @Override public void onActivityPaused(android.app.Activity a){}
+                @Override public void onActivityStopped(android.app.Activity a){}
+                @Override public void onActivitySaveInstanceState(android.app.Activity a,android.os.Bundle state){}
+                @Override public void onActivityDestroyed(android.app.Activity a){}
+                @Override public void onActivityPostCreated(android.app.Activity a,android.os.Bundle state){
+                    if(a.getClass()!=NativeMainActivity.class||skipped.get())return;
+                    try{
+                        java.lang.reflect.Field field=NativeMainActivity.class.getDeclaredField("startupIntro");
+                        field.setAccessible(true);NativeStartupIntro intro=(NativeStartupIntro)field.get(a);
+                        assertNotNull("Normal startup has begun",intro);
+                        assertFalse("Isolate before allocating a video decoder",intro.isPlaying());
+                        assertFalse("No intro frame should precede the scroll test",intro.hasFirstFrame());
+                        a.onBackPressed();
+                        assertNull("Normal startup skip completed",field.get(a));
+                        skipped.set(true);
+                        android.util.Log.i("WV_UiFixture","Tablet background Home scroll isolated before intro decoder; normal auth retained");
+                    }catch(ReflectiveOperationException e){throw new AssertionError(e);}
+                }
+            };
+            instrumentation.runOnMainSync(()->app.registerActivityLifecycleCallbacks(isolate));
+            try{activity=(NativeMainActivity)instrumentation.startActivitySync(launch);}
+            finally{instrumentation.runOnMainSync(()->app.unregisterActivityLifecycleCallbacks(isolate));}
+            assertTrue("Scroll fixture used the normal startup skip before resume",skipped.get());
+        }else{
+            activity=(NativeMainActivity)instrumentation.startActivitySync(launch);
+            // Skip the intro for unrelated catalogue tests so the brief waiting
+            // state remains observable; the dedicated test below plays it fully.
+            if(ui.wait(Until.hasObject(By.desc("Abertura WhoVision, toque ou OK para pular")),2500))ui.pressBack();
+        }
     }
 
     @After public void teardown() {
