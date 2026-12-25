@@ -130,11 +130,11 @@ $('mediaMore').onclick=wvVodPlayerOptions;
 function wvParityMeasureLive(v,metric,ms){
  var protocols={'HLS nativo':'HLS','HLS.js':'HLS','TS nativo':'MPEG-TS','mpegts.js':'MPEG-TS'};
  var format=Object.prototype.hasOwnProperty.call(protocols,metric.format)?protocols[metric.format]:'HTML5';
- var buffered=Number(metric.bufferAhead),time=Number(ms);
+ var buffered=Math.max(Number(metric.bufferAhead)||0,Number(metric.reserveAhead)||0),time=Number(ms);
  if(!isFinite(time)||time<0)time=Number(metric.openMs)||0;
  time=Math.max(0,Math.min(time,3600000));
  return 'Primeira imagem em '+(time/1000).toFixed(1).replace('.',',')+'s · '+format+' · Buffer '+
-        (metric.bufferAhead==null||!isFinite(buffered)||buffered<0?'—':Math.min(buffered,3600).toFixed(1).replace('.',',')+' s');
+        (!isFinite(buffered)||buffered<=0?'—':Math.min(buffered,3600).toFixed(1).replace('.',',')+' s');
 }
 function wvParityFullscreen(){
  var root=$('play'),target=root.querySelector('.player'),request=target.requestFullscreen||target.webkitRequestFullscreen;
@@ -166,7 +166,7 @@ def with_tv_parity_player(html):
         ('function showLiveOpenTime(ms){clearLiveOpenToast();var n=el(\'div\',\'\',\'Canal aberto em \'+(ms/1000).toFixed(1).replace(\'.\',\',\')+\'s\');',
          SCRIPT+"function showLiveOpenTime(ms,video,info){clearLiveOpenToast();var n=el('div','',wvParityMeasureLive(video,info||{},ms));"),
         ('showLiveOpenTime(Math.max(0,performance.now()-liveStarted));',
-         '(sampleBuffer(),showLiveOpenTime(Math.max(0,performance.now()-liveStarted),v,metric));'),
+         '(sampleBuffer(),showLiveOpenTime(metric.firstFrameMs!=null?metric.firstFrameMs:Math.max(0,performance.now()-liveStarted),v,metric));'),
         ('<button id="cinemaToggle" aria-pressed="false">Modo Cinema</button>',
          '<button id="wvParityFullscreen" type="button" aria-pressed="false" hidden>Tela cheia</button><button id="cinemaToggle" aria-pressed="false">Modo Cinema</button>'),
         ("if(/^[a-zA-Z0-9.-]{1,253}$/.test(src.hostname))host=(tvRelayTicket(src.href)?'Relay HTTPS · ':'Direto · ')+src.hostname",
