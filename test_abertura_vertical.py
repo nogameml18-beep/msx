@@ -178,6 +178,70 @@ class AberturaVideoComSom(unittest.TestCase):
                 browser.close()
 
 
+class AberturaSessaoAtivaEPrimeiroPaint(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.http = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        cls.port = cls.http.server_port
+        cls.addClassCleanup(cls.http.server_close)
+        threading.Thread(target=cls.http.serve_forever, daemon=True).start()
+        cls.addClassCleanup(cls.http.shutdown)
+
+    def get(self, path, headers=None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            conn.request("GET", path,
+                         headers={"Host": host_routing.APP_HOST,
+                                  **(headers or {})})
+            response = conn.getresponse()
+            return response.status, response.headers, response.read()
+        finally:
+            conn.close()
+
+    def test_abertura_independe_de_sessao_e_vem_antes_da_sincronizacao(self):
+        # Overlay é o primeiro elemento do body, fora de qualquer gate de
+        # login/sessão: logado ou não, toca antes de sincronizar/Home.
+        for name in ("msx-tv.html", "msx-cinema.html", "msx-classic.html"):
+            html = server.ASSETS[name]
+            body = html.split("<body", 1)[1]
+            self.assertLess(body.find('id="wvOpeningAnimation"'), 400, name)
+            opening = html.split("wv-opening-animation")[1].split(
+                "</script>", 2)[0]
+            for gate in ("sessionStorage", "localStorage", "token",
+                         "Sincronizando"):
+                self.assertNotIn(gate, opening, (name, gate))
+            self.assertIn("AbortError", html, name)
+            self.assertIn("enterTapMode", html, name)
+
+    def test_primeiro_paint_escuro_e_splash_ios(self):
+        html = server.ASSETS["msx-tv.html"]
+        # Paint escuro e abertura cedo no head, antes do CSS grande do shell.
+        self.assertLess(html.find("wv-first-paint"), 6000)
+        self.assertIn("html,body{background:#070412!important", html)
+        self.assertIn('name="theme-color" content="#11091C"', html)
+        self.assertIn("apple-touch-startup-image", html)
+        for path in brand_assets.SPLASH_PATHS:
+            self.assertIn(path, html)
+            status, headers, body = self.get(path)
+            self.assertEqual(status, 200, path)
+            self.assertEqual(headers.get("Content-Type"), "image/png")
+            self.assertTrue(body.startswith(b"\x89PNG"), path)
+
+    def test_shell_tv_revalida_sem_bundle_antigo(self):
+        status, headers, body = self.get("/tv")
+        self.assertEqual(status, 200)
+        self.assertIn(b"wvOpeningAnimation", body)
+        self.assertEqual(headers.get("Cache-Control"),
+                         "no-cache, must-revalidate")
+        etag = headers.get("ETag")
+        self.assertTrue(etag)
+        status, headers, _body = self.get(
+            "/tv", headers={"If-None-Match": etag})
+        self.assertEqual(status, 304)
+        self.assertEqual(headers.get("Cache-Control"),
+                         "no-cache, must-revalidate")
+
+
 class VerificacaoLoginRetry(unittest.TestCase):
     def test_timeout_retry_automatico_mensagem_unica(self):
         html = server.ASSETS["msx-tv.html"]

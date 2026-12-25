@@ -30,6 +30,7 @@ _TOKENS = (
 
 _HEAD = """
 <!--wv-opening-animation-->
+<style id="wv-first-paint">html,body{background:#070412!important;color-scheme:dark}</style>
 <script>
 (function(){
   // Pré-carrega só o vídeo da orientação atual, antes do login aparecer.
@@ -61,8 +62,10 @@ _HEAD = """
 #wvOpeningAnimation.wvOpeningPlaying .wvOpeningVideo{opacity:1}
 #wvOpeningAnimation .wvOpeningBrand{position:absolute;top:50%;left:50%;
  -webkit-transform:translate(-50%,-50%);transform:translate(-50%,-50%);
- text-align:center;color:#fff;opacity:0;transition:opacity .45s ease;pointer-events:none}
-#wvOpeningAnimation.wvOpeningTap .wvOpeningBrand{opacity:1}
+ text-align:center;color:#fff;opacity:1;transition:opacity .45s ease;pointer-events:none}
+#wvOpeningAnimation.wvOpeningPlaying .wvOpeningBrand{opacity:0}
+#wvOpeningAnimation .wvOpeningEnter{opacity:0;transition:opacity .45s ease}
+#wvOpeningAnimation.wvOpeningTap .wvOpeningEnter{opacity:1}
 #wvOpeningAnimation .wvOpeningBrand img{width:92px;height:92px;border-radius:22px;
  box-shadow:0 18px 60px rgba(123,47,247,.55)}
 #wvOpeningAnimation .wvOpeningWord{margin:16px 0 0;font:700 30px/1.1 Arial,sans-serif;
@@ -219,7 +222,11 @@ _BODY = """
       promise.catch(function(err){
         if(finished||playing)return;
         if(err&&err.name==='NotAllowedError')enterTapMode();
-        else if(err&&err.name==='AbortError'){}
+        else if(err&&err.name==='AbortError'){
+          // iOS também bloqueia som com AbortError: vira toque para entrar,
+          // nunca some sem abertura nem fica em tela preta.
+          later(function(){if(!playing)enterTapMode()},900);
+        }
         else videoFailed();
       });
     }
@@ -255,7 +262,11 @@ _BODY = """
     video.addEventListener('ended',finish);
     video.addEventListener('error',videoFailed,true);
   }
-  // Rede lenta: nunca tela preta nem poster travado; fade para o login.
+  // Autoplay pendente/bloqueado sem rejeição clara: splash de toque.
+  later(function(){
+    if(!finished&&!playing&&!tapMode&&video.readyState>=2)enterTapMode();
+  },2500);
+  // Rede lenta: nunca tela preta nem poster travado; fade para o estado atual.
   later(function(){
     if(!finished&&!playing&&!tapMode&&video.readyState<3)finish();
   },7000);
@@ -273,7 +284,13 @@ def apply(html):
     head = brand_assets.APP_HEAD + _HEAD
     for token, value in _TOKENS:
         head = head.replace(token, value)
-    html = html.replace("</head>", head + "</head>", 1)
+    # Cedo no head (após o charset): primeiro paint já escuro, sem flash
+    # branco/cinza, e pré-carga do vídeo antes do CSS/JS grandes do shell.
+    charset = re.search(r'<meta\s+charset=[^>]*>', html, re.I)
+    if charset:
+        html = html[:charset.end()] + head + html[charset.end():]
+    else:
+        html = re.sub(r"(<head\b[^>]*>)", r"\1" + head, html, count=1)
     body = _BODY
     for token, value in _TOKENS:
         body = body.replace(token, value)

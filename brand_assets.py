@@ -16,9 +16,20 @@ ICON_MASKABLE_PATH = "/brand/whovision-icon-maskable-512.png"
 APPLE_ICON_PATH = "/brand/whovision-apple-touch-icon.png"
 COVER_PATH = "/brand/whovision-cover-1200x630.png"
 FAVICON_PATH = "/favicon.ico"
+# Splash escuro do atalho iOS: sem isto o iPhone mostra tela branca/cinza
+# vazia entre tocar no atalho e o primeiro paint do aplicativo.
+SPLASH_SIZES = (
+    (1290, 2796, 3), (1179, 2556, 3), (1284, 2778, 3), (1170, 2532, 3),
+    (1242, 2688, 3), (1125, 2436, 3), (828, 1792, 2), (750, 1334, 2),
+    (2048, 2732, 2), (1668, 2388, 2), (1536, 2048, 2),
+)
+SPLASH_PATHS = {
+    f"/brand/whovision-splash-{w}x{h}.png": (w, h, ratio)
+    for w, h, ratio in SPLASH_SIZES
+}
 ASSET_PATHS = frozenset((
     SVG_PATH, ICON_192_PATH, ICON_512_PATH, ICON_MASKABLE_PATH,
-    APPLE_ICON_PATH, COVER_PATH, FAVICON_PATH,
+    APPLE_ICON_PATH, COVER_PATH, FAVICON_PATH, *SPLASH_PATHS,
 ))
 
 DARK = (17, 9, 28, 255)       # #11091C
@@ -48,8 +59,18 @@ HEAD = (
     '<meta name="theme-color" content="#11091C">'
 )
 
+_SPLASH_LINKS = "".join(
+    f'<link rel="apple-touch-startup-image" '
+    f'media="(device-width: {w // ratio}px) and '
+    f'(device-height: {h // ratio}px) and '
+    f'(-webkit-device-pixel-ratio: {ratio}) and (orientation: portrait)" '
+    f'href="{_versioned(path)}">'
+    for path, (w, h, ratio) in SPLASH_PATHS.items()
+)
+
 APP_HEAD = (
     HEAD
+    + _SPLASH_LINKS
     + '<link rel="manifest" href="/tv/manifest.webmanifest">'
     + '<meta name="mobile-web-app-capable" content="yes">'
     + '<meta name="apple-mobile-web-app-capable" content="yes">'
@@ -183,7 +204,26 @@ def _cover_image():
     return image.convert("RGB")
 
 
-@lru_cache(maxsize=16)
+def _splash_image(width, height):
+    """Fundo escuro WhoVision + símbolo central, no tamanho exato do iOS."""
+    from PIL import Image, ImageDraw, ImageFilter
+
+    image = Image.new("RGB", (width, height), (7, 4, 18))
+    glow = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(glow)
+    cx, cy = width // 2, height // 2
+    radius = int(min(width, height) * 0.62)
+    draw.ellipse((cx - radius, cy - radius, cx + radius, cy + radius),
+                 fill=(124, 58, 237, 96))
+    image = Image.alpha_composite(
+        image.convert("RGBA"), glow.filter(ImageFilter.GaussianBlur(90)))
+    icon_size = int(min(width, height) * 0.34)
+    icon = _icon_image(icon_size)
+    image.alpha_composite(icon, (cx - icon_size // 2, cy - icon_size // 2))
+    return image.convert("RGB")
+
+
+@lru_cache(maxsize=24)
 def asset(path):
     """Retorna (bytes, content-type) de um asset de marca conhecido."""
     if path == SVG_PATH:
@@ -198,6 +238,9 @@ def asset(path):
         return _png(_icon_image(180, full_bleed=True, safe_zone=True)), "image/png"
     if path == COVER_PATH:
         return _png(_cover_image()), "image/png"
+    if path in SPLASH_PATHS:
+        width, height, _ratio = SPLASH_PATHS[path]
+        return _png(_splash_image(width, height)), "image/png"
     if path == FAVICON_PATH:
         out = BytesIO()
         _icon_image(64).save(out, format="ICO", sizes=[(16, 16), (32, 32), (48, 48)])
