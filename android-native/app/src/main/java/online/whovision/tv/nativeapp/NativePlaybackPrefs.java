@@ -29,6 +29,11 @@ final class NativePlaybackPrefs {
         String memory=key+"liveSuccess|"+playlist+"|"+NativeRecoveryPolicy.normalize(sourceFormat);
         return System.currentTimeMillis()-p.getLong(memory+"|at",0)<86400000L?p.getString(memory,""):"";
     }
+    String vodAudioLanguage(){return NativeTrackLabels.preferenceLanguage(get("vodAudioLanguage",""));}
+    void rememberVodAudioLanguage(String language){
+        String safe=NativeTrackLabels.preferenceLanguage(language);
+        if(safe.isEmpty())p.edit().remove(key+"vodAudioLanguage").apply();else set("vodAudioLanguage",safe);
+    }
     int skipOpeningSeconds(){
         try{return NativeEpisodeActions.manualSeconds(Integer.parseInt(get("skipOpening","60")));}
         catch(NumberFormatException invalid){return 60;}

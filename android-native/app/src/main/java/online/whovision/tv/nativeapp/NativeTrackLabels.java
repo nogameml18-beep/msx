@@ -24,6 +24,15 @@ final class NativeTrackLabels {
         }
         return name;
     }
+    static boolean showAudioSelector(int supportedTracks){return supportedTracks>1;}
+    static String preferenceLanguage(String language){
+        if(language==null)return "";
+        String tag=language.trim().replace('_','-');
+        if(tag.length()>35||!tag.matches("(?i)[a-z]{2,3}(?:-[a-z]{4})?(?:-(?:[a-z]{2}|[0-9]{3}))?"))return "";
+        Locale parsed=Locale.forLanguageTag(tag);String code=parsed.getLanguage();
+        if(code.isEmpty()||code.equals("und")||code.equals("mul")||code.equals("zxx")||languageName(tag).isEmpty())return "";
+        return parsed.toLanguageTag();
+    }
     static String disambiguate(String name,int ordinal,boolean duplicate) {
         return duplicate?name+" · Faixa "+ordinal:name;
     }

@@ -125,6 +125,8 @@ public final class NativePlayerSmokeTest {
             "catalog_mode","m3u","code","TRACKTEST1","expires",4102444800L));
         NativeLiveSession.install(fake,session,new org.json.JSONArray().put(NativeApi.json("kind","movie","seq",1,"name","Fixture de faixas")),0);
         NativeLiveSession.Holder holder=NativeLiveSession.get();
+        NativePlaybackPrefs prefs=new NativePlaybackPrefs(target,holder.session.code,holder.profile);
+        prefs.rememberVodAudioLanguage(null);
         NativePlayerActivity activity=null;NativePlayerActivity.installTestMedia(true);
         androidx.test.uiautomator.UiDevice ui=androidx.test.uiautomator.UiDevice.getInstance(instrumentation);
         try{
@@ -150,26 +152,28 @@ public final class NativePlayerSmokeTest {
                 player.get().pause();
                 View audio=findByDescription(decor,"Áudio");assertNotNull(audio);assertTrue(audio.performClick());
             });
-            choose(ui,"Áudio: Português");
+            choose(instrumentation,screen,"Áudio: Português",true);
             assertTrue("Actual Portuguese audio selected by explicit override",waitPlayer(instrumentation,8000,()->
                 selectedOverride(player.get(),androidx.media3.common.C.TRACK_TYPE_AUDIO,"pt","por")));
+            assertTrue(prefs.vodAudioLanguage().matches("pt|por"));
             instrumentation.runOnMainSync(()->{
                 View audio=findByDescription(screen.getWindow().getDecorView(),"Áudio");assertNotNull(audio);assertTrue(audio.performClick());
             });
-            choose(ui,"Áudio: Inglês");
+            choose(instrumentation,screen,"Áudio: Inglês",false);
             assertTrue("Actual English audio selected by explicit override",waitPlayer(instrumentation,8000,()->
                 selectedOverride(player.get(),androidx.media3.common.C.TRACK_TYPE_AUDIO,"en","eng")));
+            assertTrue(prefs.vodAudioLanguage().matches("en|eng"));
             instrumentation.runOnMainSync(()->{
                 View subtitle=findByDescription(screen.getWindow().getDecorView(),"Legendas");
                 assertNotNull(subtitle);assertTrue(subtitle.performClick());
             });
-            choose(ui,"Legendas: Inglês");
+            choose(instrumentation,screen,"Legendas: Inglês",false);
             assertTrue("Actual English subtitle selected by explicit override",waitPlayer(instrumentation,8000,()->
                 selectedOverride(player.get(),androidx.media3.common.C.TRACK_TYPE_TEXT,"en","eng")));
             instrumentation.runOnMainSync(()->{
                 View subtitle=findByDescription(screen.getWindow().getDecorView(),"Legendas");assertNotNull(subtitle);assertTrue(subtitle.performClick());
             });
-            choose(ui,"Legendas: Português");
+            choose(instrumentation,screen,"Legendas: Português",false);
             assertTrue("Actual Portuguese subtitle selected by explicit override",waitPlayer(instrumentation,8000,()->
                 selectedOverride(player.get(),androidx.media3.common.C.TRACK_TYPE_TEXT,"pt","por")));
             instrumentation.runOnMainSync(()->{player.get().seekTo(2000);player.get().play();});
@@ -182,24 +186,75 @@ public final class NativePlayerSmokeTest {
                 player.get().pause();View subtitle=findByDescription(screen.getWindow().getDecorView(),"Legendas");
                 assertNotNull(subtitle);assertTrue(subtitle.performClick());
             });
-            choose(ui,"Legendas: Desligadas");
+            choose(instrumentation,screen,"Legendas: Desligadas",false);
             assertTrue("Off disables the actual text track and clears cues",waitPlayer(instrumentation,8000,()->{
                 if(!player.get().getTrackSelectionParameters().disabledTrackTypes.contains(androidx.media3.common.C.TRACK_TYPE_TEXT))return false;
                 for(androidx.media3.common.Tracks.Group g:player.get().getCurrentTracks().getGroups())
                     if(g.getType()==androidx.media3.common.C.TRACK_TYPE_TEXT&&g.isSelected())return false;
                 return player.get().getCurrentCues().cues.isEmpty();
             }));
+            instrumentation.runOnMainSync(()->{
+                View audio=findByDescription(screen.getWindow().getDecorView(),"Áudio");assertNotNull(audio);assertTrue(audio.performClick());
+            });
+            choose(instrumentation,screen,"Áudio: Automático",false);
+            assertEquals("",prefs.vodAudioLanguage());
+            assertTrue("Automatic mode removes audio override",waitPlayer(instrumentation,8000,()->{
+                for(androidx.media3.common.TrackSelectionOverride override:player.get().getTrackSelectionParameters().overrides.values())
+                    if(override.getType()==androidx.media3.common.C.TRACK_TYPE_AUDIO)return false;
+                return true;
+            }));
         }finally{
+            prefs.rememberVodAudioLanguage(null);
             if(activity!=null){final NativePlayerActivity closing=activity;instrumentation.runOnMainSync(closing::finish);instrumentation.waitForIdleSync();}
             NativeLiveSession.clear(holder);
             NativePlayerActivity.installTestMedia(false);fixture.delete();
         }
     }
-    private static void choose(androidx.test.uiautomator.UiDevice ui,String startsWith){
-        androidx.test.uiautomator.UiObject2 row=ui.wait(androidx.test.uiautomator.Until.findObject(
-            androidx.test.uiautomator.By.descStartsWith(startsWith)),5000);
-        assertNotNull("Opção disponível: "+startsWith,row);row.click();
-        assertTrue("Diálogo da faixa fechado após o toque: "+startsWith,ui.wait(androidx.test.uiautomator.Until.gone(androidx.test.uiautomator.By.descStartsWith(startsWith)),5000));
+    private static View trackRow(View v,String prefix){
+        if(v==null)return null;
+        CharSequence desc=v.getContentDescription();
+        if(desc!=null&&desc.toString().startsWith(prefix))return v;
+        if(v instanceof ViewGroup){
+            ViewGroup group=(ViewGroup)v;
+            for(int i=0;i<group.getChildCount();i++){
+                View found=trackRow(group.getChildAt(i),prefix);if(found!=null)return found;
+            }
+        }
+        return null;
+    }
+    private static void choose(Instrumentation instrumentation,NativePlayerActivity screen,String startsWith,boolean accessibility){
+        assertTrue("Diálogo focado e alvo plenamente visível: "+startsWith,waitPlayer(instrumentation,5000,()->{
+            View decor=screen.trackDialogDecorForTest();View row=trackRow(decor,startsWith);
+            android.graphics.Rect visible=new android.graphics.Rect();
+            if(decor==null||!decor.hasWindowFocus()||row==null||!row.isShown()||!row.getGlobalVisibleRect(visible))return false;
+            boolean full=visible.width()>=row.getWidth()-2&&visible.height()>=row.getHeight()-2
+                &&row.getHeight()>=Math.round(48*row.getResources().getDisplayMetrics().density);
+            if(!full)row.requestRectangleOnScreen(new android.graphics.Rect(0,0,row.getWidth(),row.getHeight()),true);
+            return full;
+        }));
+        instrumentation.runOnMainSync(()->{
+            View decor=screen.trackDialogDecorForTest();View row=trackRow(decor,startsWith);
+            assertNotNull(row);assertTrue(row instanceof android.widget.Button);
+            assertTrue(row.isEnabled());assertTrue(row.isFocusable());assertTrue(row.isClickable());assertTrue(row.hasOnClickListeners());
+            if(accessibility){
+                assertTrue("Ação acessível do botão real: "+startsWith,row.performAccessibilityAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK,null));
+            }else{
+                // Use the focused dialog's own coordinate space (not stale
+                // physical-screen coordinates during landscape rotation).
+                int[] rowXY=new int[2],decorXY=new int[2];
+                row.getLocationOnScreen(rowXY);decor.getLocationOnScreen(decorXY);
+                float x=rowXY[0]-decorXY[0]+row.getWidth()/2f,y=rowXY[1]-decorXY[1]+row.getHeight()/2f;
+                assertTrue(x>=0&&x<decor.getWidth()&&y>=0&&y<decor.getHeight());
+                long time=SystemClock.uptimeMillis();
+                android.view.MotionEvent down=android.view.MotionEvent.obtain(time,time,android.view.MotionEvent.ACTION_DOWN,x,y,0);
+                android.view.MotionEvent up=android.view.MotionEvent.obtain(time,time+30,android.view.MotionEvent.ACTION_UP,x,y,0);
+                try{
+                    assertTrue("Toque recebido no diálogo: "+startsWith,decor.dispatchTouchEvent(down));
+                    assertTrue("Soltar toque no botão: "+startsWith,decor.dispatchTouchEvent(up));
+                }finally{down.recycle();up.recycle();}
+            }
+        });
+        assertTrue("Diálogo fechado: "+startsWith,waitPlayer(instrumentation,5000,()->screen.trackDialogDecorForTest()==null));
     }
     private static boolean selectedOverride(Player player,int type,String shortCode,String longCode){
         for(androidx.media3.common.Tracks.Group g:player.getCurrentTracks().getGroups())if(g.getType()==type)

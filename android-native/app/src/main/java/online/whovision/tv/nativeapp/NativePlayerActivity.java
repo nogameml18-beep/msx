@@ -615,7 +615,7 @@ public final class NativePlayerActivity extends Activity {
                 case "audio":
                     audioBox=live?circular("♪","Áudio",()->trackDialog(C.TRACK_TYPE_AUDIO))
                         :circularIcon("audio","Áudio",()->trackDialog(C.TRACK_TYPE_AUDIO),null,false);
-                    audioBox.setVisibility(live?View.GONE:View.VISIBLE);row.addView(audioBox);break;
+                    audioBox.setVisibility(View.GONE);row.addView(audioBox);break;
                 case "subtitle":
                     subtitleBox=live?circular("CC","Legenda",()->trackDialog(C.TRACK_TYPE_TEXT))
                         :circularIcon("subtitle","Legendas",()->trackDialog(C.TRACK_TYPE_TEXT),null,false);
@@ -1391,6 +1391,11 @@ public final class NativePlayerActivity extends Activity {
         cacheAuthorized(holder.index,url);
         hasSwitchedVod=true;
         getIntent().putExtra("url",url).putExtra("title",item.optString("name","Reprodução"));
+        if(trackSelector!=null){
+            String language=preferences.vodAudioLanguage();
+            trackSelector.setParameters(trackSelector.buildUponParameters().clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                .setPreferredAudioLanguage(language.isEmpty()?null:language));
+        }
         player.setMediaItem(MediaItem.fromUri(Uri.parse(fixtureMedia==null?url:fixtureMedia)),0L);
         player.setPlaybackSpeed(playbackSpeed);
         player.prepare();
@@ -1905,9 +1910,11 @@ public final class NativePlayerActivity extends Activity {
     }
     private void refreshTrackButtons(){
         if(!live){
-            // VOD always exposes both discovery controls. An absent track is
-            // explained in the chooser, never replaced by a fake language.
-            if(audioBox!=null)audioBox.setVisibility(View.VISIBLE);
+            // One or zero supported audio tracks offers no switching action.
+            int supportedAudio=0;
+            if(player!=null&&alternate==null)for(Tracks.Group group:player.getCurrentTracks().getGroups())
+                if(group.getType()==C.TRACK_TYPE_AUDIO)for(int i=0;i<group.length;i++)if(group.isTrackSupported(i))supportedAudio++;
+            if(audioBox!=null)audioBox.setVisibility(NativeTrackLabels.showAudioSelector(supportedAudio)?View.VISIBLE:View.GONE);
             if(subtitleBox!=null)subtitleBox.setVisibility(View.VISIBLE);
             return;
         }
@@ -1925,6 +1932,7 @@ public final class NativePlayerActivity extends Activity {
         button.setAllCaps(false);button.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
         button.setContentDescription((audio?"Áudio: ":"Legendas: ")+title+(selected?" · selecionada":"")+(enabled?"":" · incompatível"));
         button.setEnabled(enabled);button.setFocusable(enabled);
+        button.setMinHeight(dp(48));button.setMinimumHeight(dp(48));button.setSingleLine(false);
         if(!enabled)button.setAlpha(.55f);
         button.setId(View.generateViewId());
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
@@ -1952,9 +1960,17 @@ public final class NativePlayerActivity extends Activity {
         params.clearOverridesOfType(type);
         params.setTrackTypeDisabled(type,off);
         if(active!=null)params.setOverrideForType(new TrackSelectionOverride(active.getMediaTrackGroup(),choice.index));
+        if(!live&&type==C.TRACK_TYPE_AUDIO){
+            String language=active==null?"":NativeTrackLabels.preferenceLanguage(active.getTrackFormat(choice.index).language);
+            preferences.rememberVodAudioLanguage(language);
+            params.setPreferredAudioLanguage(language.isEmpty()?null:language);
+        }
         selector.setParameters(params);
         // No premature success: reopening uses onTracksChanged / the real
         // selected tracks even if a decoder or a source subsequently fails.
+    }
+    View trackDialogDecorForTest(){
+        return trackPanel!=null&&trackPanel.isShowing()&&trackPanel.getWindow()!=null?trackPanel.getWindow().getDecorView():null;
     }
     private void trackDialog(int type){
         if(trackPanel!=null&&trackPanel.isShowing())return;
@@ -1978,7 +1994,7 @@ public final class NativePlayerActivity extends Activity {
         else hint=audio?"Escolha uma faixa de áudio da fonte.":"Escolha uma legenda da fonte ou deixe desligada.";
         TextView status=label(hint,tv?15:13,0xffcfcae5,false);
         status.setPadding(0,dp(6),0,dp(10));panel.addView(status);
-        ScrollView scroll=hiddenScroll();
+        ScrollView scroll=hiddenScroll();scroll.setFillViewport(true);
         LinearLayout rows=new LinearLayout(this);rows.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(rows);panel.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         Button preferred=null;
@@ -1999,6 +2015,13 @@ public final class NativePlayerActivity extends Activity {
         }
         Button close=action("Voltar",false,dialog::dismiss);panel.addView(close,new LinearLayout.LayoutParams(-1,dp(48)));
         dialog.setContentView(panel);
+        if(dialog.getWindow()!=null){
+            dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
+            dialog.getWindow().setWindowAnimations(0);
+            dialog.getWindow().setGravity(Gravity.CENTER);
+            dialog.getWindow().getDecorView().setSystemUiVisibility(getWindow().getDecorView().getSystemUiVisibility());
+            if(Build.VERSION.SDK_INT>=30)dialog.getWindow().setDecorFitsSystemWindows(false);
+        }
         dialog.setOnDismissListener(d->{
             if(trackPanel==dialog)trackPanel=null;
             if(isFinishing())return;
@@ -2013,6 +2036,13 @@ public final class NativePlayerActivity extends Activity {
             dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
             dialog.getWindow().setLayout(Math.min(dp(520),getResources().getDisplayMetrics().widthPixels-dp(32)),
                 Math.min(dp(420),getResources().getDisplayMetrics().heightPixels-dp(24)));
+            if(Build.VERSION.SDK_INT>=30){
+                WindowInsetsController controller=dialog.getWindow().getInsetsController();
+                if(controller!=null){
+                    controller.hide(WindowInsets.Type.systemBars());
+                    controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                }
+            }
         }
         if(preferred!=null)preferred.requestFocus();
         else if(rows.getChildCount()>0&&rows.getChildAt(0).isEnabled())rows.getChildAt(0).requestFocus();
@@ -2278,6 +2308,10 @@ public final class NativePlayerActivity extends Activity {
                 .setMaxVideoFrameRate(30).setPreferredVideoMimeType(MimeTypes.VIDEO_H264)
                 .setExceedVideoConstraintsIfNecessary(false)
                 .setExceedRendererCapabilitiesIfNecessary(false));
+        }
+        if(!live){
+            String language=preferences.vodAudioLanguage();
+            selector.setParameters(selector.buildUponParameters().setPreferredAudioLanguage(language.isEmpty()?null:language));
         }
         // Buffer tuned per kind: live starts fast on zap but holds enough to
         // avoid rebuffer flicker; VOD buffers deeper for stable seek/resume.
