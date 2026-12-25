@@ -16,24 +16,25 @@ APP = "tv.whovision.online"
 
 
 class HelpContentTests(unittest.TestCase):
-    def test_public_help_is_shared_by_both_official_hosts(self):
+    def test_public_help_is_not_exposed(self):
         for host in (PANEL, APP):
             self.assertIsNone(hr.decision(host, "/ajuda"))
-        self.assertIn("/ajuda", hr.sitemap("panel"))
-        self.assertIn("/ajuda", hr.sitemap("app"))
+        self.assertNotIn("/ajuda", hr.sitemap("panel"))
+        self.assertNotIn("/ajuda", hr.sitemap("app"))
 
-    def test_landings_have_help_button_and_minimal_cards(self):
+    def test_landings_have_no_help_and_minimal_cards(self):
         for kind in ("panel", "app"):
             page = hr.landing_html(kind)
-            self.assertIn('href="/ajuda"', page)
-            self.assertIn('aria-label="Ajudas e Links"', page)
-            self.assertIn(">?</a>", page)
+            self.assertNotIn("/ajuda", page)
+            self.assertNotIn("Ajudas e Links", page)
+            self.assertNotIn("tutorial", page.lower())
+            self.assertNotIn(">?</a>", page)
             self.assertGreaterEqual(page.count("<article"), 9)
             self.assertNotIn("<form", page.lower())
             self.assertNotIn("password", page.lower())
         panel = hr.landing_html("panel")
         for text in ("WhoVision oficial", "Área de revenda",
-                     "Abrir o aplicativo", "Ajudas e Links"):
+                     "Abrir o aplicativo", "Baixar o aplicativo"):
             self.assertIn(text, panel)
         for termo in ("EPG", "DNS", "código do provedor", "login novo",
                       "sub-dispositivo", "MSX"):
@@ -67,7 +68,10 @@ class HelpContentTests(unittest.TestCase):
         page = admin_v2_page.render()
         self.assertIn('id="helpBtn"', page)
         self.assertIn('aria-label="Ajudas e Links"', page)
-        self.assertIn('class="loginHelp" href="/ajuda"', page)
+        self.assertNotIn("loginHelp", page)
+        login = page[page.index('id="login"'):page.index('id="app"')]
+        self.assertNotIn("Ajudas e Links", login)
+        self.assertNotIn("/ajuda", login)
         self.assertIn("help:'Ajudas e Links'", page)
         self.assertIn("path==='/admin/ajuda'", page)
         self.assertIn("return '/admin/ajuda'", page)
@@ -115,24 +119,23 @@ class HelpHttpTests(unittest.TestCase):
         conn.close()
         return response.status, body, headers
 
-    def test_help_route_on_both_hosts(self):
+    def test_public_help_route_redirects_home_on_both_hosts(self):
         for host in (PANEL, APP):
             status, body, headers = self.request("/ajuda", host)
-            self.assertEqual(status, 200)
-            self.assertIn("<h1>Ajudas e Links</h1>", body)
-            self.assertIn('aria-label="Ajudas e Links"', body)
-            self.assertIn("Strict-Transport-Security", headers)
+            self.assertEqual(status, 302)
+            self.assertEqual(headers.get("Location"), "/")
+            self.assertNotIn("Ajudas e Links", body)
 
     def test_internal_help_requires_panel_session(self):
         status, body, _ = self.request("/admin/ajuda", PANEL)
         self.assertEqual(status, 401)
         self.assertIn("Entre primeiro em /admin", body)
 
-    def test_download_has_help_header(self):
+    def test_download_has_no_help_header(self):
         status, body, _ = self.request("/download", APP)
         self.assertEqual(status, 200)
-        self.assertIn('href="/ajuda"', body)
-        self.assertIn('aria-label="Ajudas e Links"', body)
+        self.assertNotIn("/ajuda", body)
+        self.assertNotIn("Ajudas e Links", body)
 
 
 if __name__ == "__main__":

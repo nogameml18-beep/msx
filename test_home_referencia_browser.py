@@ -27,9 +27,9 @@ class HomeReferenceBrowserTests(unittest.TestCase):
                         page.set_content(host_routing.landing_html(kind))
 
                         reseller = page.get_by_role("link", name="Área de revenda").first
-                        help_link = page.get_by_role("link", name="Ajudas e Links", exact=True).first
                         expect(reseller).to_be_visible()
-                        expect(help_link).to_be_visible()
+                        expect(page.get_by_role(
+                            "link", name="Ajudas e Links")).to_have_count(0)
                         expect(page.get_by_role(
                             "heading",
                             name="Sua lista, em qualquer tela.",
@@ -45,9 +45,7 @@ class HomeReferenceBrowserTests(unittest.TestCase):
 
                         header_box = page.locator("header").bounding_box()
                         reseller_box = reseller.bounding_box()
-                        help_box = help_link.bounding_box()
                         self.assertLessEqual(reseller_box["height"], 44)
-                        self.assertLessEqual(help_box["height"], 44)
                         self.assertGreaterEqual(reseller_box["y"], header_box["y"])
                         self.assertLessEqual(
                             reseller_box["y"] + reseller_box["height"],

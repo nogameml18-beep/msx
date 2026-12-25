@@ -1,4 +1,4 @@
-"""Geometria e interação reais da ajuda pública e interna em Chromium."""
+"""Geometria e interação reais da ajuda interna em Chromium."""
 import os
 import unittest
 from urllib.parse import urlsplit
@@ -15,7 +15,7 @@ class HelpBrowserTests(unittest.TestCase):
         self.assertTrue(page.evaluate(
             "document.documentElement.scrollWidth <= innerWidth + 1"))
 
-    def test_public_help_search_filters_and_geometry(self):
+    def test_home_has_no_help_and_internal_help_search_filters(self):
         with sync_playwright() as pw:
             browser = pw.chromium.launch(
                 executable_path=os.getenv("WV_CHROMIUM_PATH") or None)
@@ -25,7 +25,7 @@ class HelpBrowserTests(unittest.TestCase):
                     errors = []
                     page.on("pageerror", lambda error: errors.append(str(error)))
                     page.set_content(host_routing.landing_html("panel"))
-                    expect(page.get_by_role("link", name="Ajudas e Links", exact=True).first).to_be_visible()
+                    expect(page.get_by_role("link", name="Ajudas e Links")).to_have_count(0)
                     self.assert_no_horizontal_overflow(page)
 
                     page.set_content(help_page.help_html(

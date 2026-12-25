@@ -101,7 +101,7 @@ class PanelOriginLandingTests(unittest.TestCase):
     def test_landing_unit(self):
         page = hr.landing_html("panel")
         for text in ("WhoVision oficial", "Área de revenda",
-                     "Abrir o aplicativo", "Ajudas e Links"):
+                     "Abrir o aplicativo", "Baixar o aplicativo"):
             self.assertIn(text, page)
 
 

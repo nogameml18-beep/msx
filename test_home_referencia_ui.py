@@ -15,7 +15,6 @@ class HomeReferenceTests(unittest.TestCase):
             page = hr.landing_html(kind)
             for text in (
                 "Área de revenda",
-                'aria-label="Ajudas e Links"',
                 "Aviso importante",
                 "O WhoVision é um tocador de mídia.",
                 "Sua lista, em qualquer tela.",
@@ -77,7 +76,8 @@ class HomeReferenceTests(unittest.TestCase):
             self.assertNotIn("depoimento", page.lower())
             for termo in ("EPG", "DNS", "código do provedor", "login novo",
                           "sub-dispositivo", "MSX", "Master", "M3U", "Xtream",
-                          "monitoramento", "créditos"):
+                          "monitoramento", "créditos", "Ajudas e Links",
+                          "/ajuda", "tutorial", ">?</a>"):
                 self.assertNotIn(termo, page)
             self.assertEqual(page.count("data-carousel-slide role="), 4)
             self.assertEqual(page.count("data-carousel-dot aria-label="), 4)
@@ -114,11 +114,7 @@ class HomeReferenceTests(unittest.TestCase):
         self.assertIn('href="/download">Baixar o aplicativo</a>', app)
         self.assertIn(f'href="https://{PANEL}/admin">Entrar no painel</a>', app)
 
-        for href in (
-            "/ajuda?tutorial=android-android-tv-e-fire-tv",
-            "/ajuda",
-            "#onde-funciona",
-        ):
+        for href in ("#onde-funciona",):
             self.assertIn(f'href="{href}"', panel)
             self.assertIn(f'href="{href}"', app)
 

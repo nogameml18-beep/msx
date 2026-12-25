@@ -2,7 +2,7 @@
 
 Vitrine discreta no espírito das referências enviadas por Kauan, com marca,
 cores e textos próprios. A home mostra benefícios e o aplicativo; detalhes de
-funcionamento ficam em Ajudas e Links. A mesma página atende o domínio do
+funcionamento não aparece na vitrine. A mesma página atende o domínio do
 painel e o do aplicativo; apenas os destinos dos CTAs mudam por superfície.
 """
 from html import escape
@@ -27,9 +27,7 @@ font-weight:800;transition:transform .18s ease,border-color .18s ease,background
 .btn:hover{transform:translateY(-1px);border-color:#9276cc}
 .btn.primary{background:linear-gradient(105deg,#6d28d9,#c026d3);border-color:transparent;color:#fff;
 box-shadow:0 16px 38px #7e22ce33}.resellerBtn{min-height:38px;padding:6px 13px;border-radius:999px;
-background:#101018;font-size:.87rem;white-space:nowrap}.helpBtn{width:38px;min-height:38px;padding:0;
-border-radius:999px;background:#2a2142;border-color:#7252b5;font-size:1.1rem}
-.eyebrow{color:#c6acff;font-size:.72rem;font-weight:850;letter-spacing:.17em;text-transform:uppercase}
+background:#101018;font-size:.87rem;white-space:nowrap}.eyebrow{color:#c6acff;font-size:.72rem;font-weight:850;letter-spacing:.17em;text-transform:uppercase}
 .notice{margin-top:24px;padding:clamp(20px,4vw,30px);border:1px solid #343442;border-left:4px solid #a855f7;
 border-radius:22px;background:linear-gradient(150deg,#15151d,#0e0e13 72%);box-shadow:0 18px 44px #0008}
 .notice h2{margin:6px 0 10px;font-size:clamp(1.35rem,3.6vw,1.9rem);line-height:1.15;letter-spacing:-.03em}
@@ -205,8 +203,7 @@ a:focus-visible,button:focus-visible,summary:focus-visible{outline:3px solid #e3
 .devicePanel{grid-template-columns:minmax(0,1fr)}.deviceStage{min-height:250px}
 .planCard{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:560px){header{gap:8px}.brand{font-size:1.3rem}
-.resellerBtn{padding-inline:10px;font-size:.82rem}.helpBtn{width:36px;min-height:36px}
-.carousel{border-radius:22px}.carouselTrack{height:540px}
+.resellerBtn{padding-inline:10px;font-size:.82rem}.carousel{border-radius:22px}.carouselTrack{height:540px}
 .slide{padding:20px 40px 52px;gap:14px}
 .carouselBtn{width:40px;height:40px}.carouselPrev{left:7px}.carouselNext{right:7px}
 .appNav{gap:10px;font-size:.66rem}.appNav .hideMobile{display:none}
@@ -228,8 +225,6 @@ def _header(panel_admin):
     return (
         '<header><a class="brand" href="/">Who<b>Vision</b></a>'
         '<nav class="headActions" aria-label="Atalhos">'
-        '<a class="btn helpBtn" href="/ajuda" aria-label="Ajudas e Links" '
-        'title="Ajudas e Links">?</a>'
         f'<a class="btn resellerBtn" href="{escape(panel_admin, quote=True)}">Área de revenda</a>'
         '</nav></header>'
     )
@@ -460,12 +455,12 @@ def home_html(kind, panel_host, app_host, pwa_head=""):
          "Tela grande, com navegação feita para o controle remoto.",
          ("Baixe o aplicativo oficial.", "Abra o WhoVision na TV.",
           "Entre com seu acesso."),
-         "Como instalar no Android", "/ajuda?tutorial=android-android-tv-e-fire-tv"),
+         "Baixar o aplicativo", download),
         ("fire", "Fire TV", "Fire TV",
          "A experiência WhoVision no Fire TV Stick e em TVs compatíveis.",
          ("Baixe o aplicativo oficial.", "Abra o WhoVision no Fire TV.",
           "Entre com seu acesso."),
-         "Como usar na Fire TV", "/ajuda?tutorial=android-android-tv-e-fire-tv"),
+         "Baixar o aplicativo", download),
         ("celular", "Celular", "Celular Android",
          "Seus perfis e o continuar assistindo sempre com você.",
          ("Baixe o aplicativo oficial.", "Abra o WhoVision no celular.",
@@ -473,14 +468,14 @@ def home_html(kind, panel_host, app_host, pwa_head=""):
          "Baixar o aplicativo", download),
         ("lg", "LG", "Smart TV LG",
          "A mesma experiência WhoVision na sua LG.",
-         ("Siga o tutorial da sua TV.", "Abra o WhoVision na tela.",
+         ("Abra a loja de aplicativos da TV.", "Abra o WhoVision na tela.",
           "Entre com seu acesso."),
-         "Como instalar na LG", "/ajuda"),
+         "Abrir o aplicativo", open_app),
         ("samsung", "Samsung", "Smart TV Samsung",
          "A mesma experiência WhoVision na sua Samsung.",
-         ("Siga o tutorial da sua TV.", "Abra o WhoVision na tela.",
+         ("Abra a loja de aplicativos da TV.", "Abra o WhoVision na tela.",
           "Entre com seu acesso."),
-         "Como instalar na Samsung", "/ajuda"),
+         "Abrir o aplicativo", open_app),
         ("navegador", "Navegador", "Navegador",
          "Abra direto no celular, tablet ou computador.",
          ("Abra o aplicativo no navegador.", "Entre com seu acesso.",
@@ -573,16 +568,16 @@ def home_html(kind, panel_host, app_host, pwa_head=""):
         '<div class="faq">'
         '<details><summary>Preciso de uma lista para usar?</summary>'
         '<p>Sim. O WhoVision é o tocador; a lista vem do seu provedor autorizado. '
-        '<a href="/ajuda">Ver ajuda</a></p></details>'
+       '</p></details>'
         '<details><summary>Como entro no aplicativo?</summary>'
         '<p>Com os dados de acesso que você recebeu. '
-        '<a href="/ajuda">Ver ajuda</a></p></details>'
+       '</p></details>'
         '<details><summary>Em quais aparelhos funciona?</summary>'
         '<p>Android, Android TV, Fire TV, Smart TV Samsung e LG, e no navegador. '
         '<a href="#onde-funciona">Escolher aparelho</a></p></details>'
         '<details><summary>Posso usar em mais de um aparelho?</summary>'
         '<p>Sim, a sua conta acompanha você nas telas da casa. '
-        '<a href="/ajuda">Ver ajuda</a></p></details>'
+       '</p></details>'
         '</div></section>'
 
         + '<div class="notice"><h2>Uso responsável</h2>'
@@ -602,7 +597,7 @@ def home_html(kind, panel_host, app_host, pwa_head=""):
         f'<a href="{escape(panel_admin, quote=True)}">Área de revenda</a>'
         f'<a href="{escape(open_app, quote=True)}">Abrir o aplicativo</a>'
         f'<a href="{escape(download, quote=True)}">Baixar o aplicativo</a>'
-        '<a href="/ajuda">Ajudas e Links</a></nav></footer>'
+        '</nav></footer>'
     )
 
     return (
