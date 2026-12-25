@@ -17302,7 +17302,7 @@ function wvWebVodLaunch(item,hadWeb,requested,forceRemux){
   if(compatBusy&&state.media.length)msg+=' '+state.media.join(' · ');
   wvWebVodBlock(item,hadWeb,msg,detailOnly)
  }
- op.timer=setTimeout(function(){failed(op.phase==='probe'?'probe_timeout':'remux_startup_timeout')},16000);
+ op.timer=setTimeout(function(){failed(op.phase==='probe'?'probe_timeout':'remux_startup_timeout')},32000);
  var compat=forceRemux==='compat'||forceRemux==='compat_preflight';
  var preparation=compat?'Buscando uma versão compatível…':'Preparando reprodução compatível…';
  if(hadWeb){
