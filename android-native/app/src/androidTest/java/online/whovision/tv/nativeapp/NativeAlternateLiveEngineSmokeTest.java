@@ -28,7 +28,31 @@ public class NativeAlternateLiveEngineSmokeTest {
     private static NativeMainActivity host(Instrumentation instrumentation){
         NativeMainActivity.installTestTransport((path,body,bearer)->{throw new NativeApi.ApiError(404,"pending");});
         Context target=instrumentation.getTargetContext();
-        return (NativeMainActivity)instrumentation.startActivitySync(new Intent(target,NativeMainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        NativeMainActivity screen=(NativeMainActivity)instrumentation.startActivitySync(new Intent(target,NativeMainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TASK));
+        // The real startup dialog owns the foreground window and a decoder.
+        // Directly injecting a player before it finishes is not a user-reachable
+        // flow: it can interrupt WebView.play() and starve VLC of its surface.
+        // Wait for the actual opening to release resources, not a fixed sleep,
+        // and keep every engine/playback/capability assertion unchanged.
+        boolean ready=false;
+        try{
+            java.lang.reflect.Field field=NativeMainActivity.class.getDeclaredField("startupIntro");
+            field.setAccessible(true);
+            long deadline=android.os.SystemClock.elapsedRealtime()+20000L;
+            boolean[] foreground={false};
+            do{
+                instrumentation.runOnMainSync(()->{
+                    try{foreground[0]=field.get(screen)==null&&screen.hasWindowFocus();}
+                    catch(IllegalAccessException e){throw new AssertionError(e);}
+                });
+                if(foreground[0]){ready=true;break;}
+                android.os.SystemClock.sleep(100);
+            }while(android.os.SystemClock.elapsedRealtime()<deadline);
+            assertTrue("Startup must release its decoder and foreground window before alternate playback",ready);
+            instrumentation.waitForIdleSync();
+            return screen;
+        }catch(ReflectiveOperationException e){throw new AssertionError(e);}
+        finally{if(!ready){instrumentation.runOnMainSync(screen::finish);instrumentation.waitForIdleSync();}}
     }
     private static void addView(NativeMainActivity host,NativeAlternateLiveEngine engine){
         host.addContentView(engine.view(),new ViewGroup.LayoutParams(-1,-1));
