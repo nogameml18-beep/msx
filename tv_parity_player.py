@@ -22,7 +22,7 @@ STYLE = r"""
 #play #mediaSeek::-webkit-slider-thumb {background:#b98cff}
 #play #wvParityFullscreen[hidden]{display:none}
 #play #wvParityFullscreen {flex:0 0 auto}
-#play #wvLiveOpenTime {pointer-events:none;border:1px solid #7f4dbc;background:#211334;color:#faf5ff;
+#play #wvLiveOpenTime {position:absolute;top:calc(env(safe-area-inset-top,0px) + 8px);right:max(8px,env(safe-area-inset-right,0px));z-index:30;pointer-events:none;border:1px solid #7f4dbc;background:#211334;color:#faf5ff;
   max-width:88vw;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media(max-width:600px) {
   #play:not(.wvLiveMode) .transportButtons > * + *{margin-left:5px}
@@ -130,7 +130,8 @@ $('mediaMore').onclick=wvVodPlayerOptions;
 function wvParityMeasureLive(v,metric,ms){
  var protocols={'HLS nativo':'HLS','HLS.js':'HLS','TS nativo':'MPEG-TS','mpegts.js':'MPEG-TS'};
  var format=Object.prototype.hasOwnProperty.call(protocols,metric.format)?protocols[metric.format]:'HTML5';
- var buffered=Math.max(Number(metric.bufferAhead)||0,Number(metric.reserveAhead)||0),time=Number(ms);
+ var buffered=Math.max(Number(metric.bufferAhead)||0,Number(metric.reserveAhead)||0,Number(metric.maxBufferAhead)||0),time=Number(ms);
+ try{var t=v.currentTime,r=v.buffered;for(var n=0;n<r.length;n++){if(r.start(n)<=t+.35&&r.end(n)>=t)buffered=Math.max(buffered,r.end(n)-t)}}catch(e){}
  if(!isFinite(time)||time<0)time=Number(metric.openMs)||0;
  time=Math.max(0,Math.min(time,3600000));
  return 'Primeira imagem em '+(time/1000).toFixed(1).replace('.',',')+'s · '+format+' · Buffer '+
