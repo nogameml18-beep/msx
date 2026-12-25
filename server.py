@@ -5887,27 +5887,29 @@ queue.forEach(function(load){load()});
 }
 /* BEGIN LIVE BUFFER */
 var liveBufferProfiles={rapido:{id:'rapido',label:'Rápido',maxBufferLength:10,maxMaxBufferLength:20,backBufferLength:8,timeoutMs:6000,stashInitialSize:64*1024,liveBufferLatencyChasing:true,stallMs:2500},equilibrado:{id:'equilibrado',label:'Equilibrado',maxBufferLength:20,maxMaxBufferLength:35,backBufferLength:12,timeoutMs:8000,stashInitialSize:192*1024,liveBufferLatencyChasing:true,stallMs:3200},estavel:{id:'estavel',label:'Estável',maxBufferLength:35,maxMaxBufferLength:60,backBufferLength:15,timeoutMs:12000,stashInitialSize:384*1024,liveBufferLatencyChasing:false,stallMs:4500}};
-var liveBufferKey='whovision_buffer_config',liveBufferConfig={mode:'auto',manualProfile:'rapido'},liveBufferAuto='equilibrado',liveBufferAt=0,liveBufferFaults=[],liveBufferSamples=[],liveBufferLastProbe=null,liveBufferProbeJob=null;
+var liveBufferKey='whovision_buffer_config',liveBufferLearnKey='whovision_buffer_auto_learn',liveBufferConfig={mode:'auto',manualProfile:'rapido'},liveBufferAuto='equilibrado',liveBufferAt=0,liveBufferFaults=[],liveBufferSamples=[],liveBufferLastProbe=null,liveBufferProbeJob=null,liveBufferLearnUntil=0;
 function liveBufferValid(c){return {mode:c&&c.mode==='manual'?'manual':'auto',manualProfile:c&&Object.prototype.hasOwnProperty.call(liveBufferProfiles,c.manualProfile)?c.manualProfile:'rapido'}}
 var liveBufferLocal=false;
 try{
  var liveSaved=JSON.parse(localStorage.getItem(liveBufferKey)||'null');
  liveBufferConfig=liveBufferValid(liveSaved);
- liveBufferLocal=!!liveSaved&&(liveSaved.mode==='auto'||liveSaved.mode==='manual'&&liveSaved.manualProfile===liveBufferConfig.manualProfile)
+ liveBufferLocal=!!liveSaved&&(liveSaved.mode==='auto'||liveSaved.mode==='manual'&&liveSaved.manualProfile===liveBufferConfig.manualProfile);
+ var liveLearned=JSON.parse(localStorage.getItem(liveBufferLearnKey)||'null');
+ if(liveLearned&&liveLearned.profile==='estavel'&&Number(liveLearned.until)>Date.now()){liveBufferLearnUntil=Number(liveLearned.until);liveBufferAuto='estavel'}
 }catch(e){}
 function liveBufferSet(mode,profile){
  var next=liveBufferValid({mode:mode,manualProfile:profile});
  try{localStorage.setItem(liveBufferKey,JSON.stringify(next))}catch(e){return false}
  liveBufferConfig=next;liveBufferLocal=true;return true
 }
-function liveBufferDecide(mbps,rtt,count,kind){if(count>=2||rtt>=300||mbps>0&&mbps<6||/^(slow-2g|2g)$/.test(kind||''))return 'estavel';if(mbps>=15&&rtt>0&&rtt<150&&count===0)return 'rapido';return 'equilibrado'}
+function liveBufferDecide(mbps,rtt,count,kind){if(count>=1||rtt>=300||mbps>0&&mbps<6||/^(slow-2g|2g)$/.test(kind||''))return 'estavel';return 'equilibrado'}
 function liveBufferEvaluate(){
  var now=Date.now(),n=(typeof navigator!=='undefined'&&navigator.connection)||{},p=liveBufferLastProbe&&now-liveBufferLastProbe.at<300000?liveBufferLastProbe:null;
  liveBufferSamples=liveBufferSamples.filter(function(s){return now-s.at<45000});liveBufferFaults=liveBufferFaults.filter(function(at){return now-at<60000});
  var rates=liveBufferSamples.map(function(s){return s.mbps}).sort(function(a,b){return a-b}),m=rates.length>=3?rates[Math.floor((rates.length-1)/2)]:p&&p.mbps||Number(n.downlink)||0,rtt=p&&p.rtt||Number(n.rtt)||0,count=liveBufferFaults.length;
- var want=liveBufferDecide(m,rtt,count,p||rates.length>=3?'':n.effectiveType);
- if(want!==liveBufferAuto&&(!liveBufferAt||now-liveBufferAt>=18000||count>=2&&want==='estavel')){
-  liveBufferAuto=want;if(p||rates.length>=3||count>=2)liveBufferAt=now
+ var want=liveBufferLearnUntil>now?'estavel':liveBufferDecide(m,rtt,count,p||rates.length>=3?'':n.effectiveType);
+ if(want!==liveBufferAuto&&(want==='estavel'||!liveBufferAt||now-liveBufferAt>=120000)){
+  liveBufferAuto=want;liveBufferAt=now
  }
  return m
 }
@@ -5919,9 +5921,40 @@ function liveBufferRemoteDefault(){
 function liveBufferProfile(){
  var remote=liveBufferRemoteDefault();
  if(remote)return liveBufferProfiles[remote];
- liveBufferEvaluate();return liveBufferProfiles[liveBufferConfig.mode==='manual'?liveBufferConfig.manualProfile:liveBufferAuto]}
+ liveBufferEvaluate();
+ if(liveBufferConfig.mode==='manual')return liveBufferProfiles[liveBufferConfig.manualProfile];
+ var auto=liveBufferAuto==='estavel'?'estavel':'equilibrado';
+ return Object.assign({},liveBufferProfiles[auto],{auto:true,liveBufferLatencyChasing:false,minRemain:auto==='estavel'?6:4,maxLatency:auto==='estavel'?18:12,syncCount:auto==='estavel'?6:4})}
 function liveBufferMediaSample(mbps){if(!isFinite(mbps)||mbps<=0||mbps>1000)return;liveBufferSamples.push({mbps:mbps,at:Date.now()});if(liveBufferSamples.length>12)liveBufferSamples.shift();liveBufferEvaluate()}
-function liveBufferFault(){liveBufferFaults.push(Date.now());if(liveBufferFaults.length>32)liveBufferFaults.shift();liveBufferEvaluate()}
+function liveBufferFault(){
+ var now=Date.now();liveBufferFaults.push(now);if(liveBufferFaults.length>32)liveBufferFaults.shift();
+ liveBufferLearnUntil=now+1800000;liveBufferAuto='estavel';liveBufferAt=now;
+ try{localStorage.setItem(liveBufferLearnKey,JSON.stringify({profile:'estavel',until:liveBufferLearnUntil}))}catch(e){}
+ liveBufferEvaluate()
+}
+function liveBufferAdapt(v,metric){
+ if(!v||liveBufferConfig.mode!=='auto'||liveBufferRemoteDefault())return false;
+ if(metric&&metric.bufferAdapted)return true;
+ liveBufferFault();
+ try{v.playbackRate=1}catch(e){}
+ var p=liveBufferProfile(),engine=v._wvMediaEngine;
+ if(metric){metric.mode=p.id;metric.bufferAdapted=true;metric.bufferTarget=p.maxBufferLength}
+ if(v._wvTsOptions){v._wvTsOptions.liveBufferLatencyChasing=false;v._wvTsOptions.liveBufferLatencyMinRemain=p.minRemain;v._wvTsOptions.liveBufferLatencyMaxLatency=p.maxLatency}
+ if(engine&&engine.config){
+  engine.config.maxBufferLength=p.maxBufferLength;engine.config.maxMaxBufferLength=p.maxMaxBufferLength;
+  engine.config.backBufferLength=p.backBufferLength;engine.config.liveSyncDurationCount=p.syncCount;
+  try{
+   var levels=engine.levels||[],cap=-1;
+   levels.forEach(function(level,index){if(Number(level.height||0)>0&&Number(level.height)<=1080)cap=index});
+   if(cap>=0&&levels.some(function(level){return Number(level.height||0)>1080})){
+    engine.autoLevelCapping=cap;
+    if(Number(engine.currentLevel)>cap)engine.nextLevel=cap;
+    if(metric)metric.bufferQualityCap=1080
+   }
+  }catch(e){}
+ }
+ return true
+}
 function liveBufferProbe(){
  if(liveBufferProbeJob)return liveBufferProbeJob;
  if(!token||!active)return Promise.resolve(false);
@@ -5937,8 +5970,8 @@ function liveBufferProbe(){
  }).catch(function(){return false}).then(function(ok){if(q)clearTimeout(q);liveBufferProbeJob=null;return ok});
  return liveBufferProbeJob
 }
-function liveBufferHlsOptions(p){var policy={default:{maxTimeToFirstByteMs:p.timeoutMs,maxLoadTimeMs:p.timeoutMs,timeoutRetry:null,errorRetry:null}};return {lowLatencyMode:false,startFragPrefetch:true,maxBufferLength:p.maxBufferLength,maxMaxBufferLength:p.maxMaxBufferLength,liveSyncDurationCount:p.id==='rapido'?2:p.id==='estavel'?6:3,backBufferLength:p.backBufferLength,manifestLoadPolicy:policy,playlistLoadPolicy:policy,fragLoadPolicy:policy}}
-function liveBufferTsOptions(p){return {enableStashBuffer:true,stashInitialSize:p.stashInitialSize,autoCleanupSourceBuffer:true,liveBufferLatencyChasing:p.liveBufferLatencyChasing,liveBufferLatencyMaxLatency:p.id==='rapido'?4:7,liveBufferLatencyMinRemain:p.id==='rapido'?1:2}}
+function liveBufferHlsOptions(p){var policy={default:{maxTimeToFirstByteMs:p.timeoutMs,maxLoadTimeMs:p.timeoutMs,timeoutRetry:null,errorRetry:null}};return {lowLatencyMode:false,startFragPrefetch:true,maxBufferLength:p.maxBufferLength,maxMaxBufferLength:p.maxMaxBufferLength,liveSyncDurationCount:p.syncCount||(p.id==='rapido'?2:p.id==='estavel'?6:3),backBufferLength:p.backBufferLength,manifestLoadPolicy:policy,playlistLoadPolicy:policy,fragLoadPolicy:policy}}
+function liveBufferTsOptions(p){return {enableStashBuffer:true,stashInitialSize:p.stashInitialSize,autoCleanupSourceBuffer:true,liveBufferLatencyChasing:p.liveBufferLatencyChasing,liveBufferLatencyMaxLatency:p.maxLatency||(p.id==='rapido'?4:7),liveBufferLatencyMinRemain:p.minRemain||(p.id==='rapido'?1:2)}}
 /* END LIVE BUFFER */
 function liveBufferSettings(){
  settingsModal('Modo de buffer',function(c){
@@ -5950,7 +5983,7 @@ function liveBufferSettings(){
    var isRemote=!!liveBufferRemoteDefault();
    status.textContent=(isRemote?'Perfil inicial do painel: ':auto?'Automático · Perfil para sua conexão: ':'Manual · Perfil selecionado: ')+selected.label+
     (mbps>0&&auto&&!isRemote?' ('+Math.round(mbps)+' Mbps estimados)':'')+(activeId&&activeId!==selected.id?' · Ativo no canal: '+liveBufferProfiles[activeId].label:'')+
-    ' · Aplicado na próxima abertura ou reconexão.'+(busy?' Medindo conexão…':probeFailed?' Medição indisponível no momento.':'');
+    +(auto&&!isRemote?' · Adapta durante a reprodução se travar.':' · Aplicado na próxima abertura ou reconexão.')+(busy?' Medindo conexão…':probeFailed?' Medição indisponível no momento.':'');
    manualRow.classList.toggle('hidden',auto);
    Object.keys(modes).forEach(function(k){modes[k].setAttribute('aria-pressed',String(k===liveBufferConfig.mode));modes[k].classList.toggle('primary',k===liveBufferConfig.mode)});
    Object.keys(profiles).forEach(function(k){
@@ -6064,7 +6097,7 @@ function attachMedia(v,url,isLive,onMessage,onFailure,forceLibrary,opening){deta
   {started:started,last:started,bytes:0,segments:0,limit:50000,idle:14000}:null;
  if(compatStartup)wvWebVodCompatPause(chosen,v._wvWebVod);
  v.classList.toggle('wv-live-cover',!!isLive&&prefs.fit==='cover');var liveFrameStop=null;v._wvOpened=function(){v._wvOpened=null;if(isLive)return;if(!metric.wvVod||frameRequest===null){clearTimeout(v._wvStartupTimer);v._wvStartupTimer=null}if(v._wvMediaEpoch===epoch&&!failed){mediaLoadingState(v,'ready');metric.failure=null;metric.openMs=Date.now()-started;sampleResolution();if(metric.wvVod&&frameRequest===null&&typeof v.requestVideoFrameCallback!=='function'&&v.readyState>=2&&v.videoWidth>0&&v.videoHeight>0){metric.firstFrameMs=metric.openMs;wvWebVodCatalogFrame(v,metric,chosen)}if(!isLive&&prefs.timing)onMessage('Abertura: '+(metric.openMs/1000).toFixed(2)+' s')}};v.addEventListener('playing',v._wvOpened,{once:true});if(!isLive&&v===livePreview){v._wvPreviewFrame=function(){if(valid()&&!failed&&v.readyState>=2&&v.videoWidth>0&&v.videoHeight>0)mediaLoadingState(v,'ready')};v.addEventListener('loadeddata',v._wvPreviewFrame);v.addEventListener('canplay',v._wvPreviewFrame)}var waitingSince=null,stallTimer=null,stallPosition=0,mediaRecoveryTimer=null,mediaRecovered=false,frameRequest=null;if(!isLive&&typeof v.requestVideoFrameCallback==='function'){try{frameRequest=v.requestVideoFrameCallback(function(){frameRequest=null;if(valid()&&!failed){var now=Date.now();metric.firstFrameMs=Math.max(0,now-started);if(metric.wvVod){clearTimeout(v._wvStartupTimer);v._wvStartupTimer=null;wvWebVodCatalogFrame(v,metric,chosen)}if(opening&&Number.isFinite(opening.started))metric.actionFirstFrameMs=Math.max(metric.firstFrameMs,now-opening.started)}})}catch(e){}}function clearMediaRecovery(){clearTimeout(mediaRecoveryTimer);mediaRecoveryTimer=null}function sampleResolution(){if(!valid()||failed)return;var w=Number(v.videoWidth),h=Number(v.videoHeight);if(!Number.isFinite(w)||!Number.isFinite(h)||w<=0||h<=0)return;if(!metric.initialWidth){metric.initialWidth=w;metric.initialHeight=h}metric.width=w;metric.height=h}function sampleBuffer(){if(!valid())return;try{var t=v.currentTime,r=v.buffered,ahead=0;for(var n=0;n<r.length;n++){if(r.start(n)<=t&&r.end(n)>=t){ahead=Math.max(0,r.end(n)-t);break}}metric.bufferAhead=ahead;metric.maxBufferAhead=Math.max(metric.maxBufferAhead||0,ahead);
- if(compatStartup&&r.length)wvWebVodProgress(compatStartup,r.end(r.length-1)*1000,0,Date.now())}catch(e){}}function finishWaiting(){clearTimeout(stallTimer);stallTimer=null;if(waitingSince!==null){metric.stallMs+=Math.max(0,Date.now()-waitingSince);waitingSince=null}}function resumed(){clearMediaRecovery();finishWaiting();sampleBuffer();if(!isLive)sampleResolution()}v.onwaiting=function(){if(valid()&&!failed&&!v.paused&&!v.ended&&!v.seeking){metric.waits++;if(!(opening&&opening.managedLive)&&metric.openMs!==undefined&&waitingSince===null){waitingSince=Date.now();stallPosition=Number(v.currentTime);stallTimer=setTimeout(function(){stallTimer=null;if(!valid()||failed||v.paused||v.ended||v.seeking||v.readyState>=3||Math.abs(Number(v.currentTime)-stallPosition)>0.25){finishWaiting();return}fail('A reprodução ficou sem dados por muito tempo.',true,'STALL')},isLive&&cinemaOnly&&v!==livePreview?7000:20000)}sampleBuffer()}};if(!isLive)v.addEventListener('resize',sampleResolution);v.addEventListener('progress',sampleBuffer);v.addEventListener('playing',resumed);v.addEventListener('pause',finishWaiting);v.addEventListener('seeking',finishWaiting);v.addEventListener('ended',finishWaiting);v._wvBufferCleanup=function(){if(liveFrameStop){liveFrameStop();liveFrameStop=null}if(frameRequest!==null&&typeof v.cancelVideoFrameCallback==='function'){try{v.cancelVideoFrameCallback(frameRequest)}catch(e){}frameRequest=null}clearMediaRecovery();finishWaiting();if(!isLive)v.removeEventListener('resize',sampleResolution);v.removeEventListener('progress',sampleBuffer);v.removeEventListener('playing',resumed);v.removeEventListener('pause',finishWaiting);v.removeEventListener('seeking',finishWaiting);v.removeEventListener('ended',finishWaiting)};function valid(){return v._wvMediaEpoch===epoch}function msg(t){if(valid())onMessage(t)}var failed=false,remuxTried=false,remuxPending=false;function fail(t,transient,code){
+ if(compatStartup&&r.length)wvWebVodProgress(compatStartup,r.end(r.length-1)*1000,0,Date.now())}catch(e){}}function finishWaiting(){clearTimeout(stallTimer);stallTimer=null;if(waitingSince!==null){metric.stallMs+=Math.max(0,Date.now()-waitingSince);waitingSince=null}}function resumed(){clearMediaRecovery();finishWaiting();sampleBuffer();if(!isLive)sampleResolution()}v.onwaiting=function(){if(valid()&&!failed&&!v.paused&&!v.ended&&!v.seeking){metric.waits++;if(isLive&&metric.openMs!==undefined&&typeof liveBufferAdapt==='function')liveBufferAdapt(v,metric);if(!(opening&&opening.managedLive)&&metric.openMs!==undefined&&waitingSince===null){waitingSince=Date.now();stallPosition=Number(v.currentTime);stallTimer=setTimeout(function(){stallTimer=null;if(!valid()||failed||v.paused||v.ended||v.seeking||v.readyState>=3||Math.abs(Number(v.currentTime)-stallPosition)>0.25){finishWaiting();return}fail('A reprodução ficou sem dados por muito tempo.',true,'STALL')},isLive&&cinemaOnly&&v!==livePreview?7000:20000)}sampleBuffer()}};if(!isLive)v.addEventListener('resize',sampleResolution);v.addEventListener('progress',sampleBuffer);v.addEventListener('playing',resumed);v.addEventListener('pause',finishWaiting);v.addEventListener('seeking',finishWaiting);v.addEventListener('ended',finishWaiting);v._wvBufferCleanup=function(){if(liveFrameStop){liveFrameStop();liveFrameStop=null}if(frameRequest!==null&&typeof v.cancelVideoFrameCallback==='function'){try{v.cancelVideoFrameCallback(frameRequest)}catch(e){}frameRequest=null}clearMediaRecovery();finishWaiting();if(!isLive)v.removeEventListener('resize',sampleResolution);v.removeEventListener('progress',sampleBuffer);v.removeEventListener('playing',resumed);v.removeEventListener('pause',finishWaiting);v.removeEventListener('seeking',finishWaiting);v.removeEventListener('ended',finishWaiting)};function valid(){return v._wvMediaEpoch===epoch}function msg(t){if(valid())onMessage(t)}var failed=false,remuxTried=false,remuxPending=false;function fail(t,transient,code){
  if(!valid()||failed||remuxPending)return;
  if(isLive&&ts&&tvTicket&&!remuxTried&&['FORMAT','DECODE','ENGINE'].indexOf(code)>=0&&
     (forceLibrary||metric.format==='mpegts.js'||metric.format==='HTML5')){
@@ -6122,7 +6155,7 @@ if(effective&&Hls.Events.FRAG_LOADED)player.on(Hls.Events.FRAG_LOADED,function(_
   if(n>=0)player.currentLevel=n
  }
  start()
-});player.attachMedia(v);player.loadSource(url)}else{if(!window.mpegts||!mpegts.isSupported()||(isLive&&!mpegts.getFeatureList().mseLivePlayback))throw Error('MPEG-TS não suportado neste navegador.');if(mpegts.LoggingControl)mpegts.LoggingControl.enableAll=false;var player=mpegts.createPlayer({type:'mpegts',isLive:!!isLive,url:url,cors:true,withCredentials:false},Object.assign({enableWorker:false,enableStashBuffer:profile.stash,stashInitialSize:profile.stashBytes,autoCleanupSourceBuffer:true,autoCleanupMaxBackwardDuration:profile.cleanupMax,autoCleanupMinBackwardDuration:profile.cleanupMin},effective?liveBufferTsOptions(effective):{}));v._wvMediaEngine=player;
+});player.attachMedia(v);player.loadSource(url)}else{if(!window.mpegts||!mpegts.isSupported()||(isLive&&!mpegts.getFeatureList().mseLivePlayback))throw Error('MPEG-TS não suportado neste navegador.');if(mpegts.LoggingControl)mpegts.LoggingControl.enableAll=false;var tsOptions=Object.assign({enableWorker:false,enableStashBuffer:profile.stash,stashInitialSize:profile.stashBytes,autoCleanupSourceBuffer:true,autoCleanupMaxBackwardDuration:profile.cleanupMax,autoCleanupMinBackwardDuration:profile.cleanupMin},effective?liveBufferTsOptions(effective):{});var player=mpegts.createPlayer({type:'mpegts',isLive:!!isLive,url:url,cors:true,withCredentials:false},tsOptions);v._wvTsOptions=tsOptions;v._wvMediaEngine=player;
 if(effective&&mpegts.Events.STATISTICS_INFO)player.on(mpegts.Events.STATISTICS_INFO,function(data){
  var speed=Number(data.currentKBps||data.speed)||0;if(valid()&&!failed&&speed>0){metric.downloadMbps=speed*8192/1000000;metric.downloadAt=Date.now();liveBufferMediaSample(metric.downloadMbps)}
 });player.on(mpegts.Events.ERROR,function(type,detail,info){if(valid()){
