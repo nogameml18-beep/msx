@@ -20,12 +20,12 @@ class LegalPagesTests(unittest.TestCase):
     def test_routes_shared_and_in_sitemap(self):
         for host in (PANEL, APP):
             for path in ("/privacidade", "/termos", "/denuncias",
-                         "/ativar-tv", "/api/public/copyright-reports",
+                         "/ativar", "/ativar-tv", "/api/public/copyright-reports",
                          "/api/public/activate-tv"):
                 self.assertIsNone(hr.decision(host, path), (host, path))
         for kind in ("panel", "app"):
             sitemap = hr.sitemap(kind)
-            for path in ("/privacidade", "/termos", "/denuncias", "/ativar-tv"):
+            for path in ("/privacidade", "/termos", "/denuncias", "/ativar"):
                 self.assertIn(path, sitemap)
 
     def test_home_footer_and_no_public_help(self):
@@ -34,7 +34,7 @@ class LegalPagesTests(unittest.TestCase):
             for href, label in (("/privacidade", "Privacidade"),
                                 ("/termos", "Termos de uso"),
                                 ("/denuncias", "Denúncias"),
-                                ("/ativar-tv", "Ativar TV")):
+                                ("/ativar", "Ativar TV")):
                 self.assertIn(f'href="{href}">{label}</a>', page)
             self.assertNotIn("/ajuda", page)
             self.assertNotIn("Ajudas e Links", page)
@@ -50,7 +50,7 @@ class LegalPagesTests(unittest.TestCase):
             self.assertIn("/privacidade", page)
             self.assertIn("/termos", page)
             self.assertIn("/denuncias", page)
-            self.assertIn("/ativar-tv", page)
+            self.assertIn("/ativar", page)
             self.assertNotIn("/ajuda", page)
             self.assertNotIn("Ajudas e Links", page)
             self.assertNotIn("Max Pro", page)
@@ -135,11 +135,12 @@ class LegalHttpTests(unittest.TestCase):
             for path, text in (("/privacidade", "Política de Privacidade"),
                                ("/termos", "Termos de uso"),
                                ("/denuncias", "Denúncias de direitos autorais"),
-                               ("/ativar-tv", "Ativar sua TV")):
+                               ("/ativar", "Ative sua TV")):
                 status, body = self.get(path, host)
                 self.assertEqual(status, 200, (host, path))
                 self.assertIn(text, body)
-                self.assertIn("Área de revenda", body)
+                if path != "/ativar":
+                    self.assertIn("Área de revenda", body)
                 self.assertNotIn("/ajuda", body)
 
     def test_report_flow_admin_only_and_audit(self):

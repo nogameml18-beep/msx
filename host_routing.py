@@ -48,14 +48,15 @@ APP_PREFIXES = (
     "/api/build", "/media/", "/download",
 )
 SHARED_PATHS = ("/", "/ajuda", "/privacidade", "/termos", "/denuncias",
-                "/ativar-tv", "/api/public/copyright-reports",
-                "/api/public/activate-tv", "/health", "/robots.txt",
+                "/ativar", "/ativar-tv", "/api/public/copyright-reports",
+                "/api/public/activate-tv", "/api/public/activate-state",
+                "/api/public/free-trial", "/api/public/activation-qr", "/health", "/robots.txt",
                 "/sitemap.xml", "/favicon.ico")
 
 
 def classify(path):
     """'admin', 'app' ou 'shared' para um caminho de URL."""
-    if path in SHARED_PATHS:
+    if path in SHARED_PATHS or path.startswith("/brand/"):
         return "shared"
     if path in ("/admin", "/admin-original", "/reseller/signup") or path.startswith("/admin/") or path == "/api/admin" or path.startswith("/api/admin/") or path == "/api/reseller/signup":
         return "admin"
@@ -115,7 +116,7 @@ def security_headers(path, https):
 def landing_html(kind):
     """Tela inicial oficial compartilhada, sem formulário de senha."""
     return home_page.home_html(
-        kind, PANEL_HOST, APP_HOST, pwa_head=admin_pwa.HEAD)
+        kind, PANEL_HOST, APP_HOST, pwa_head=admin_pwa.MANIFEST_HEAD)
 
 
 ROBOTS = "User-agent: *\nAllow: /$\nDisallow: /admin\nDisallow: /api/\nDisallow: /tv\nDisallow: /msx/\n"
@@ -123,7 +124,7 @@ ROBOTS = "User-agent: *\nAllow: /$\nDisallow: /admin\nDisallow: /api/\nDisallow:
 
 def sitemap(kind):
     host = PANEL_HOST if kind == "panel" else APP_HOST
-    legal = ["/privacidade", "/termos", "/denuncias", "/ativar-tv"]
+    legal = ["/privacidade", "/termos", "/denuncias", "/ativar"]
     paths = ["/", "/admin"] + legal if kind == "panel" else ["/", "/download"] + legal
     urls = "".join(f"<url><loc>https://{host}{p}</loc></url>" for p in paths)
     return (

@@ -18,6 +18,7 @@ def browser_artwork_namespace():
 
 def select_startup_profile(page):
     page.add_init_script("""
+    sessionStorage.setItem('wv_opening_animation_20261224','1');
     (() => {
       document.addEventListener('DOMContentLoaded', () => {
         const choose = () => {

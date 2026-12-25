@@ -18,7 +18,7 @@ EMPTY = (
     'Nenhuma lista de reprodução encontrada. Adicione sua lista pelo portal '
     'ou conecte suas credenciais para começar.'
 )
-RESTRICTED = re.compile(r'\b(?:revendedor(?:a|es|as)?|licen[çc]a(?:s)?|vendas?|planos?)\b|ativa[çc][aã]o comercial', re.I)
+RESTRICTED = re.compile(r'\b(?:licen[çc]a(?:s)?|vendas?|planos?)\b|ativa[çc][aã]o comercial', re.I)
 MOBILE_UA = ('Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 '
              'Chrome/120.0.0.0 Mobile Safari/537.36')
 
@@ -42,7 +42,7 @@ class NeutralTvCopyTests(unittest.TestCase):
                 db.execute('UPDATE devices SET expires=? WHERE code=?',
                            (int(time.time())+30*86400,d['code']))
         token_key = 'wv_native_token' if msx else 'wv_device_token'
-        page.add_init_script('localStorage.setItem('+json.dumps(token_key)+','+json.dumps(d['token'])+');')
+        page.add_init_script("sessionStorage.setItem('wv_opening_animation_20261224','1');"+'localStorage.setItem('+json.dumps(token_key)+','+json.dumps(d['token'])+');')
         if provider:
             def allow(route):
                 response=route.fetch()
@@ -63,16 +63,16 @@ class NeutralTvCopyTests(unittest.TestCase):
                 page,d=self.open_pairing(w,h,mobile=mobile)
                 entry=page.locator('#activation')
                 expect(entry.locator('.wvEntryInstructions .entryTag')).to_have_text('CONFIGURAÇÃO DO DISPOSITIVO')
-                expect(entry.get_by_role('heading',name='Vincular Lista de Reprodução')).to_be_visible()
+                expect(entry.get_by_role('heading',name='Ativar este aparelho')).to_be_visible()
                 expect(entry.locator('#wvActivationHelp')).to_have_text(
-                    'Use os dados abaixo para associar sua própria lista M3U ou Xtream ao dispositivo.')
+                    'Abra Ativar TV em outro aparelho ou passe o MAC e o código de vínculo ao seu revendedor.')
                 expect(entry.locator('#state')).to_have_text('Aguardando configuração de lista.')
                 expect(entry.locator('.entrySteps li')).to_have_text([
                     '1 Anote o identificador (MAC) e o código temporário exibidos.',
                     '2 Adicione sua lista de reprodução no portal de gerenciamento.',
                     '3 Toque/clique em "Verificar lista" para carregar seu conteúdo.',
                 ])
-                expect(entry.get_by_role('button',name='Verificar lista',exact=True)).to_be_visible()
+                expect(entry.get_by_role('button',name='Aguardando ativação. Verificar ativação agora',exact=True)).to_be_visible()
                 expect(entry.get_by_text(DISCLAIMER,exact=True)).to_be_visible()
                 self.assertNotRegex(entry.inner_text(),RESTRICTED)
                 self.assert_content_fits(page)
@@ -95,7 +95,7 @@ class NeutralTvCopyTests(unittest.TestCase):
                 expect(entry.locator('#wvActivationHelp')).to_have_text(EMPTY)
                 self.assertNotRegex(entry.inner_text(),RESTRICTED)
                 self.assert_content_fits(page)
-                title=entry.get_by_role('button',name='Verificar lista',exact=True)
+                title=entry.get_by_role('button',name='Aguardando ativação. Verificar ativação agora',exact=True)
                 if mobile and not provider:
                     expect(entry.locator('#entryLoginMount')).to_be_hidden()
                     settings=entry.get_by_role('button',name='Configurações',exact=True)
@@ -113,7 +113,7 @@ class NeutralTvCopyTests(unittest.TestCase):
     def test_msx_pairing_copy_is_unchanged(self):
         page,_=self.open_pairing(1280,720,msx=True)
         entry=page.locator('#activation')
-        expect(entry.get_by_role('button',name='Já ativei / Verificar agora',exact=True)).to_be_visible()
+        expect(entry.get_by_role('button',name='Aguardando ativação. Verificar ativação agora',exact=True)).to_be_visible()
         expect(entry.locator('.entrySteps li').first).to_contain_text('exibidos ao lado')
         expect(entry.get_by_text(DISCLAIMER,exact=True)).to_have_count(0)
         expect(entry.get_by_role('button',name='Configurações',exact=True)).to_have_count(0)

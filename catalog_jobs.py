@@ -1982,7 +1982,7 @@ class CatalogJobs:
     def enqueue_provider(self,owner,code,user,password,output):
         request=self.provider.request(code,user,password,output)
         return self._enqueue(owner,json.dumps(request,ensure_ascii=False),initial_only=True)
-    def enqueue_scoped_provider(self,owner,group,user,password,output,*,detached=False,origin_hint=None):
+    def enqueue_scoped_provider(self,owner,group,user,password,output,*,detached=False,origin_hint=None,replace_existing=False):
         from provider_registry import credentials, scoped_dns_origin
         if not self.scoped_provider_urls:raise ValueError('Provedor indisponível')
         urls=self.scoped_provider_urls(owner,group)
@@ -2004,6 +2004,13 @@ class CatalogJobs:
         if detached:
             target=owner+':'+uuid.uuid4().hex
             return self._enqueue(target,json.dumps(request,ensure_ascii=False),new_playlist=(owner,'Lista conectada pela TV'),detached=True)
+        return self._enqueue(owner,json.dumps(request,ensure_ascii=False),initial_only=not replace_existing,replace_pending=replace_existing)
+    def enqueue_free_xtream(self,owner,server,user,password,output='mpegts'):
+        # Lista própria do teste grátis: servidor validado (porta pública
+        # permitida), fonte selada no job, sem grupo de revenda no pedido.
+        from provider_registry import base_url, credentials
+        auth,output=credentials(user,password,output)
+        request={'type':'provider','auth':auth,'output':output,'urls':[base_url(server)],'free_trial':True}
         return self._enqueue(owner,json.dumps(request,ensure_ascii=False),initial_only=True)
     def _enqueue(self,owner,url,new_playlist=None,initial_only=False,expected_revision=None,detached=False,apply_device=None,replace_pending=False,accept_shrink=False):
         # Direct sources do not need a full catalog on disk.
@@ -3112,6 +3119,11 @@ class CatalogJobs:
                         preferred=request.get('preferred')
                         if preferred in request['urls']:
                             request['urls']=[preferred]+[u for u in request['urls'] if u!=preferred]
+                    elif request.get('free_trial'):
+                        # Lista própria do teste: só o servidor validado que o
+                        # usuário digitou, nunca DNS de revenda/administrador.
+                        from provider_registry import base_url as _base_url
+                        request['urls']=[_base_url(u) for u in request['urls'][:1]]
                     else:
                         queued=set(request['urls'])
                         request['urls']=[s['url'] for s in self.provider.config()['servers']

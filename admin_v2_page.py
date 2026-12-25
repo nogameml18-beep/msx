@@ -1,5 +1,6 @@
 """Monthly admin shell. Existing authenticated APIs keep ownership and billing rules."""
 import admin_pwa
+import brand_assets
 import help_page
 from credits_page import DEVICE_IDENTIFIER_ATTRS, DEVICE_IDENTIFIER_JS
 from mac_admin_password_page import SCRIPT as MAC_PASSWORD_SCRIPT
@@ -9,7 +10,7 @@ STYLE = """
 *,*::before,*::after{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink)}[hidden]{display:none!important}button,input,select,textarea{font:inherit;color:inherit}button,a{touch-action:manipulation}input,select,textarea{min-width:0;width:100%;padding:9px 11px;background:#101017;border:1px solid #4b4a5e;border-radius:9px;min-height:44px}label{display:block;font-size:.89rem;color:#e0dbea;font-weight:600}label>input,label>select,label>textarea{margin-top:4px}
 a{color:var(--violet)}button{min-height:44px;background:#222234;color:var(--ink);padding:8px 13px;border:1px solid #46445a;border-radius:9px;cursor:pointer;font-weight:650}button:disabled{opacity:.65;cursor:default}button.primary{background:#6d36b9;border-color:#995ed8;color:white}button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible,textarea:focus-visible{outline:2px solid #e3c6ff;outline-offset:2px}
 h1,h2,h3,p{margin:0}h1{font-size:clamp(1.5rem,4vw,2.2rem);line-height:1.15}h2{font-size:1.15rem}h3{font-size:1.05rem}.subtle,small{color:var(--muted)}small{font-size:.82rem}
-.brand{font-size:1.3rem;line-height:1.3;font-weight:900;letter-spacing:-.035em}.brand b{color:var(--violet)}
+.brand{display:inline-flex;align-items:center;gap:10px;font-size:1.3rem;line-height:1.3;font-weight:900;letter-spacing:-.035em;white-space:nowrap}.brand b{color:var(--violet)}.brandMark{width:40px;height:40px;flex:none;border-radius:10px}
 #login{min-height:100vh;display:grid;place-items:center;padding:18px}.login-card{width:min(100%,430px)}
 #app{display:grid;grid-template: "nav head" auto "nav main" 1fr / 207px minmax(0,1fr);min-height:100vh}.appHead{grid-area:head;border-bottom:1px solid var(--line);padding:14px clamp(16px,3.4vw,48px);display:flex;justify-content:space-between;align-items:center;gap:8px;min-width:0}.identity{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.mobileBrand{display:none}
 #nav{grid-area:nav;position:sticky;top:0;height:100vh;align-self:start;display:flex;flex-direction:column;gap:9px;border-right:1px solid var(--line);padding:20px 13px;background:#15151f}.navBrand{padding:4px 10px 21px}
@@ -20,7 +21,7 @@ main{grid-area:main;width:min(1150px,100%);padding:24px clamp(16px,3.4vw,48px) 5
 .clients{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:11px}.client{min-width:0}.client h2{overflow-wrap:anywhere}.clientHead{display:flex;justify-content:space-between;align-items:flex-start;gap:6px}.badge{display:inline-block;border-radius:999px;background:#282338;border:1px solid #504660;padding:2px 7px;font-size:.75rem;color:#eee3ff;white-space:nowrap}.badge[data-status="active"]{color:var(--green)}.badge[data-status="expired"],.badge[data-status="blocked"]{color:var(--red)}.badge[data-status="soon"]{color:var(--amber)}.clientIdentity{margin:7px 0}.clientActions{display:grid;grid-template-columns:1.3fr 1fr 1fr 44px;gap:6px;margin-top:11px}.clientActions button{padding-inline:5px;font-size:.83rem}.mono{font-family:ui-monospace,Consolas,monospace;font-size:.8rem}.copyMac{min-height:36px;padding:4px 7px;font-family:inherit;font-size:.77rem}.pager{display:flex;align-items:center;justify-content:center;gap:8px;margin:12px 0}.empty{border:1px dashed var(--line);padding:16px;border-radius:12px;color:var(--muted)}
 .switch{display:flex;gap:7px}.rows{display:grid;gap:8px}.entry{border-bottom:1px solid var(--line);padding:8px 2px;overflow-wrap:anywhere}.entry strong{display:block}.historyFilters{display:grid;gap:8px;grid-template-columns:repeat(auto-fit,minmax(140px,1fr))}
 dialog{border-radius:14px;border:1px solid #655378;color:var(--ink);background:var(--panel);width:min(92vw,460px);max-height:85vh;padding:18px;overflow:auto}dialog::backdrop{background:rgba(4,3,9,.76)}dialog h2{margin:0 0 7px}dialog .actions{display:flex;gap:7px;flex-wrap:wrap;margin-top:13px}dialog .form{margin:0}#toast{position:fixed;bottom:16px;right:16px;max-width:min(92vw,460px);padding:11px 15px;z-index:20;border-radius:9px;border:1px solid #7f5da9;background:#372650;color:white;box-shadow:0 8px 24px #08040e99}#toast:empty{display:none}[data-error]{color:var(--red)}
-@media(max-width:900px){.clients{grid-template-columns:minmax(0,1fr)}}@media(max-width:700px){#app{display:grid;grid-template:"head" auto "main" 1fr / minmax(0,1fr)}.appHead{padding:9px 16px}.mobileBrand{display:block}.identity{font-size:.83rem}.navBrand{display:none}#nav{position:fixed;z-index:10;inset:auto 0 0;height:auto;flex-direction:row;justify-content:space-around;padding:5px 6px calc(5px + env(safe-area-inset-bottom,0px));border:0;border-top:1px solid var(--line);gap:4px}#nav button{flex:1;justify-content:center;flex-direction:column;gap:3px;text-align:center;font-size:.76rem;padding:6px 3px;min-height:48px}.navIcon{font-size:1.22em}main{padding-bottom:calc(83px + env(safe-area-inset-bottom,0px))}#toast{bottom:calc(73px + env(safe-area-inset-bottom,0px));right:8px} .appHead small.identity{display:none}}
+@media(max-width:900px){.clients{grid-template-columns:minmax(0,1fr)}}@media(max-width:700px){#app{display:grid;grid-template:"head" auto "main" 1fr / minmax(0,1fr)}.appHead{padding:9px 16px}.mobileBrand{display:inline-flex}.identity{font-size:.83rem}.navBrand{display:none}#nav{position:fixed;z-index:10;inset:auto 0 0;height:auto;flex-direction:row;justify-content:space-around;padding:5px 6px calc(5px + env(safe-area-inset-bottom,0px));border:0;border-top:1px solid var(--line);gap:4px}#nav button{flex:1;justify-content:center;flex-direction:column;gap:3px;text-align:center;font-size:.76rem;padding:6px 3px;min-height:48px}.navIcon{font-size:1.22em}main{padding-bottom:calc(83px + env(safe-area-inset-bottom,0px))}#toast{bottom:calc(73px + env(safe-area-inset-bottom,0px));right:8px} .appHead small.identity{display:none}}
 
 /* Premium administration: no external assets, no changes to API or billing. */
 :root{--bg:#0b0d15;--panel:#151824;--line:#2c3040;--muted:#b1b5c7;--violet:#c6acff;--ink:#f6f5fb;--strong:#7447cc;--green:#92e4b3;--amber:#ffd48b;--red:#ffacbd;font-size:16px}
@@ -307,21 +308,21 @@ small{font-size:.86rem;line-height:1.45}.sectionLabel{font-size:.72rem;letter-sp
 
 BODY = """
 <section id="login"><div class="card stack login-card"><form id="loginForm" class="stack">
-<div class="loginTop"><div class="brand">Who<b>Vision</b></div></div><div><h1>Entrar no painel</h1><p class="subtle">Administração WhoVision</p></div>
+<div class="loginTop"><div class="brand">__WV_BRAND_MARK__<span class="brandText">Who<b>Vision</b></span></div></div><div><h1>Entrar no painel</h1><p class="subtle">Administração WhoVision</p></div>
 <label>Usuário ou e-mail<input id="email" type="text" autocomplete="username" required placeholder="seu-usuario ou voce@exemplo.com"></label>
 <label>Senha<input id="password" type="password" autocomplete="current-password" required></label>
 <button class="primary">Entrar</button><p id="loginMsg" role="status" data-error></p>
 </form><button type="button" data-install>Instalar WhoVision Web</button></div></section>
 <div id="app" hidden>
 <nav id="nav" aria-label="Navegação do painel">
-<div class="navBrand"><div class="brand">Who<b>Vision</b></div><small>PAINEL DE CONTROLE</small></div>
+<div class="navBrand"><div class="brand">__WV_BRAND_MARK__<span class="brandText">Who<b>Vision</b></span></div><small>PAINEL DE CONTROLE</small></div>
 <button type="button" data-nav="home"><span class="navIcon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><path d="M3 10l9-7 9 7v10H4V10m5 10v-7h6v7"/></svg></span>Início</button>
 <button type="button" data-nav="clients"><span class="navIcon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M6 16c0-3 6-3 6 0m2-6h4m-4 4h4"/></svg></span>Clientes</button>
 <button type="button" data-nav="activate" class="activate"><span class="navIcon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><path d="M12 4v16M4 12h16"/></svg></span>Ativar</button>
 <button type="button" data-nav="resellers"><span class="navIcon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><path d="M3 10h18L18 4H6zM5 10v10h14V10m-9 10v-5h4v5"/></svg></span>Revendas</button>
 <button type="button" data-nav="settings" aria-label="Configurações"><span class="navIcon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M4.9 4.9l2.1 2.1m10 10 2.1 2.1m0-14.2-2.1 2.1m-10 10-2.1 2.1"/></svg></span><span class="navFull">Configurações</span><span class="navShort">Ajustes</span></button>
 </nav>
-<header class="appHead"><div class="brand mobileBrand">Who<b>Vision</b></div><div class="topContext"><span class="contextMark" aria-hidden="true">◈</span><span>Área de trabalho <b id="currentPage"></b></span></div><div class="account"><span id="accountRole" class="accountRole"></span><small class="identity" id="accountEmail"></small></div><button type="button" id="helpBtn" aria-label="Ajudas e Links" title="Ajudas e Links">?</button><button type="button" id="profileBtn" aria-label="Meu perfil" title="Meu perfil"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6 8-6s8 2 8 6"/></svg></button></header>
+<header class="appHead"><div class="brand mobileBrand">__WV_BRAND_MARK__<span class="brandText">Who<b>Vision</b></span></div><div class="topContext"><span class="contextMark" aria-hidden="true">◈</span><span>Área de trabalho <b id="currentPage"></b></span></div><div class="account"><span id="accountRole" class="accountRole"></span><small class="identity" id="accountEmail"></small></div><button type="button" id="helpBtn" aria-label="Ajudas e Links" title="Ajudas e Links">?</button><button type="button" id="profileBtn" aria-label="Meu perfil" title="Meu perfil"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6 8-6s8 2 8 6"/></svg></button></header>
 <main id="page" aria-label="Área de trabalho"></main><p id="toast" role="status" aria-live="polite"></p>
 </div>
 <aside id="syncCenter" hidden aria-label="Sincronização de listas"></aside><dialog id="operation" aria-labelledby="operationTitle"></dialog>
@@ -569,7 +570,7 @@ async function refresh(){
 }
 function applyBrand(){
  const brand=(account&&account.brand_name)||'WhoVision';
- document.querySelectorAll('#app .brand').forEach(el=>{el.textContent=brand});
+ document.querySelectorAll('#app .brandText').forEach(el=>{el.textContent=brand});
 }
 function openProfile(){
  const label=account.hierarchy_label||(account.role==='admin'?'Administrador':'Revenda');
@@ -2146,6 +2147,6 @@ def render():
     html = ('<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'
             + admin_pwa.HEAD +
-            '<title>WhoVision | Painel</title><style>'+STYLE+help_page.HELP_CSS+'</style></head><body>'+BODY+
+             '<title>WhoVision | Painel</title><style>'+STYLE+help_page.HELP_CSS+'</style></head><body>'+BODY.replace('__WV_BRAND_MARK__',brand_assets.mark_html())+
             '<script>'+MAC_PASSWORD_SCRIPT+'</script><script>'+script+'</script></body></html>')
     return html

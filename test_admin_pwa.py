@@ -49,10 +49,13 @@ class AdminPwa(unittest.TestCase):
         self.assertEqual(manifest["scope"], "/")
         self.assertEqual(manifest["display"], "standalone")
         self.assertEqual({i["sizes"] for i in manifest["icons"]}, {"192x192", "512x512"})
+        self.assertEqual({i["purpose"] for i in manifest["icons"]},
+                         {"any", "maskable"})
         for icon in manifest["icons"]:
+            self.assertIn("vplay-20261224", icon["src"])
             headers, data = self.get(icon["src"])
             self.assertEqual(headers.get_content_type(), "image/png")
-            self.assertIn("any", icon["purpose"].split())
+            self.assertTrue({"any", "maskable"} & set(icon["purpose"].split()))
             with Image.open(io.BytesIO(data)) as image:
                 self.assertEqual("%dx%d" % image.size, icon["sizes"])
                 image.verify()

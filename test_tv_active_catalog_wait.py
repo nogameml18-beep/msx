@@ -27,7 +27,7 @@ class ActiveCatalogWaitTests(unittest.TestCase):
         with server.connect() as db:
             db.execute('UPDATE devices SET expires=? WHERE code=?',
                        (int(time.time())+30*86400,device['code']))
-        page.add_init_script("localStorage.setItem('wv_device_token',"+json.dumps(device['token'])+");")
+        page.add_init_script("sessionStorage.setItem('wv_opening_animation_20261224','1');localStorage.setItem('wv_device_token',"+json.dumps(device['token'])+");")
         if provider:
             def allow(route):
                 response=route.fetch()
@@ -65,7 +65,7 @@ class ActiveCatalogWaitTests(unittest.TestCase):
 
     def test_manual_verify_and_automatic_poll_show_linked_catalog(self):
         page,device,errors=self.open_pending(960,540,virtual_clock=True)
-        check=page.get_by_role('button',name='Verificar lista')
+        check=page.get_by_role('button',name=re.compile('Aguardando ativação|Verificando ativação|Ativado'))
         with page.expect_response('**/api/device/status?*') as active:
             page.keyboard.press('Enter')
         self.assertEqual(active.value.json()['status'],'active')

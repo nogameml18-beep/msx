@@ -154,6 +154,20 @@ def attach(db, parent_code, mac, now, *, name='', platform=None,
     Problem(409) quando o MAC já é sub ativo de outro cliente.
     Não consome crédito nem cria cliente: só a sessão do sub.
     """
+    # Teste grátis sem dono vale só no aparelho ativado; sub-dispositivos
+    # extras liberam após a ativação paga (conversão mensal).
+    try:
+        parent_meta = db.execute(
+            "SELECT category FROM client_meta WHERE code=?",
+            (parent_code,)).fetchone()
+    except Exception:
+        parent_meta = None
+    if parent_meta and parent_meta[0] == 'free_trial':
+        raise Problem(
+            403,
+            'O teste grátis vale neste aparelho. Sub-dispositivos liberam '
+            'após a ativação do plano mensal.',
+            'free_trial_no_sub_devices')
     existing = by_mac(db, mac)
     if existing and existing['parent_code'] != parent_code:
         raise Problem(409, 'Este aparelho já está vinculado a outro cliente.',

@@ -8,6 +8,8 @@ painel e o do aplicativo; apenas os destinos dos CTAs mudam por superfície.
 from html import escape
 import json
 
+import brand_assets
+
 
 CSS = r"""
 *{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;min-height:100vh;color:#f7f5ff;
@@ -19,8 +21,9 @@ padding:0 max(clamp(18px,4.5vw,42px),env(safe-area-inset-left)) 52px
 max(clamp(18px,4.5vw,42px),env(safe-area-inset-right))}
 header{position:sticky;top:0;z-index:20;display:flex;align-items:center;justify-content:space-between;
 gap:12px;padding:12px 2px;border-bottom:1px solid #ffffff14;background:#050507e8;backdrop-filter:blur(16px)}
-.brand{font-size:1.5rem;font-weight:900;letter-spacing:-.05em;color:#fff;text-decoration:none;white-space:nowrap}
-.brand b{color:#c6acff}.headActions{display:flex;align-items:center;gap:8px;flex-wrap:nowrap}
+.brand{display:inline-flex;align-items:center;gap:10px;font-size:1.5rem;font-weight:900;letter-spacing:-.05em;color:#fff;text-decoration:none;white-space:nowrap}
+.brand b{color:#c6acff}.brandMark{width:40px;height:40px;flex:none;border-radius:10px}
+.headActions{display:flex;align-items:center;gap:8px;flex-wrap:nowrap}
 .btn{display:inline-flex;align-items:center;justify-content:center;min-height:52px;padding:11px 22px;
 border:1px solid #454b60;border-radius:15px;background:#12131a;color:#f7f5ff;text-decoration:none;
 font-weight:800;transition:transform .18s ease,border-color .18s ease,background .18s ease}
@@ -223,7 +226,8 @@ body.js-reveal .reveal{opacity:1;transform:none;transition:none}}
 
 def _header(panel_admin):
     return (
-        '<header><a class="brand" href="/">Who<b>Vision</b></a>'
+        '<header><a class="brand" href="/">' + brand_assets.mark_html()
+        + '<span>Who<b>Vision</b></span></a>'
         '<nav class="headActions" aria-label="Atalhos">'
         f'<a class="btn resellerBtn" href="{escape(panel_admin, quote=True)}">Área de revenda</a>'
         '</nav></header>'
@@ -597,7 +601,7 @@ def home_html(kind, panel_host, app_host, pwa_head=""):
         '<a href="/privacidade">Privacidade</a>'
         '<a href="/termos">Termos de uso</a>'
         '<a href="/denuncias">Denúncias</a>'
-        '<a href="/ativar-tv">Ativar TV</a>'
+        '<a href="/ativar">Ativar TV</a>'
         '</nav></footer>'
     )
 
@@ -606,10 +610,9 @@ def home_html(kind, panel_host, app_host, pwa_head=""):
         '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'
         f'<title>{escape(title)}</title><meta name="description" content="{escape(description, quote=True)}">'
         f'<link rel="canonical" href="{escape(canonical, quote=True)}">'
-        '<meta property="og:type" content="website">'
-        f'<meta property="og:title" content="{escape(title, quote=True)}">'
-        f'<meta property="og:description" content="{escape(description, quote=True)}">'
-        f'<meta property="og:url" content="{escape(canonical, quote=True)}">'
+        + brand_assets.HEAD
+        + brand_assets.social_head(
+            panel_host if is_panel else app_host, title, description, canonical)
         + (pwa_head if is_panel else "")
         + '<style>' + CSS + '</style></head><body><div class="wrap">'
         + body + '</div>' + CAROUSEL_SCRIPT.replace(

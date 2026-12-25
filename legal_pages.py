@@ -9,6 +9,8 @@ recebidas por formulário e lidas somente pelo Administrador no painel.
 """
 from html import escape
 
+import brand_assets
+
 UPDATED = "24 de dezembro de 2026"
 
 CSS = r"""
@@ -23,8 +25,9 @@ max(clamp(18px,4.5vw,42px),env(safe-area-inset-right))}
 header{position:sticky;top:0;z-index:20;display:flex;align-items:center;
 justify-content:space-between;gap:12px;padding:12px 2px;
 border-bottom:1px solid #ffffff14;background:#050507e8;backdrop-filter:blur(16px)}
-.brand{font-size:1.5rem;font-weight:900;letter-spacing:-.05em;color:#fff;
-text-decoration:none;white-space:nowrap}.brand b{color:#c6acff}
+.brand{display:inline-flex;align-items:center;gap:10px;font-size:1.5rem;
+font-weight:900;letter-spacing:-.05em;color:#fff;text-decoration:none;white-space:nowrap}
+.brand b{color:#c6acff}.brandMark{width:40px;height:40px;flex:none;border-radius:10px}
 .resellerBtn{display:inline-flex;align-items:center;justify-content:center;
 min-height:38px;padding:6px 13px;border:1px solid #454b60;border-radius:999px;
 background:#101018;color:#f7f5ff;text-decoration:none;font-size:.87rem;
@@ -156,12 +159,13 @@ def _footer(host):
         '<a href="/privacidade">Privacidade</a>'
         '<a href="/termos">Termos de uso</a>'
         '<a href="/denuncias">Denúncias</a>'
-        '<a href="/ativar-tv">Ativar TV</a>'
+        '<a href="/ativar">Ativar TV</a>'
         '</nav></footer>'
     )
 
 
-def _shell(title, description, panel_host, app_host, surface, body, script=False):
+def _shell(title, description, panel_host, app_host, surface, body,
+           script=False, path="/"):
     host = panel_host if surface == "panel" else app_host
     panel_admin = "https://" + panel_host + "/admin"
     return (
@@ -169,8 +173,12 @@ def _shell(title, description, panel_host, app_host, surface, body, script=False
         '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'
         f'<title>{escape(title)} | WhoVision</title>'
         f'<meta name="description" content="{escape(description, quote=True)}">'
-        '<style>' + CSS + '</style></head><body><div class="wrap">'
-        '<header><a class="brand" href="/">Who<b>Vision</b></a>'
+        + brand_assets.HEAD
+        + brand_assets.social_head(
+            host, title + " | WhoVision", description, "https://" + host + path)
+        + '<style>' + CSS + '</style></head><body><div class="wrap">'
+        '<header><a class="brand" href="/">' + brand_assets.mark_html()
+        + '<span>Who<b>Vision</b></span></a>'
         f'<a class="resellerBtn" href="{escape(panel_admin, quote=True)}">Área de revenda</a>'
         '</header>'
         '<a class="back" href="/">← Voltar</a>'
@@ -213,6 +221,15 @@ lista no provedor.</li>
 respeitadas as telas contratadas com o provedor da lista.</li>
 <li>O plano do WhoVision é mensal, de 30 dias por ativação ou renovação.
 A validade vigente é a exibida no aplicativo e no painel.</li>
+<li>Em /ativar, quem tem a própria lista pode testar grátis por 7 dias
+corridos, uma vez por aparelho e por lista. Durante o teste o aparelho não
+fica vinculado a nenhum painel (Administrador, Master ou Revenda), não
+consome crédito e vale só no aparelho ativado, com até 4 perfis;
+sub-dispositivos liberam após a ativação paga. O vínculo com um painel e a
+cobrança do plano mensal só acontecem na ativação paga. Ao fim do teste o
+acesso encerra sem cobrança automática; os dados do teste ficam guardados
+por 30 dias para conversão e depois a lista e as credenciais são apagadas,
+restando apenas um registro em hash para impedir novo teste abusivo.</li>
 <li>Preços, formas de pagamento e condições comerciais são combinados com
 quem vendeu o acesso. O site do WhoVision não vende listas nem conteúdo.</li>
 </ul>
@@ -281,7 +298,7 @@ nova versão. Aplica-se a legislação brasileira.</p>
 </article>
 """
     return _shell("Termos de uso", "Termos de uso do WhoVision.",
-                  panel_host, app_host, surface, body)
+                  panel_host, app_host, surface, body, path="/termos")
 
 
 def privacy_html(panel_host, app_host, surface):
@@ -349,6 +366,10 @@ provedor da lista.</p>
 que estão assistindo.</li>
 <li>Prevenir fraude e abuso, limitar tentativas, auditar ações do painel
 e apurar denúncias.</li>
+<li>Operar o teste grátis de 7 dias com a própria lista sem vínculo com
+painel: guardamos apenas hashes do MAC e da identidade da lista para
+impedir repetição abusiva, sem expor credenciais. Após 30 dias do fim do
+teste sem conversão, a lista e as credenciais do teste são apagadas.</li>
 <li>Cumprir obrigações legais e ordens de autoridades competentes.</li>
 </ul>
 
@@ -418,7 +439,7 @@ versão vigente.</p>
 """
     return _shell("Política de Privacidade",
                   "Política de Privacidade do WhoVision.",
-                  panel_host, app_host, surface, body)
+                  panel_host, app_host, surface, body, path="/privacidade")
 
 
 def reports_html(panel_host, app_host, surface):
@@ -461,7 +482,8 @@ a agir em nome dele, e que as informações enviadas são verdadeiras.</span></l
 </article>
 """
     return _shell("Denúncias", "Denúncias de direitos autorais do WhoVision.",
-                  panel_host, app_host, surface, body, script=True)
+                  panel_host, app_host, surface, body, script=True,
+                  path="/denuncias")
 
 
 def activate_html(panel_host, app_host, surface):
@@ -512,7 +534,8 @@ autocomplete="current-password"></div>
 </article>
 """
     return _shell("Ativar TV", "Ative o WhoVision na sua TV.",
-                  panel_host, app_host, surface, body, script=True)
+                  panel_host, app_host, surface, body, script=True,
+                  path="/ativar-tv")
 
 
 PAGES = {
