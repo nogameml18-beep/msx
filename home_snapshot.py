@@ -254,6 +254,9 @@ class HomeCache:
                             self._remember(key,(self.clock(),initial,0))
                     job.set()
             raw,ttl=calculate()
+            # Temporary art suppression during legacy repair must never
+            # persist or become a long-lived empty-art Home cache.
+            if any(r.get('_artwork_guard_pending') for r in raw):ttl=min(self.retry,ttl) if ttl is not None else self.retry
             rows=snapshot(raw,key[-1])
             with self.lock:
                 if self.flights.get(key) is not job:return

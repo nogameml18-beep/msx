@@ -100,3 +100,66 @@ class Identity(unittest.TestCase):
         rev=self.store.import_stream('other',fixture(rows))['version']
         cards={r['seq']:r for r in self.store.vod_browse('other',rev,'series','Animes',relay_art=True)['items']}
         self.assertEqual(cards[1]['_relay_logo'],'')
+
+    def test_existing_cards_repair_without_rebuilding_membership(self):
+        from unittest.mock import patch
+        with self.store.connect() as db:
+            storage=self.store._active(db,'user')['storage_id']
+            db.execute('DELETE FROM catalog_artwork_ready WHERE version=?',(storage,))
+            db.execute('UPDATE catalog_series_cards SET poster=? WHERE version=? AND seq=1',(OPAQUE,storage))
+            before=[tuple(row) for row in db.execute('SELECT seq,identity,category,title,year FROM catalog_series_cards WHERE version=? ORDER BY seq',(storage,))]
+        with patch.object(self.store,'_build_series_cards',side_effect=AssertionError('must not rebuild episode grouping')):
+            cards=self.store.vod_browse('user',self.rev,'series','Animes',relay_art=True)['items']
+        self.assertEqual(cards[0]['_relay_logo'],ANIME)
+        with self.store.connect() as db:
+            after=[tuple(row) for row in db.execute('SELECT seq,identity,category,title,year FROM catalog_series_cards WHERE version=? ORDER BY seq',(storage,))]
+            self.assertEqual(before,after)
+        self.assertEqual(self.store.playback_url('user',self.rev,1),'https://example.invalid/series/1.mp4')
+
+    def test_contended_repair_serves_content_without_old_art_and_retries(self):
+        from threading import Event
+        from unittest.mock import patch
+        import catalog_store
+        with self.store.connect() as db:
+            storage=self.store._active(db,'user')['storage_id']
+            db.execute('DELETE FROM catalog_artwork_ready WHERE version=?',(storage,))
+            db.execute('UPDATE catalog_series_cards SET poster=? WHERE version=? AND seq=1',(OPAQUE,storage))
+        release=Event()
+        started=Event()
+        real=self.store._build_artwork_guard
+        def repair(db,version):
+            started.set()
+            if not release.wait(3):raise AssertionError('test did not release repair')
+            return real(db,version)
+        with patch.object(self.store,'_build_artwork_guard',side_effect=repair):
+            with self.store.connect() as writer:
+                writer.execute('BEGIN IMMEDIATE')
+                before=time.monotonic()
+                rows=self.store.vod_browse('user',self.rev,'series','Animes',relay_art=True)['items']
+                self.assertLess(time.monotonic()-before,.75)
+                self.assertTrue(rows[0]['_artwork_guard_pending'])
+                self.assertNotIn(OPAQUE,playlist_candidates(rows[0]))
+                self.assertEqual(rows[0]['seq'],1)
+            self.assertTrue(started.wait(2))
+            release.set()
+            deadline=time.monotonic()+3
+            while time.monotonic()<deadline:
+                with self.store.connect() as db:
+                    if db.execute('SELECT 1 FROM catalog_artwork_ready WHERE version=?',(storage,)).fetchone():break
+                time.sleep(.02)
+            else:self.fail('background repair did not complete')
+        rows=self.store.vod_browse('user',self.rev,'series','Animes',relay_art=True)['items']
+        self.assertEqual(rows[0]['_relay_logo'],ANIME)
+        self.assertNotIn('_artwork_guard_pending',rows[0])
+
+    def test_pending_art_repair_never_writes_a_warm_disk_snapshot(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cache=HomeCache(directory=directory,retry=1)
+            self.addCleanup(cache.workers.shutdown)
+            key=('user',self.rev,'m3u:family','series')
+            pending={'id':1,'name':'Series','kind':'series','category':'Animes','_artwork_guard_pending':True}
+            rows,_,_=cache.request(key,lambda:([pending],None),wait=1)
+            self.assertTrue(rows)
+            cache.workers.shutdown()
+            self.assertFalse(list(Path(directory).glob('*.json')))
+            self.assertEqual(cache.rows[key][2],1)

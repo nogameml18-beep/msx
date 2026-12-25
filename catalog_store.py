@@ -9,6 +9,9 @@ import sqlite3
 import time
 import uuid
 import unicodedata
+import logging
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from functools import lru_cache
 from urllib.parse import parse_qsl, urljoin, urlsplit
@@ -25,6 +28,16 @@ BATCH = 5000
 BATCH_TEXT_LIMIT = 8 * 1024 * 1024
 PAGE_MAX = 100
 KIND_EPOCH = 4
+# A legacy catalogue may already hold millions of rows. Repair derived art
+# with a single bounded worker if an indexed first attempt misses its deadline.
+_ARTWORK_REPAIR_EXECUTOR = ThreadPoolExecutor(max_workers=1,thread_name_prefix='catalog-artwork-repair')
+_ARTWORK_REPAIR_LOCK = threading.Lock()
+_ARTWORK_REPAIR_PENDING = set()
+_ARTWORK_REPAIR_FAILED = {}
+_ARTWORK_REPAIR_LIMIT = 8
+_ARTWORK_REQUEST_BUDGET = .25
+_LOG = logging.getLogger(__name__)
+
 SEARCH_DEADLINE = 4.0  # segundos; busca full-scan nunca segura a abertura
 ATTR = re.compile(r"""\s*([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s,]+))""")
 _DURATION = re.compile(r'#EXTINF:[+-]?\d+(?:\.\d+)?', re.I)
@@ -692,19 +705,35 @@ class CatalogStore:
         return _COMPACT_JSON([identity,title or name,year or '',season,episode])
 
     @staticmethod
-    def _build_artwork_guard(db,version):
-        """Index artwork from explicitly adult entries in this exact revision.
-        Only digests of known image fields are retained; never import imagery,
-        move playback IDs, or consult other lists. One bounded streaming pass,
-        then indexed membership checks for ordinary catalogue windows.
-        """
+    def _adult_art_rows(db,version):
+        # Category membership is already indexed. Seek only labelled groups,
+        # not every family episode's JSON. The age index uses the exact same
+        # canonical provider fields used by the M3U parser/parental filter.
+        if db.execute('SELECT 1 FROM catalog_groups WHERE version=? LIMIT 1',(version,)).fetchone():
+            groups=db.execute('SELECT kind,category FROM catalog_groups WHERE version=?',(version,))
+        else:
+            # Donor copy before group totals are copied (staging only).
+            groups=db.execute('SELECT DISTINCT kind,category FROM catalog_items INDEXED BY cat_group WHERE version=?',(version,))
+        for group in groups:
+            if not adult_category(group['category']):continue
+            yield from db.execute("""SELECT m.logo,i.private_logo,p.info
+                FROM catalog_items i INDEXED BY cat_group CROSS JOIN shared_metadata m ON m.id=i.meta_id
+                LEFT JOIN catalog_provider_metadata p ON p.version=i.version AND p.seq=i.seq
+                WHERE i.version=? AND i.kind=? AND i.category=?""",(version,group['kind'],group['category']))
+        yield from db.execute("""SELECT m.logo,i.private_logo,p.info
+            FROM catalog_provider_metadata p INDEXED BY cat_provider_age
+            CROSS JOIN catalog_items i ON i.version=p.version AND i.seq=p.seq
+            CROSS JOIN shared_metadata m ON m.id=i.meta_id
+            WHERE p.version=? AND ("""+_ADULT_META_CANDIDATE+""")
+                AND wv_adult_metadata(p.info) AND NOT wv_adult_category(i.category)""",(version,))
+
+    @classmethod
+    def _build_artwork_guard(cls,db,version):
+        """Index artwork from explicitly adult entries in this exact revision."""
         if db.execute('SELECT 1 FROM catalog_artwork_ready WHERE version=?',(version,)).fetchone():return
         db.execute('DELETE FROM catalog_adult_artwork WHERE version=?',(version,))
         batch=[]
-        for raw in db.execute("""SELECT m.logo,i.private_logo,p.info FROM catalog_items i
-            JOIN shared_metadata m ON m.id=i.meta_id
-            LEFT JOIN catalog_provider_metadata p ON p.version=i.version AND p.seq=i.seq
-            WHERE i.version=? AND (wv_adult_category(i.category) OR wv_adult_metadata(p.info))""",(version,)):
+        for raw in cls._adult_art_rows(db,version):
             source={'logo':raw['logo'],'_relay_logo':raw['private_logo'],
                     '_provider_metadata':json.loads(raw['info']) if raw['info'] else {}}
             for url in artwork_values(source):
@@ -714,19 +743,70 @@ class CatalogStore:
                     db.executemany('INSERT OR IGNORE INTO catalog_adult_artwork VALUES (?,?)',batch)
                     batch=[]
         if batch:db.executemany('INSERT OR IGNORE INTO catalog_adult_artwork VALUES (?,?)',batch)
-        # Existing lists are repaired once without changing public revision or
-        # membership. Any old grouped card may carry a warned-about cover.
-        db.execute('DELETE FROM catalog_series_cards WHERE version=?',(version,))
-        db.execute('DELETE FROM catalog_series_ready WHERE version=?',(version,))
+        # An already grouped catalogue has exact membership/sequence IDs.
+        # Repair only its derived art columns; a 330k-episode GROUP BY just
+        # to quarantine one cover is unnecessary. New imports rank clean
+        # candidates directly in _build_series_cards below.
+        if db.execute('SELECT 1 FROM catalog_series_ready WHERE version=?',(version,)).fetchone():
+            for field in ('poster','backdrop'):
+                db.execute(f"""UPDATE catalog_series_cards AS c SET {field}=''
+                  WHERE c.version=?1 AND c.{field}<>'' AND (
+                    wv_generic_adult_art(c.{field}) OR (
+                    NOT wv_adult_category(c.category) AND """+_family_metadata('c')+f""" AND EXISTS(
+                    SELECT 1 FROM catalog_adult_artwork bad
+                    WHERE bad.version=?1 AND bad.fingerprint=wv_artwork_fingerprint(c.{field}))))""",(version,))
+            cls._recover_series_art(db,version)
         db.execute('INSERT INTO catalog_artwork_ready VALUES (?)',(version,))
+
+    def _queue_artwork_repair(self,owner,revision):
+        key=(self.path,owner,revision)
+        with _ARTWORK_REPAIR_LOCK:
+            if (key in _ARTWORK_REPAIR_PENDING or len(_ARTWORK_REPAIR_PENDING)>=_ARTWORK_REPAIR_LIMIT
+                    or _ARTWORK_REPAIR_FAILED.get(key,0)>time.monotonic()):return
+            _ARTWORK_REPAIR_PENDING.add(key)
+        def repair():
+            try:
+                with self.connect() as db:
+                    db.execute('BEGIN IMMEDIATE')
+                    active=self._active(db,owner)
+                    if not active or active['id']!=revision:return
+                    guard=self.series_budget_guard
+                    if guard:guard(db=db)
+                    self._build_artwork_guard(db,active['storage_id'])
+                    if guard:guard(db=db)
+            except Exception as error:
+                _LOG.warning('Catalogue artwork repair failed: %s',type(error).__name__)
+                with _ARTWORK_REPAIR_LOCK:
+                    if len(_ARTWORK_REPAIR_FAILED)>=64:_ARTWORK_REPAIR_FAILED.pop(next(iter(_ARTWORK_REPAIR_FAILED)))
+                    _ARTWORK_REPAIR_FAILED[key]=time.monotonic()+10
+            finally:
+                with _ARTWORK_REPAIR_LOCK:_ARTWORK_REPAIR_PENDING.discard(key)
+        _ARTWORK_REPAIR_EXECUTOR.submit(repair)
 
     def _ensure_artwork_guard(self,db,owner):
         active=self._active(db,owner)
         if not active or db.execute('SELECT 1 FROM catalog_artwork_ready WHERE version=?',(active['storage_id'],)).fetchone():return
-        with db:
-            db.execute('BEGIN IMMEDIATE')
-            active=self._active(db,owner)
-            if active:self._build_artwork_guard(db,active['storage_id'])
+        revision=active['id']
+        # Optimistic first attempt for ordinary sparse adult metadata, but
+        # never let a huge or contended catalogue block the HTTP reader.
+        key=(self.path,owner,revision)
+        with _ARTWORK_REPAIR_LOCK:
+            if key in _ARTWORK_REPAIR_PENDING or _ARTWORK_REPAIR_FAILED.get(key,0)>time.monotonic():return
+        previous_timeout=db.execute('PRAGMA busy_timeout').fetchone()[0]
+        deadline=time.monotonic()+_ARTWORK_REQUEST_BUDGET
+        db.execute('PRAGMA busy_timeout=50')
+        db.set_progress_handler(lambda:int(time.monotonic()>=deadline),500)
+        try:
+            with db:
+                db.execute('BEGIN IMMEDIATE')
+                current=self._active(db,owner)
+                if current and current['id']==revision:self._build_artwork_guard(db,current['storage_id'])
+        except sqlite3.OperationalError as error:
+            if not catalog_storage_error(error) and not any(word in str(error).lower() for word in ('interrupt','busy','locked')):raise
+            self._queue_artwork_repair(owner,revision)
+        finally:
+            db.set_progress_handler(None,0)
+            db.execute('PRAGMA busy_timeout='+str(previous_timeout))
 
     @staticmethod
     def _scrub_artwork_rows(db,storage,rows):
@@ -734,6 +814,11 @@ class CatalogStore:
         family=[r for r in rows if r.get('kind') in ('movie','series','episode') and not
                 (r.get('adult') or adult_category(r.get('category_name') or r.get('category','')) or
                  adult_metadata(r) or adult_metadata(r.get('_provider_metadata')))]
+        if family and not db.execute('SELECT 1 FROM catalog_artwork_ready WHERE version=?',(storage,)).fetchone():
+            for row in family:
+                scrub_artwork(row,lambda url:True)
+                row['_artwork_guard_pending']=True
+            return
         keys=list(dict.fromkeys(f for row in family for url in artwork_values(row)
                                 if (f:=artwork_fingerprint(url)) is not None))
         quarantined=set()
@@ -833,6 +918,11 @@ class CatalogStore:
             LEFT JOIN explicit e ON e.category=g.category AND e.identity=g.identity
             LEFT JOIN repeated r ON r.category=g.category AND r.identity=g.identity
         ''',(version,version))
+        cls._recover_series_art(db,version)
+        db.execute('INSERT INTO catalog_series_ready(version) VALUES (?)',(version,))
+
+    @staticmethod
+    def _recover_series_art(db,version):
         # A missing/bad poster may reuse a single, independently indexed
         # language/quality variant of the same exact known-year title. Never
         # guess across unknown years, anime/live action, bonus content or
@@ -849,14 +939,15 @@ class CatalogStore:
         ),'')
         WHERE c.version=?1 AND c.poster='' AND c.year<>'' AND NOT wv_adult_category(c.category)
             AND """+_family_metadata('c'),(version,))
-        db.execute('INSERT INTO catalog_series_ready(version) VALUES (?)',(version,))
+
 
     def _ensure_series_cards(self,db,owner):
         active=self._active(db,owner)
         if not active:return
         version=active['storage_id']
-        if (db.execute('SELECT 1 FROM catalog_series_ready WHERE version=?',(version,)).fetchone()
-                and db.execute('SELECT 1 FROM catalog_artwork_ready WHERE version=?',(version,)).fetchone()):return
+        if db.execute('SELECT 1 FROM catalog_series_ready WHERE version=?',(version,)).fetchone():
+            self._ensure_artwork_guard(db,owner)
+            return
         # Existing snapshots are repaired once without changing the public
         # revision or playback IDs. Serialize concurrent first readers.
         with db:
