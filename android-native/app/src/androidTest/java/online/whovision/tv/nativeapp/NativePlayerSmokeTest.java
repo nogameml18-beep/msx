@@ -340,8 +340,14 @@ public final class NativePlayerSmokeTest {
                 &&row.getHeight()>=Math.round(48*row.getResources().getDisplayMetrics().density);
             // Reveal even a fully clipped row; returning early before scrolling
             // would never reach a lower track in a short landscape viewport.
-            if(!full)screen.revealTrackRow(row);
-            return full;
+            if(!full){screen.revealTrackRow(row);return false;}
+            // Calculate and dispatch in the SAME main-thread callback. Older
+            // Android releases can expose stale screen coordinates during
+            // ScrollView focus changes; these two global rects share a root.
+            android.graphics.Rect overlayRect=new android.graphics.Rect();
+            if(!decor.getGlobalVisibleRect(overlayRect))return false;
+            activateTrackTarget(decor,row,visible,overlayRect,startsWith,accessibility);
+            return true;
         });
         if(!ready){
             final String[] debug={""};
@@ -358,8 +364,10 @@ public final class NativePlayerSmokeTest {
             });
             fail("Diálogo focado e alvo plenamente visível: "+debug[0]);
         }
-        instrumentation.runOnMainSync(()->{
-            View decor=screen.trackDialogDecorForTest();View row=trackRow(decor,startsWith);
+        assertTrue("Diálogo fechado: "+startsWith,waitPlayer(instrumentation,5000,()->screen.trackDialogDecorForTest()==null));
+    }
+    private void activateTrackTarget(View decor,View row,android.graphics.Rect visible,
+                                     android.graphics.Rect overlayRect,String startsWith,boolean accessibility){
             assertNotNull(row);assertTrue(row instanceof android.widget.Button);
             if(!decor.hasWindowFocus())android.util.Log.w("WV_TrackTest",
                 "WindowManager focus absent; attached visible modal has local focus: "+trackViewState(decor)
@@ -371,12 +379,11 @@ public final class NativePlayerSmokeTest {
                 if("Áudio: Inglês".equals(startsWith)){
                     assertFalse("Primeiro toque precisa selecionar faixa ainda sem foco",row.isFocused());
                 }
-                // Use the focused dialog's own coordinate space (not stale
-                // physical-screen coordinates during landscape rotation).
-                int[] rowXY=new int[2],decorXY=new int[2];
-                row.getLocationOnScreen(rowXY);decor.getLocationOnScreen(decorXY);
-                float x=rowXY[0]-decorXY[0]+row.getWidth()/2f,y=rowXY[1]-decorXY[1]+row.getHeight()/2f;
-                assertTrue(x>=0&&x<decor.getWidth()&&y>=0&&y<decor.getHeight());
+                // Root coordinates are consistent on API22 and modern devices.
+                float x=visible.exactCenterX()-overlayRect.left,y=visible.exactCenterY()-overlayRect.top;
+                assertTrue("Centro real de "+startsWith+" target="+visible+" overlay="+overlayRect+
+                    " touch="+x+","+y+" size="+decor.getWidth()+"x"+decor.getHeight(),
+                    x>=0&&x<decor.getWidth()&&y>=0&&y<decor.getHeight());
                 long time=SystemClock.uptimeMillis();
                 android.view.MotionEvent down=android.view.MotionEvent.obtain(time,time,android.view.MotionEvent.ACTION_DOWN,x,y,0);
                 android.view.MotionEvent up=android.view.MotionEvent.obtain(time,time+30,android.view.MotionEvent.ACTION_UP,x,y,0);
@@ -385,8 +392,6 @@ public final class NativePlayerSmokeTest {
                     assertTrue("Soltar toque no botão: "+startsWith,decor.dispatchTouchEvent(up));
                 }finally{down.recycle();up.recycle();}
             }
-        });
-        assertTrue("Diálogo fechado: "+startsWith,waitPlayer(instrumentation,5000,()->screen.trackDialogDecorForTest()==null));
     }
     private static boolean selectedOverride(Player player,int type,String shortCode,String longCode){
         for(androidx.media3.common.Tracks.Group g:player.getCurrentTracks().getGroups())if(g.getType()==type)
