@@ -90,6 +90,14 @@ jobs:
               assert os.environ["UI_RUN"]=="51836381496"
               assert os.environ["ARTIFACT_ID"]=="17868453559"
               assert os.environ["APK_SHA"]=="cf6405bb6d1f931fce46bf2bc94c269097fd811e5902439c3d1c8a103ef01a32"
+          # Version 35 is restricted to the exact reviewed PR #290 candidate.
+          if os.environ["VERSION_CODE"]=="35":
+              candidate_branch="fix/native-preview5-vod-tracks-metadata-222"
+              assert os.environ["TESTED_COMMIT"]=="8e121842803077e67a6f98cf18a459f05934a2c3"
+              assert os.environ["BUILD_RUN"]=="51857111218"
+              assert os.environ["UI_RUN"]=="51857111213"
+              assert os.environ["ARTIFACT_ID"]=="17876835385"
+              assert os.environ["APK_SHA"]=="6539aac3a8b1e8e1fec88749c8ea5bebd73fbfc0aef0487fbf56561723b58589"
           for file, workflow in (("build.json",466160783), ("ui.json",466174206)):
               run=read(file)
               assert run["workflow_id"]==workflow
@@ -99,6 +107,9 @@ jobs:
               assert run["event"]=="pull_request" and run["status"]=="completed" and run["conclusion"]=="success"
           jobs=read("jobs.json")["jobs"]
           expected={"Mobile API 35 journey","Mobile API 35 playback","Tablet API 35","Legacy Android TV API 22","Modern Android TV API 36"}
+          if os.environ["VERSION_CODE"]=="35":
+              expected.remove("Tablet API 35")
+              expected.update({"Tablet API 35 journey","Tablet API 35 playback"})
           assert {job["name"] for job in jobs if job["conclusion"]=="success"}==expected
           art=read("artifact.json")
           assert art["name"]=="whovision-native-preview" and not art["expired"]
@@ -142,6 +153,8 @@ jobs:
           assert re.search(r"versionName='2\.0\.[0-9]+-native-preview-debug'",line)
           if os.environ["VERSION_CODE"]=="34":
               assert "versionName='2.0.21-native-preview-debug'" in line
+          if os.environ["VERSION_CODE"]=="35":
+              assert "versionName='2.0.22-native-preview-debug'" in line
           assert re.search(r"^sdkVersion:'22'$",raw,re.M)
           PY
           echo "All CI, APK and recipient checks passed."
