@@ -125,6 +125,7 @@ public final class NativePlayerActivity extends Activity {
     private PlayerView view;
     private LinearLayout playerHeader,errorCard,osdBar,guidePanel,loadingChip;
     private View panelScrim,audioBox,subtitleBox,previousBox;
+    private android.app.Dialog trackPanel;
     private View episodesBox,nextBox,relatedBox,seekHint;
     private TextView playerState,programTitle,programNext,titleView,categoryView;
     private TextView errorDetail,timeNow,timeEnd,playCaption,favoriteCaption;
@@ -178,6 +179,7 @@ public final class NativePlayerActivity extends Activity {
 
     private final Runnable hideOsd=new Runnable(){public void run(){
         if(guidePanel!=null&&guidePanel.getVisibility()==View.VISIBLE)return;
+        if(trackPanel!=null&&trackPanel.isShowing())return;
         if(player!=null&&!playingRequested()&&!failed)return; // paused: keep controls
         setOsdVisible(false);
     }};
@@ -298,14 +300,15 @@ public final class NativePlayerActivity extends Activity {
         d.addState(new int[]{},shape(primary?0xff7951df:0xcc241f38,32,primary?0xffae89f8:0));
         return d;
     }
-    private StateListDrawable circleBackground(){
+    private StateListDrawable circleBackground(){return circleBackground(false);}
+    private StateListDrawable circleBackground(boolean primary){
         StateListDrawable d=new StateListDrawable();
         GradientDrawable focused=new GradientDrawable();focused.setShape(GradientDrawable.OVAL);
         focused.setColor(0xff5839a3);focused.setStroke(dp(3),Color.WHITE);
         GradientDrawable pressed=new GradientDrawable();pressed.setShape(GradientDrawable.OVAL);
         pressed.setColor(0xff704ac9);pressed.setStroke(dp(2),0xffd9c6ff);
         GradientDrawable normal=new GradientDrawable();normal.setShape(GradientDrawable.OVAL);
-        normal.setColor(0xcc241f38);normal.setStroke(dp(1),0xffae89f8);
+        normal.setColor(primary?0xff7644d7:0xcc241f38);normal.setStroke(dp(1),0xffae89f8);
         d.addState(new int[]{android.R.attr.state_focused},focused);
         d.addState(new int[]{android.R.attr.state_pressed},pressed);
         d.addState(new int[]{},normal);
@@ -458,6 +461,24 @@ public final class NativePlayerActivity extends Activity {
             dp(NativeFrenteC.osdCellWidthDp(tv)),-2));
         return box;
     }
+    /** Draw real monochrome transport glyphs; platform emoji fonts cannot
+     * introduce coloured boxes/tiny playback symbols on TV or phones. */
+    private View circularIcon(String kind,String caption,Runnable run,Button[] output,boolean primary){
+        Button[] holder=new Button[1];
+        View control=circular("",caption,run,holder);
+        applyCircleIcon(holder[0],kind,primary);
+        if(output!=null)output[0]=holder[0];
+        return control;
+    }
+    private void applyCircleIcon(Button button,String kind,boolean primary){
+        int circle=dp(NativeFrenteC.osdCircleDp(tv));
+        int inset=Math.max(0,(circle-dp(primary?28:25))/2);
+        android.graphics.drawable.LayerDrawable layer=new android.graphics.drawable.LayerDrawable(
+            new android.graphics.drawable.Drawable[]{circleBackground(primary),new NativeWebIcon(kind,Color.WHITE)});
+        layer.setLayerInset(1,inset,inset,inset,inset);
+        button.setPadding(0,0,0,0);button.setBackground(layer);
+    }
+
     private String aspectLabel(){return live&&preferences!=null&&preferences.liveZoom()>100?"Zoom "+preferences.liveZoom()+"%":fillScreen?"Preencher":"Inteira";}
 
     private void buildOsd(FrameLayout stage){
@@ -536,15 +557,15 @@ public final class NativePlayerActivity extends Activity {
             switch(osdAction){
                 case "play": {
                     Button[] playOut=new Button[1];
-                    row.addView(circular("⏯","Pausar",this::togglePlay,playOut));
+                    row.addView(circularIcon("pause","Pausar",this::togglePlay,playOut,true));
                     playButton=playOut[0];break;}
                 case "seek_back":
-                    row.addView(circular("⏪",
-                        NativeFrenteC.seekCaption(false,10),()->seek(false,0)));
+                    row.addView(circularIcon("rewind10",
+                        NativeFrenteC.seekCaption(false,10),()->seek(false,0),null,false));
                     break;
                 case "seek_forward":
-                    row.addView(circular("⏩",
-                        NativeFrenteC.seekCaption(true,10),()->seek(true,0)));
+                    row.addView(circularIcon("forward10",
+                        NativeFrenteC.seekCaption(true,10),()->seek(true,0),null,false));
                     break;
                 case "guide":
                     Button[] gOut=new Button[1];row.addView(circular("☰","Guia",this::toggleGuide,gOut));guideButton=gOut[0];
@@ -577,13 +598,13 @@ public final class NativePlayerActivity extends Activity {
                     relatedBox.setVisibility(View.GONE);row.addView(relatedBox);
                     break;
                 case "audio":
-                    audioBox=circular("♪","Áudio",
-                        ()->trackDialog(C.TRACK_TYPE_AUDIO));
-                    audioBox.setVisibility(View.GONE);row.addView(audioBox);break;
+                    audioBox=live?circular("♪","Áudio",()->trackDialog(C.TRACK_TYPE_AUDIO))
+                        :circularIcon("audio","Áudio",()->trackDialog(C.TRACK_TYPE_AUDIO),null,false);
+                    audioBox.setVisibility(live?View.GONE:View.VISIBLE);row.addView(audioBox);break;
                 case "subtitle":
-                    subtitleBox=circular("CC","Legenda",
-                        ()->trackDialog(C.TRACK_TYPE_TEXT));
-                    subtitleBox.setVisibility(View.GONE);row.addView(subtitleBox);
+                    subtitleBox=live?circular("CC","Legenda",()->trackDialog(C.TRACK_TYPE_TEXT))
+                        :circularIcon("subtitle","Legendas",()->trackDialog(C.TRACK_TYPE_TEXT),null,false);
+                    subtitleBox.setVisibility(live?View.GONE:View.VISIBLE);row.addView(subtitleBox);
                     break;
                 case "speed": {
                     Button[] speedOut=new Button[1];
@@ -734,7 +755,13 @@ public final class NativePlayerActivity extends Activity {
         if(player==null)return;
         boolean playing=playingRequested();
         if(playCaption!=null)playCaption.setText(playing?"Pausar":"Continuar");
-        if(playButton!=null)playButton.setContentDescription(playing?"Pausar":"Continuar");
+        if(playButton!=null){
+            String caption=playing?"Pausar":"Continuar";
+            if(!caption.contentEquals(playButton.getContentDescription())){
+                playButton.setContentDescription(caption);
+                applyCircleIcon(playButton,playing?"pause":"play",true);
+            }
+        }
         if(!live&&seekBar!=null&&!scrubbing){
             long duration=player.getDuration(),position=player.getCurrentPosition();
             if(duration>0){
@@ -1566,7 +1593,9 @@ public final class NativePlayerActivity extends Activity {
     }
     // ---- Favoritar (real profile-cloud state, same flow as catalogue) ----
     private void refreshFavorite(){
-        if(liveHolder==null||liveHolder.current()==null)return;
+        // VOD no longer exposes this control. Keep favourites in catalogue
+        // and live; do not query profile cloud unnecessarily on VOD playback.
+        if(!live||liveHolder==null||liveHolder.current()==null)return;
         final NativeLiveSession.Holder holder=liveHolder;
         final JSONObject item=holder.current();
         io.submit(()->{
@@ -1590,7 +1619,7 @@ public final class NativePlayerActivity extends Activity {
         }
     }
     private void toggleFavorite(){
-        if(liveHolder==null||liveHolder.current()==null||favoriteBusy)return;
+        if(!live||liveHolder==null||liveHolder.current()==null||favoriteBusy)return;
         favoriteBusy=true;
         final NativeLiveSession.Holder holder=liveHolder;
         final JSONObject item=holder.current();
@@ -1734,66 +1763,139 @@ public final class NativePlayerActivity extends Activity {
             for(int i=0;i<found.length();i++){JSONObject row=found.optJSONObject(i);if(row!=null)choices.put(NativeLiveGroups.identity(row),row);}status.setText(choices.size()+" fontes da lista");draw.run();});
         }catch(Exception e){handler.post(()->{if(dialog.isShowing())status.setText("Fontes carregadas · "+choices.size());});}});
     }
-    // ---- Áudio/Legenda: only real tracks from the stream; buttons appear
-    // only when the stream actually carries those tracks. ----
+    // ---- Audio/subtitle: actual Media3 tracks, not catalogue guesses. ----
+    private static final class TrackChoice {
+        final Tracks.Group group;final int index,ordinal;
+        final String label;final boolean selected,supported;
+        TrackChoice(Tracks.Group group,int index,int ordinal,int type){
+            this.group=group;this.index=index;this.ordinal=ordinal;
+            Format format=group.getTrackFormat(index);
+            label=NativeTrackLabels.label(format.label,format.language,format.channelCount,type==C.TRACK_TYPE_AUDIO,ordinal);
+            selected=group.isTrackSelected(index);supported=group.isTrackSupported(index);
+        }
+    }
+    private List<TrackChoice> currentChoices(Player source,int type){
+        List<TrackChoice> choices=new ArrayList<>();
+        if(source!=null)for(Tracks.Group group:source.getCurrentTracks().getGroups()){
+            if(group.getType()!=type)continue;
+            for(int i=0;i<group.length;i++)choices.add(new TrackChoice(group,i,choices.size()+1,type));
+        }
+        return choices;
+    }
     private void refreshTrackButtons(){
-        if(player==null)return;
+        if(!live){
+            // VOD always exposes both discovery controls. An absent track is
+            // explained in the chooser, never replaced by a fake language.
+            if(audioBox!=null)audioBox.setVisibility(View.VISIBLE);
+            if(subtitleBox!=null)subtitleBox.setVisibility(View.VISIBLE);
+            return;
+        }
+        // Preserve live controls and alternative engine behaviour.
         int audio=0,text=0;
-        for(Tracks.Group group:player.getCurrentTracks().getGroups()){
+        if(player!=null&&alternate==null)for(Tracks.Group group:player.getCurrentTracks().getGroups()){
             if(group.getType()==C.TRACK_TYPE_AUDIO)audio+=group.length;
             if(group.getType()==C.TRACK_TYPE_TEXT)text+=group.length;
         }
         if(audioBox!=null)audioBox.setVisibility(audio>1?View.VISIBLE:View.GONE);
         if(subtitleBox!=null)subtitleBox.setVisibility(text>0?View.VISIBLE:View.GONE);
     }
-    private void trackDialog(int type){
-        if(player==null||trackSelector==null)return;
-        List<Tracks.Group> groups=new ArrayList<>();
-        List<Integer> indexes=new ArrayList<>();
-        List<String> labels=new ArrayList<>();
-        if(type==C.TRACK_TYPE_TEXT)labels.add("Desligada");
-        for(Tracks.Group group:player.getCurrentTracks().getGroups()){
-            if(group.getType()!=type)continue;
-            for(int i=0;i<group.length;i++){
-                Format format=group.getTrackFormat(i);
-                StringBuilder label=new StringBuilder();
-                if(format.label!=null&&!format.label.trim().isEmpty())
-                    label.append(format.label.trim());
-                else if(format.language!=null&&!format.language.trim().isEmpty())
-                    label.append(new Locale(format.language)
-                        .getDisplayLanguage(Locale.forLanguageTag("pt-BR")));
-                else label.append(type==C.TRACK_TYPE_AUDIO?"Áudio":"Legenda")
-                    .append(" ").append(labels.size()+1);
-                if(group.isTrackSelected(i))label.append("  ✓");
-                groups.add(group);indexes.add(i);labels.add(label.toString());
+    private Button addTrackRow(LinearLayout rows,String title,boolean selected,boolean enabled,Runnable action){
+        Button button=action(title+(selected?"  ✓":""),selected,action);
+        button.setAllCaps(false);button.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+        button.setContentDescription(title+(selected?" · selecionada":"")+(enabled?"":" · incompatível"));
+        button.setEnabled(enabled);button.setFocusable(enabled);
+        if(!enabled)button.setAlpha(.55f);
+        button.setId(View.generateViewId());
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
+        lp.bottomMargin=dp(6);rows.addView(button,lp);return button;
+    }
+    private boolean trackSourceUnchanged(ExoPlayer source,DefaultTrackSelector selector,MediaItem item,int generation){
+        return player==source&&source!=null&&trackSelector==selector&&selector!=null&&
+            generation==episodeGeneration&&java.util.Objects.equals(item,source.getCurrentMediaItem());
+    }
+    private void chooseTrack(ExoPlayer source,DefaultTrackSelector selector,MediaItem item,int generation,
+                             int type,TrackChoice choice,boolean off){
+        if(!trackSourceUnchanged(source,selector,item,generation)){
+            Toast.makeText(this,"A reprodução mudou. Abra as faixas novamente.",Toast.LENGTH_SHORT).show();return;
+        }
+        Tracks.Group active=null;
+        if(choice!=null){
+            for(Tracks.Group group:source.getCurrentTracks().getGroups())
+                if(group.getType()==type&&group.getMediaTrackGroup().equals(choice.group.getMediaTrackGroup())&&
+                    choice.index<group.length&&group.isTrackSupported(choice.index)){active=group;break;}
+            if(active==null){
+                Toast.makeText(this,"Esta faixa não está mais disponível.",Toast.LENGTH_SHORT).show();return;
             }
         }
-        if(groups.isEmpty()){
-            Toast.makeText(this,type==C.TRACK_TYPE_AUDIO
-                ?"Esta fonte não traz faixas de áudio alternativas."
-                :"Esta fonte não traz legendas.",Toast.LENGTH_LONG).show();
-            return;
+        DefaultTrackSelector.Parameters.Builder params=selector.buildUponParameters();
+        params.clearOverridesOfType(type);
+        params.setTrackTypeDisabled(type,off);
+        if(active!=null)params.setOverrideForType(new TrackSelectionOverride(active.getMediaTrackGroup(),choice.index));
+        selector.setParameters(params);
+        // No premature success: reopening uses onTracksChanged / the real
+        // selected tracks even if a decoder or a source subsequently fails.
+    }
+    private void trackDialog(int type){
+        if(trackPanel!=null&&trackPanel.isShowing())return;
+        final boolean audio=type==C.TRACK_TYPE_AUDIO;
+        final ExoPlayer source=player;final DefaultTrackSelector selector=trackSelector;
+        final MediaItem item=source==null?null:source.getCurrentMediaItem();
+        final int generation=episodeGeneration;
+        final List<TrackChoice> choices=currentChoices(source,type);
+        final android.app.Dialog dialog=new android.app.Dialog(this);
+        trackPanel=dialog;dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+        LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(18),dp(16),dp(18),dp(14));panel.setBackground(shape(0xff181320,18,0xff503c69));
+        panel.addView(label(audio?"Áudio":"Legendas",tv?24:21,Color.WHITE,true));
+        boolean anySupported=false,anySelected=false;
+        for(TrackChoice choice:choices){anySupported|=choice.supported;anySelected|=choice.selected;}
+        String hint;
+        if(choices.isEmpty()){
+            boolean waiting=source==null||source.getPlaybackState()==Player.STATE_IDLE||source.getPlaybackState()==Player.STATE_BUFFERING;
+            hint=waiting?"Aguardando as faixas da fonte.":"Esta fonte não disponibiliza "+(audio?"faixas de áudio.":"legendas.");
+        }else if(!anySupported)hint="A fonte tem faixas, mas elas não são compatíveis com este aparelho.";
+        else hint=audio?"Escolha uma faixa de áudio da fonte.":"Escolha uma legenda da fonte ou deixe desligada.";
+        TextView status=label(hint,tv?15:13,0xffcfcae5,false);
+        status.setPadding(0,dp(6),0,dp(10));panel.addView(status);
+        ScrollView scroll=hiddenScroll();
+        LinearLayout rows=new LinearLayout(this);rows.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(rows);panel.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        Button preferred=null;
+        if(audio&&anySupported)addTrackRow(rows,"Automático",false,true,()->{chooseTrack(source,selector,item,generation,type,null,false);dialog.dismiss();});
+        if(!audio&&anySupported){
+            Button off=addTrackRow(rows,"Desligadas",!anySelected,true,()->{chooseTrack(source,selector,item,generation,type,null,true);dialog.dismiss();});
+            if(!anySelected)preferred=off;
         }
-        int offset=type==C.TRACK_TYPE_TEXT?1:0;
-        new AlertDialog.Builder(this)
-            .setTitle(type==C.TRACK_TYPE_AUDIO?"Áudio":"Legenda")
-            .setItems(labels.toArray(new String[0]),(dialog,which)->{
-                DefaultTrackSelector.Parameters.Builder params=
-                    trackSelector.buildUponParameters();
-                if(type==C.TRACK_TYPE_TEXT&&which==0){
-                    params.setTrackTypeDisabled(C.TRACK_TYPE_TEXT,true)
-                        .clearOverridesOfType(C.TRACK_TYPE_TEXT);
-                }else{
-                    Tracks.Group group=groups.get(which-offset);
-                    params.setTrackTypeDisabled(type,false)
-                        .setOverrideForType(new TrackSelectionOverride(
-                            group.getMediaTrackGroup(),indexes.get(which-offset)));
-                }
-                trackSelector.setParameters(params);
-                Toast.makeText(this,labels.get(which),Toast.LENGTH_SHORT).show();
-                pokeOsd();
-            }).setNegativeButton("Voltar",null)
-            .setOnDismissListener(d->showOsd()).show();
+        Map<String,Integer> counts=new HashMap<>();
+        for(TrackChoice choice:choices)counts.put(choice.label,counts.containsKey(choice.label)?counts.get(choice.label)+1:1);
+        for(TrackChoice choice:choices){
+            String title=NativeTrackLabels.disambiguate(choice.label,choice.ordinal,counts.get(choice.label)>1);
+            if(!choice.supported)title+=" · Incompatível";
+            Button button=addTrackRow(rows,title,choice.selected,choice.supported,()->{
+                chooseTrack(source,selector,item,generation,type,choice,false);dialog.dismiss();
+            });
+            if(choice.selected&&choice.supported)preferred=button;
+        }
+        Button close=action("Voltar",false,dialog::dismiss);panel.addView(close,new LinearLayout.LayoutParams(-1,dp(48)));
+        dialog.setContentView(panel);
+        dialog.setOnDismissListener(d->{
+            if(trackPanel==dialog)trackPanel=null;
+            if(isFinishing())return;
+            showOsd();
+            View control=audio?audioBox:subtitleBox;
+            if(tv&&control instanceof LinearLayout&&((LinearLayout)control).getChildCount()>0)
+                ((LinearLayout)control).getChildAt(0).requestFocus();
+        });
+        handler.removeCallbacks(hideOsd);
+        dialog.show();
+        if(dialog.getWindow()!=null){
+            dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
+            dialog.getWindow().setLayout(Math.min(dp(520),getResources().getDisplayMetrics().widthPixels-dp(32)),
+                Math.min(dp(420),getResources().getDisplayMetrics().heightPixels-dp(24)));
+        }
+        if(preferred!=null)preferred.requestFocus();
+        else if(rows.getChildCount()>0&&rows.getChildAt(0).isEnabled())rows.getChildAt(0).requestFocus();
+        else close.requestFocus();
     }
     private TextView diagnosticFact(LinearLayout parent,String key){
         LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);row.setGravity(Gravity.CENTER_VERTICAL);row.setPadding(dp(10),dp(7),dp(10),dp(7));row.setBackground(shape(0xcc211a30,8,0xff3e3150));
@@ -2220,6 +2322,7 @@ public final class NativePlayerActivity extends Activity {
         playerPresence.observe(live?NativePlayerPresence.Surface.FULLSCREEN:NativePlayerPresence.Surface.VOD,liveHolder.current(),state,pos,duration>0?duration:-1);
     }
     private void release() {
+        if(trackPanel!=null){trackPanel.setOnDismissListener(null);trackPanel.dismiss();trackPanel=null;}
         handler.removeCallbacks(checkpoint);engineEpoch++;recovering=false;closeAlternate(()->{});
         zapGeneration++;if(!live){episodeGeneration++;vodReloading=false;}
         if(playerPresence!=null)playerPresence.stop();

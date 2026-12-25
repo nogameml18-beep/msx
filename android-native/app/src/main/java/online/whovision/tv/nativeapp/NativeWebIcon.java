@@ -47,6 +47,17 @@ final class NativeWebIcon extends Drawable {
             case "check":path(c,4,12,10,18,21,6);break;
             case "back":path(c,11,5,4,12,11,19);line(c,4,12,21,12);break;
             case "play":p.setStyle(Paint.Style.FILL);polygon(c,7,3,21,12,7,21);break;
+            case "pause":p.setStyle(Paint.Style.FILL);rectangle(c,6.5f,3.5f,10.5f,20.5f,0.8f);rectangle(c,13.5f,3.5f,17.5f,20.5f,0.8f);break;
+            case "rewind10":case "forward10":{
+                boolean rewind=kind.equals("rewind10");
+                c.drawArc(new RectF(3.5f,3.5f,20.5f,20.5f),rewind?-92:-88,rewind?285:-285,false,p);
+                if(rewind)path(c,7,1.5f,3.4f,6.5f,9.5f,6.5f);
+                else path(c,17,1.5f,20.6f,6.5f,14.5f,6.5f);
+                p.setStyle(Paint.Style.FILL);p.setTextSize(8f);p.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);p.setTextAlign(Paint.Align.CENTER);c.drawText("10",12,15,p);
+                p.setTypeface(android.graphics.Typeface.DEFAULT);break;
+            }
+            case "audio":path(c,4,9,8,9,13,5,13,19,8,15,4,15,4,9);c.drawArc(new RectF(10,7,19,17),-55,110,false,p);c.drawArc(new RectF(9,3,23,21),-55,110,false,p);break;
+            case "subtitle":rectangle(c,2.5f,4.5f,21.5f,19.5f,2);line(c,6,10,11,10);line(c,14,10,18,10);line(c,6,14,10,14);line(c,13,14,18,14);break;
             default:c.drawCircle(12,12,6,p);
         }
         c.restoreToCount(save);

@@ -69,6 +69,14 @@ public final class NativePlayerSmokeTest {
                         ==android.content.res.Configuration.ORIENTATION_LANDSCAPE);
                 View play=findByDescription(screen.getWindow().getDecorView(),"Pausar");
                 assertNotNull("Botao Pausar do OSD unico",play);
+                View back=findByDescription(screen.getWindow().getDecorView(),"Voltar 10s");
+                View forward=findByDescription(screen.getWindow().getDecorView(),"Avançar 10s");
+                assertNotNull(back);assertNotNull(forward);
+                ViewGroup controlRow=(ViewGroup)play.getParent().getParent();
+                assertTrue("Voltar, pausar e avançar na ordem de foco visual",
+                    controlRow.indexOfChild((View)back.getParent())<controlRow.indexOfChild((View)play.getParent())&&
+                    controlRow.indexOfChild((View)play.getParent())<controlRow.indexOfChild((View)forward.getParent()));
+                assertNull("Sem favoritar no OSD VOD",findByDescription(screen.getWindow().getDecorView(),"Favoritar"));
                 assertTrue("OSD play/pause click",play.performClick());
                 assertFalse("Native UI pause",player.get().getPlayWhenReady());
                 // Exercise the Activity's real remote handlers explicitly.
@@ -80,6 +88,15 @@ public final class NativePlayerSmokeTest {
                 assertTrue(screen.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN,KeyEvent.KEYCODE_MEDIA_PAUSE)));
                 assertFalse("Remote handler pause",player.get().getPlayWhenReady());
             });
+            // A source with no subtitles still has an accessible discovery
+            // control, but must report absence rather than invent a language.
+            androidx.test.uiautomator.UiDevice ui=androidx.test.uiautomator.UiDevice.getInstance(instrumentation);
+            instrumentation.runOnMainSync(()->{
+                View subtitle=findByDescription(screen.getWindow().getDecorView(),"Legendas");
+                assertNotNull(subtitle);assertTrue(subtitle.isShown());assertTrue(subtitle.performClick());
+            });
+            assertTrue(ui.wait(androidx.test.uiautomator.Until.hasObject(androidx.test.uiautomator.By.textContains("não disponibiliza legendas")),5000));
+            ui.pressBack();
             // Capture only the synthetic geometric fixture and native controls.
             try(InputStream shell=new android.os.ParcelFileDescriptor.AutoCloseInputStream(instrumentation.getUiAutomation().executeShellCommand("screencap -p /data/local/tmp/wv-native-ui-player.png"))){
                 byte[] buffer=new byte[1024];while(shell.read(buffer)!=-1){}
@@ -88,6 +105,103 @@ public final class NativePlayerSmokeTest {
             if(activity!=null){final NativePlayerActivity closing=activity;instrumentation.runOnMainSync(closing::finish);instrumentation.waitForIdleSync();}
             NativePlayerActivity.installTestMedia(false);fixture.delete();
         }
+    }
+
+    /** An actual local MP4 has two AAC audio and two tx3g subtitle tracks.
+     * Exercise the production UI and Media3 selection instead of mocks. */
+    @Test public void vodAudioAndSubtitleSelectorsSwitchRealTracks() throws Exception {
+        Instrumentation instrumentation=InstrumentationRegistry.getInstrumentation();
+        Context target=instrumentation.getTargetContext();
+        File fixture=new File(target.getCacheDir(),"wv-player-fixture.mp4");
+        try(InputStream in=instrumentation.getContext().getAssets().open("wv-vod-tracks-fixture.mp4");
+            OutputStream out=new FileOutputStream(fixture)){
+            byte[] bytes=new byte[8192];int n;while((n=in.read(bytes))!=-1)out.write(bytes,0,n);
+        }
+        // A real VOD catalogue holder exercises the previous favorite
+        // condition, without touching any account or network service.
+        NativeApi fake=new NativeApi((path,body,bearer)->NativeApi.json("ok",true));
+        NativeApi.Session session=new NativeApi.Session("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            NativeApi.json("status","active","catalog_v3",true,"revision","0123456789abcdef0123456789abcdef",
+            "catalog_mode","m3u","code","TRACKTEST1","expires",4102444800L));
+        NativeLiveSession.install(fake,session,new org.json.JSONArray().put(NativeApi.json("kind","movie","seq",1,"name","Fixture de faixas")),0);
+        NativeLiveSession.Holder holder=NativeLiveSession.get();
+        NativePlayerActivity activity=null;NativePlayerActivity.installTestMedia(true);
+        androidx.test.uiautomator.UiDevice ui=androidx.test.uiautomator.UiDevice.getInstance(instrumentation);
+        try{
+            activity=(NativePlayerActivity)instrumentation.startActivitySync(new Intent(target,NativePlayerActivity.class)
+                .putExtra("title","Fixture de faixas").putExtra("live",false).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            final NativePlayerActivity screen=activity;
+            AtomicReference<Player> player=new AtomicReference<>();
+            assertTrue("Actual decoder exposes two supported audio and subtitle tracks",
+                waitPlayer(instrumentation,15000,()->{
+                    PlayerView pv=findPlayer(screen.getWindow().getDecorView());Player x=pv==null?null:pv.getPlayer();
+                    player.set(x);if(x==null||x.getPlaybackState()!=Player.STATE_READY)return false;
+                    int audio=0,text=0;
+                    for(androidx.media3.common.Tracks.Group g:x.getCurrentTracks().getGroups())
+                        for(int i=0;i<g.length;i++)if(g.isTrackSupported(i)){
+                            if(g.getType()==androidx.media3.common.C.TRACK_TYPE_AUDIO)audio++;
+                            if(g.getType()==androidx.media3.common.C.TRACK_TYPE_TEXT)text++;
+                        }
+                    return audio>=2&&text>=2;
+                }));
+            instrumentation.runOnMainSync(()->{
+                View decor=screen.getWindow().getDecorView();
+                assertNull("A holder nao deve gerar favoritos no player VOD",findByDescription(decor,"Favoritar"));
+                player.get().pause();
+                View audio=findByDescription(decor,"Áudio");assertNotNull(audio);assertTrue(audio.performClick());
+            });
+            choose(ui,"Inglês");
+            assertTrue("Actual English audio selected",waitPlayer(instrumentation,8000,()->
+                selectedLanguage(player.get(),androidx.media3.common.C.TRACK_TYPE_AUDIO,"en","eng")));
+            instrumentation.runOnMainSync(()->{
+                View subtitle=findByDescription(screen.getWindow().getDecorView(),"Legendas");
+                assertNotNull(subtitle);assertTrue(subtitle.performClick());
+            });
+            choose(ui,"Português");
+            assertTrue("Actual Portuguese subtitle selected",waitPlayer(instrumentation,8000,()->
+                selectedLanguage(player.get(),androidx.media3.common.C.TRACK_TYPE_TEXT,"pt","por")));
+            instrumentation.runOnMainSync(()->{player.get().seekTo(2000);player.get().play();});
+            assertTrue("Actual subtitle cue decoded",waitPlayer(instrumentation,8000,()->{
+                for(androidx.media3.common.text.Cue cue:player.get().getCurrentCues().cues)
+                    if(cue.text!=null&&cue.text.toString().contains("Legenda de teste"))return true;
+                return false;
+            }));
+            instrumentation.runOnMainSync(()->{
+                player.get().pause();View subtitle=findByDescription(screen.getWindow().getDecorView(),"Legendas");
+                assertNotNull(subtitle);assertTrue(subtitle.performClick());
+            });
+            choose(ui,"Desligadas");
+            assertTrue("Off disables the actual text track and clears cues",waitPlayer(instrumentation,8000,()->{
+                for(androidx.media3.common.Tracks.Group g:player.get().getCurrentTracks().getGroups())
+                    if(g.getType()==androidx.media3.common.C.TRACK_TYPE_TEXT&&g.isSelected())return false;
+                return player.get().getCurrentCues().cues.isEmpty();
+            }));
+        }finally{
+            if(activity!=null){final NativePlayerActivity closing=activity;instrumentation.runOnMainSync(closing::finish);instrumentation.waitForIdleSync();}
+            NativeLiveSession.clear(holder);
+            NativePlayerActivity.installTestMedia(false);fixture.delete();
+        }
+    }
+    private static void choose(androidx.test.uiautomator.UiDevice ui,String startsWith){
+        androidx.test.uiautomator.UiObject2 row=ui.wait(androidx.test.uiautomator.Until.findObject(
+            androidx.test.uiautomator.By.textContains(startsWith)),5000);
+        assertNotNull("Opção disponível: "+startsWith,row);row.click();
+    }
+    private static boolean selectedLanguage(Player player,int type,String shortCode,String longCode){
+        for(androidx.media3.common.Tracks.Group g:player.getCurrentTracks().getGroups())if(g.getType()==type)
+            for(int i=0;i<g.length;i++)if(g.isTrackSelected(i)){
+                String language=g.getTrackFormat(i).language;
+                if(shortCode.equals(language)||longCode.equals(language))return true;
+            }
+        return false;
+    }
+    private static boolean waitPlayer(Instrumentation instrumentation,long timeout,java.util.concurrent.Callable<Boolean> condition){
+        final boolean[] yes={false};long end=SystemClock.elapsedRealtime()+timeout;
+        do{
+            instrumentation.runOnMainSync(()->{try{yes[0]=condition.call();}catch(Exception ex){throw new AssertionError(ex);}});
+            if(yes[0])return true;SystemClock.sleep(100);
+        }while(SystemClock.elapsedRealtime()<end);
+        return false;
     }
 
     @Test public void liveGuideCategoriesAndSourceQualityMenu() throws Exception {

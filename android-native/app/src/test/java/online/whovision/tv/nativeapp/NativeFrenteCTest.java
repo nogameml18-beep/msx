@@ -97,6 +97,9 @@ public class NativeFrenteCTest {
         assertFalse(live.contains("seek_back"));
 
         List<String> vod = NativeFrenteC.osdActions(false, true);
+        assertEquals(java.util.Arrays.asList("seek_back","play","seek_forward","audio","subtitle"),vod.subList(0,5));
+        assertFalse("No favorite action on VOD player",vod.contains("favorite"));
+        assertTrue("Live favorite unchanged",live.contains("favorite"));
         assertTrue(vod.contains("seek_back"));
         assertTrue(vod.contains("seek_forward"));
         assertTrue(vod.contains("episodes"));

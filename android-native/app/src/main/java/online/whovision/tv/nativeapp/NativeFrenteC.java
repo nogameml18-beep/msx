@@ -161,12 +161,13 @@ final class NativeFrenteC {
     static List<String> osdActions(boolean live, boolean hasHolder) {
         List<String> actions = new ArrayList<>();
         if (!live) {
-            actions.add("play");
+            // The transport trio stays together; central purple play/pause.
             actions.add("seek_back");
+            actions.add("play");
             actions.add("seek_forward");
         }
         if (live && hasHolder) actions.add("guide");
-        if (hasHolder) actions.add("favorite");
+        if (live && hasHolder) actions.add("favorite");
         if (live && hasHolder) {
             actions.add("program");
 
@@ -178,12 +179,14 @@ final class NativeFrenteC {
             actions.add("subtitle");
         }
         if (!live) {
-            actions.add("episodes");
-            actions.add("next");
-            actions.add("related");
+            // Always show the two track selectors in VOD, including truthful
+            // no-track/unsupported states; place them before optional rails.
             actions.add("audio");
             actions.add("subtitle");
             actions.add("speed");
+            actions.add("episodes");
+            actions.add("next");
+            actions.add("related");
         }
         actions.add("quality");
         actions.add("reload");
