@@ -152,17 +152,31 @@ public final class NativePlayerSmokeTest {
                 player.get().pause();
                 View audio=findByDescription(decor,"Áudio");assertNotNull(audio);assertTrue(audio.performClick());
             });
+            instrumentation.runOnMainSync(screen::onBackPressed);
+            assertTrue("Voltar fecha só o seletor",waitPlayer(instrumentation,5000,()->screen.trackDialogDecorForTest()==null&&!screen.isFinishing()));
+            instrumentation.runOnMainSync(()->{
+                View audio=findByDescription(screen.getWindow().getDecorView(),"Áudio");assertNotNull(audio);assertTrue(audio.performClick());
+            });
             choose(instrumentation,screen,"Áudio: Português",true);
             assertTrue("Actual Portuguese audio selected by explicit override",waitPlayer(instrumentation,8000,()->
                 selectedOverride(player.get(),androidx.media3.common.C.TRACK_TYPE_AUDIO,"pt","por")));
             assertTrue(prefs.vodAudioLanguage().matches("pt|por"));
+            final AtomicReference<androidx.media3.common.MediaItem> playingItem=new AtomicReference<>();
+            final long[] beforeTrackChange={0};
+            instrumentation.runOnMainSync(()->{player.get().seekTo(2500);player.get().play();});
+            assertTrue("Fixture avançando antes de trocar áudio",waitPlayer(instrumentation,8000,()->player.get().isPlaying()&&player.get().getCurrentPosition()>=2500));
             instrumentation.runOnMainSync(()->{
+                playingItem.set(player.get().getCurrentMediaItem());beforeTrackChange[0]=player.get().getCurrentPosition();
                 View audio=findByDescription(screen.getWindow().getDecorView(),"Áudio");assertNotNull(audio);assertTrue(audio.performClick());
             });
             choose(instrumentation,screen,"Áudio: Inglês",false);
             assertTrue("Actual English audio selected by explicit override",waitPlayer(instrumentation,8000,()->
                 selectedOverride(player.get(),androidx.media3.common.C.TRACK_TYPE_AUDIO,"en","eng")));
             assertTrue(prefs.vodAudioLanguage().matches("en|eng"));
+            assertTrue("Troca de áudio preserva reprodução e posição",waitPlayer(instrumentation,8000,()->
+                player.get().getPlayWhenReady()&&player.get().isPlaying()&&java.util.Objects.equals(playingItem.get(),player.get().getCurrentMediaItem())
+                &&player.get().getCurrentPosition()>=beforeTrackChange[0]-500&&player.get().getCurrentPosition()<20000));
+            instrumentation.runOnMainSync(()->player.get().pause());
             instrumentation.runOnMainSync(()->{
                 View subtitle=findByDescription(screen.getWindow().getDecorView(),"Legendas");
                 assertNotNull(subtitle);assertTrue(subtitle.performClick());
