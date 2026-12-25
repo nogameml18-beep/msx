@@ -655,6 +655,7 @@ class CatalogJobs:
             background_opener=lambda url:self._open_xmltv(url,background=True))
         self._guide_lock=threading.Lock();self._guide_pending={};self._guide_retry=OrderedDict()
         self._guide_warm_lock=threading.Lock();self._guide_warming={};self._guide_warm_recent=OrderedDict();self._guide_warm_attempts=OrderedDict()
+        self._auto_refresh_lock=threading.Lock();self._auto_refresh_pending={};self._auto_refresh_recent=OrderedDict()
         self.direct=XtreamDirect(opener,account_opener=(lambda url:open_catalog(url,timeout=4,seconds=6))
                                  if opener is open_catalog else opener)
         self.direct.xmltv=self.xmltv
@@ -2314,6 +2315,31 @@ class CatalogJobs:
         source=self.vault.open(row['source'],'m3u:'+owner+':'+row['revision'])
         return dict(self._enqueue(owner,source,expected_revision=row['revision']),mode='m3u')
 
+    def schedule_background_refresh(self,device,owner,revision,authorized):
+        """Bounded off-request refresh of the already selected, licensed list."""
+        if not owner or not revision or self.stop.is_set():return False
+        key=(owner,revision)
+        with self._auto_refresh_lock:
+            now=time.monotonic()
+            if key in self._auto_refresh_pending or len(self._auto_refresh_pending)>=4 or now-self._auto_refresh_recent.get(key,-1e20)<300:return False
+            def run():
+                try:
+                    if not self.stop.is_set() and authorized() and self.selected_owner(device)==owner:
+                        self.maybe_background_refresh(device,owner,revision)
+                except Exception as error:
+                    # Never log the origin URL or raw provider error.
+                    logging.getLogger(__name__).debug("Automatic catalogue refresh: %s",type(error).__name__)
+                finally:
+                    with self._auto_refresh_lock:
+                        self._auto_refresh_pending.pop(key,None)
+                        self._auto_refresh_recent[key]=time.monotonic()
+                        self._auto_refresh_recent.move_to_end(key)
+                        while len(self._auto_refresh_recent)>512:self._auto_refresh_recent.popitem(last=False)
+            worker=threading.Thread(target=run,daemon=True,name='catalog-auto-refresh')
+            self._auto_refresh_pending[key]=worker
+            worker.start()
+            return True
+
     def maybe_background_refresh(self,device,owner,revision):
         """Primeira sync completa; próximas em segundo plano.
 
@@ -2348,7 +2374,10 @@ class CatalogJobs:
                 row=db.execute('SELECT created FROM catalog_versions WHERE id=? AND owner=?',
                                (revision,owner)).fetchone()
                 published=row[0] if row else None
-            if published is None or now-published<stale:return False
+            # Only an authoritative zero in a local published index bypasses
+            # freshness; a filtered or temporarily empty UI never does.
+            empty=active['mode']=='m3u' and active['count']==0
+            if not empty and (published is None or now-published<stale):return False
         try:
             self.refresh_selected(device,expected_owner=owner,expected_revision=revision)
         except (ValueError,OSError):
@@ -3545,4 +3574,6 @@ class CatalogJobs:
         if self.worker:self.worker.join(timeout=2)
         with self._guide_warm_lock:workers=list(self._guide_warming.values())
         for worker in workers:worker.join(timeout=.5)
+        with self._auto_refresh_lock:refresh_workers=list(self._auto_refresh_pending.values())
+        for worker in refresh_workers:worker.join(timeout=.5)
         self.xmltv.close()

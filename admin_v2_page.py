@@ -827,7 +827,7 @@ function clientCard(d){
   '<span class="badge clientStatus" data-status="'+state+'"><i aria-hidden="true"></i>'+esc(labels[state])+'</span></div>'+
   '<div class="clientFacts"><div class="clientMacFact"><small>MAC</small><div><b class="mono">'+esc(mac(d))+'</b>'+btn('Copiar','data-client-action="copy-mac" class="copyMac" aria-label="Copiar MAC"')+'</div></div>'+
   '<div><small>LISTAS</small><b class="clientListNumber" data-client-lists>'+esc(count)+'</b></div>'+
-  '<div><small>APARELHO</small><b>'+esc(detailPlatform(d))+'</b></div></div>'+
+  '<div><small>APARELHO</small><b>'+esc(detailPlatform(d))+'</b>'+(d.platform_observed_at?'<small title="Versão informada em sessão autenticada">'+esc(d.app_version||date(d.platform_observed_at))+'</small>':'')+'</div></div>'+
   '<div class="clientValidity"><small>Validade: '+esc(date(d.expires))+'</small>'+(Number(d.sub_count)>0?'<span class="badge" data-status="active">'+num(d.sub_count)+'/'+num(d.max_sub_devices||4)+' sub-dispositivos'+(Number(d.sub_online)>0?' · '+num(d.sub_online)+' online':'')+'</span>':'')+(d.category==='trial'?'<span class="badge" data-status="active">Teste grátis</span>':'')+(soon(d)?'<span class="badge" data-status="soon">A vencer</span>':'')+'</div>'+
   '<div class="clientPrimaryActions"><button type="button" class="primary premiumEdit" data-client-action="detail" aria-label="Editar cliente">'+editIcon+' Editar cliente</button>'+
   '<button type="button" class="clientTrashAction" data-client-action="archive" aria-label="Excluir cliente" title="Mover para lixeira">'+trashIcon+'</button></div>'+
@@ -888,10 +888,10 @@ function clientIdentityMarkup(d){
  const plan={monthly:'Mensal · 30 dias',annual:'Anual (histórico)',trial:'Teste grátis',unclassified:'Não definido'}[d.category]||'Não definido';
  return '<div class="detailHeroTop"><span class="detailAvatar" aria-hidden="true">'+esc(String(d.name||'?').trim().slice(0,1).toUpperCase()||'?')+'</span><div class="detailHeroName"><span class="pageKicker">FICHA DO CLIENTE</span><h1>'+esc(d.name||'Sem nome')+'</h1><div class="inline"><span class="badge" data-status="'+state+'">'+labels[state]+'</span><small>'+esc(group(d))+'</small></div></div><div class="detailHeroAction">'+btn(d.expires?'Renovar (+30 dias)':'Ativar mensal','data-client-action="renew"',true)+btn('Mensagem','data-client-action="whatsapp"')+'</div></div>'+
  '<div class="detailFacts"><div><small>MAC do dispositivo</small><div class="inline"><b class="mono">'+esc(mac(d))+'</b>'+btn('Copiar','data-client-action="copy-mac" class="copyMac" aria-label="Copiar MAC"')+'</div></div>'+
- '<div><small>Plataforma</small><b>'+esc(detailPlatform(d))+'</b></div>'+
- '<div><small>Versão do aplicativo</small><b>'+esc(d.app_version||'Não informada')+'</b></div><div><small>Validade</small><b>'+esc(date(d.expires))+'</b>'+
+ '<div><small>Plataforma</small><b id="detailPlatformValue">'+esc(detailPlatform(d))+'</b></div>'+
+ '<div><small>Versão do aplicativo</small><b id="detailInstalledVersion">'+esc(d.app_version||'Não informada')+'</b><small>Última versão confirmada pelo dispositivo</small></div><div><small>Validade</small><b>'+esc(date(d.expires))+'</b>'+
   (['monthly','trial'].includes(d.category)&&d.expires?btn('Alterar vencimento','data-client-action="expiry" class="expiryEdit"'):'')+'</div><div><small>Plano</small><b>'+esc(plan)+'</b></div>'+
- '<div><small>Último acesso</small><b>'+esc(time(seen(d))||'Não registrado')+'</b></div>'+
+ '<div><small>Último acesso</small><b id="detailLastAccess">'+esc(time(seen(d))||'Não registrado')+'</b></div>'+
  '<div><small>Telas da lista</small><b>'+esc(Number.isSafeInteger(d.screens)&&d.screens>=1?d.screens+(d.screens===1?' tela':' telas'):'Não informado')+'</b></div>'+
  '<div><small>Validade da lista (provedor)</small><b>'+esc(Number(d.provider_expires)>0?date(d.provider_expires):'Não informado')+'</b></div></div>'+
  (d.financial_blocked?'<p class="detailWarning">Acesso suspenso por bloqueio financeiro da revenda.</p>':'');
@@ -2032,17 +2032,25 @@ $('loginForm').onsubmit=e=>{
 // Keep an open client list current without disturbing forms, filters or dialogs.
 let clientRefreshBusy=false;
 async function refreshVisibleClients(){
- if(clientRefreshBusy||!account||document.hidden||page!=='clients'||selectedClientCode||$('operation').open)return;
- const priorAccount=account,priorVersion=version;
+ if(clientRefreshBusy||!account||document.hidden||page!=='clients'||$('operation').open)return;
+ const priorAccount=account,priorVersion=version,priorSelected=selectedClientCode;
  clientRefreshBusy=true;
  try{
   const rows=await api('devices');
-  if(account!==priorAccount||page!=='clients'||selectedClientCode||$('operation').open||version!==priorVersion)return;
-  const signature=xs=>JSON.stringify(xs.map(d=>[d.code,d.name,d.expires,d.blocked,d.archived,d.category,d.group_id,d.lists_count,d.platform,d.platform_observed_at,d.financial_blocked]));
+  if(account!==priorAccount||page!=='clients'||selectedClientCode!==priorSelected||$('operation').open||version!==priorVersion)return;
+  const signature=xs=>JSON.stringify(xs.map(d=>[d.code,d.name,d.expires,d.blocked,d.archived,d.category,d.group_id,d.lists_count,d.platform,d.app_version,d.platform_observed_at,d.financial_blocked]));
   const next=rows.filter(d=>!d.archived);
   const changed=signature(devices)!==signature(next);
   devices=next;archivedDevices=rows.filter(d=>d.archived);
-  if(changed)drawRows();
+  if(priorSelected){
+   const d=devices.find(x=>x.code===priorSelected);
+   if(!d){drawRows();return}
+   // Update only read-only facts: never recreate inputs, aliases or lists
+   // on a heartbeat while the operator is editing the client.
+   for(const [id,value] of [['detailPlatformValue',detailPlatform(d)],['detailInstalledVersion',d.app_version||'Não informada'],['detailLastAccess',time(seen(d))||'Não registrado']]){
+    const el=$(id);if(el&&el.textContent!==value)el.textContent=value;
+   }
+  }else if(changed)drawRows();
  }catch(_){}finally{clientRefreshBusy=false}
 }
 setInterval(refreshVisibleClients,5000);
