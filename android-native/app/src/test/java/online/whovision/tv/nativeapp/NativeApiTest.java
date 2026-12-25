@@ -268,4 +268,20 @@ public class NativeApiTest {
         assertFalse(new NativeApi.ApiError(401,"waiting").authenticatedCatalogueWait());
         assertFalse(new NativeApi.ApiError(409,"session_active").authenticatedCatalogueWait());
     }
+    @Test public void liveVariantsFollowCompositeCursorWithoutMergingStationConflicts()throws Exception{
+        JSONObject current=NativeApi.json("kind","live","id","1","category","5","name","PREMIERE 2 HD","station_key","PREMIERE 2 CLUBES");
+        JSONObject wrong=NativeApi.json("kind","live","id","2","category","6","name","PREMIERE 2 FHD","station_key","PREMIERE 2");
+        JSONObject match=NativeApi.json("kind","live","id","3","category","7","name","PREMIERE 2 UHD","category_name","PREMIERE CLUBES");
+        JSONObject next=NativeApi.json("kind",0,"category",1,"offset",0);
+        int[] calls={0};
+        NativeApi api=new NativeApi((path,body,bearer)->{
+            assertTrue(path.endsWith("/xtream/search"));assertEquals("live",body.optString("kind"));
+            if(++calls[0]==1)return NativeApi.json("items",new JSONArray().put(wrong),"next",next);
+            assertEquals(1,body.getJSONObject("cursor").getInt("category"));
+            return NativeApi.json("items",new JSONArray().put(match),"next",next);
+        });
+        NativeApi.Session session=new NativeApi.Session(TOKEN,status("xtream"));
+        JSONArray actual=api.liveVariants(session,current);
+        assertEquals(2,calls[0]);assertEquals(1,actual.length());assertEquals("3",actual.getJSONObject(0).optString("id"));
+    }
 }

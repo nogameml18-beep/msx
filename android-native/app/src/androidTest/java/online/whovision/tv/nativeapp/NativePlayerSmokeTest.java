@@ -13,6 +13,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import java.io.*;
 import java.util.concurrent.atomic.AtomicReference;
+import org.json.JSONArray;
+import org.json.JSONObject;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import static org.junit.Assert.*;
@@ -457,8 +459,8 @@ public final class NativePlayerSmokeTest {
             assertTrue("Real category request must show its own channel",ui.wait(androidx.test.uiautomator.Until.hasObject(androidx.test.uiautomator.By.text("CANAL ESPORTIVO")),8000));
             instrumentation.runOnMainSync(()->activity.onBackPressed());
             instrumentation.runOnMainSync(()->{View quality=findByDescription(activity.getWindow().getDecorView(),"Qualidade");assertNotNull(quality);quality.performClick();});
-            assertTrue(ui.wait(androidx.test.uiautomator.Until.hasObject(androidx.test.uiautomator.By.text("HD265")),5000));
-            assertTrue(ui.wait(androidx.test.uiautomator.Until.hasObject(androidx.test.uiautomator.By.text("HD2")),8000));
+            assertTrue(ui.wait(androidx.test.uiautomator.Until.hasObject(androidx.test.uiautomator.By.text("HD265 · lista")),5000));
+            assertTrue(ui.wait(androidx.test.uiautomator.Until.hasObject(androidx.test.uiautomator.By.text("HD2 · lista")),8000));
             ui.pressBack();
             instrumentation.runOnMainSync(()->{View diagnostic=findByDescription(activity.getWindow().getDecorView(),"Diagnóstico");assertNotNull(diagnostic);diagnostic.performClick();});
             assertTrue("Premium diagnostic title",ui.wait(androidx.test.uiautomator.Until.hasObject(androidx.test.uiautomator.By.text("Diagnóstico")),5000));
@@ -468,6 +470,96 @@ public final class NativePlayerSmokeTest {
             assertTrue("Media3 actual playing state is visible to the panel",playingPresence.await(8,java.util.concurrent.TimeUnit.SECONDS));
         }finally{if(screen!=null){final NativePlayerActivity closing=screen;instrumentation.runOnMainSync(closing::finish);instrumentation.waitForIdleSync();}NativePlayerActivity.installTestMedia(false);fixture.delete();}
         assertTrue("Closing player reports stop",stoppedPresence.await(8,java.util.concurrent.TimeUnit.SECONDS));
+    }
+    private static byte[] qualityFixture(Instrumentation instrumentation,String name)throws Exception{
+        try(InputStream in=instrumentation.getContext().getAssets().open("wv-live-test/"+name);ByteArrayOutputStream out=new ByteArrayOutputStream()){
+            byte[] b=new byte[4096];int n;while((n=in.read(b))!=-1)out.write(b,0,n);return out.toByteArray();
+        }
+    }
+    private static boolean awaitQuality(Instrumentation instrumentation,NativePlayerActivity activity,int height,String key)throws Exception{
+        java.lang.reflect.Field selected=NativePlayerActivity.class.getDeclaredField("selectedLiveSources"),pending=NativePlayerActivity.class.getDeclaredField("qualitySwitch");
+        selected.setAccessible(true);pending.setAccessible(true);final boolean[] ok={false};
+        long end=SystemClock.elapsedRealtime()+18000;
+        while(SystemClock.elapsedRealtime()<end){
+            instrumentation.runOnMainSync(()->{
+                PlayerView v=findPlayer(activity.getWindow().getDecorView());
+                Player player=v==null?null:v.getPlayer();
+                try{
+                    java.util.Map<?,?> map=(java.util.Map<?,?>)selected.get(activity);
+                    JSONObject source=(JSONObject)map.get(0);
+                    ok[0]=player!=null&&player.isPlaying()&&player.getVideoSize().height==height&&pending.get(activity)==null
+                        &&(key==null||source!=null&&key.equals(source.optString("seq")));
+                }catch(Exception e){throw new AssertionError(e);}
+            });
+            if(ok[0])return true;SystemClock.sleep(80);
+        }return false;
+    }
+    @Test public void realLiveQualityCommitsFirstFrameAndRollsBackBrokenSource() throws Exception {
+        Instrumentation instrumentation=InstrumentationRegistry.getInstrumentation();Context target=instrumentation.getTargetContext();
+        byte[] sd=qualityFixture(instrumentation,"wv-quality-360.ts"),hd=qualityFixture(instrumentation,"wv-quality-720.ts");
+        JSONObject low=NativeApi.json("kind","live","seq",71,"name","Canal sintético SD","category","TV","media_format","ts");
+        JSONObject high=NativeApi.json("kind","live","seq",72,"name","Canal sintético HD","category","TV","media_format","ts");
+        JSONObject invalid=NativeApi.json("kind","live","seq",73,"name","Canal sintético FHD","category","TV","media_format","ts");
+        JSONArray variants=new JSONArray().put(low).put(high).put(invalid);
+        java.util.List<Integer> grants=java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+        java.util.concurrent.atomic.AtomicInteger program=new java.util.concurrent.atomic.AtomicInteger();
+        NativeApi fake=new NativeApi((path,body,bearer)->{
+            if(path.endsWith("/catalog/play")){
+                int seq=body.optInt("seq");grants.add(seq);
+                return NativeApi.json("url","https://fixture.invalid/live/"+(seq==71?"360":seq==72?"720":"broken")+".ts");
+            }
+            if(path.endsWith("/catalog/page"))return NativeApi.json("items",variants,"count",3);
+            if(path.endsWith("/catalog/epg")){program.incrementAndGet();return NativeApi.json("programs",new JSONArray());}
+            if(path.endsWith("/player-presence"))return NativeApi.json("ok",true);
+            if(path.contains("profile-cloud"))return NativeApi.json("records",new JSONArray());
+            return new JSONObject();
+        });
+        NativeApi.Session session=new NativeApi.Session("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",NativeApi.json("status","active","catalog_v3",true,"revision","0123456789abcdef0123456789abcdef","catalog_mode","m3u","code","AABBCC1122","expires",4102444800L));
+        NativeLiveGroups groups=new NativeLiveGroups();groups.add(variants);
+        new NativePlaybackPrefs(target,"AABBCC1122","principal").set("liveEngine","exo");
+        NativeLiveSession.install(fake,session,groups.items,0);
+        NativePlayerActivity.installTestLiveSource(()->new androidx.media3.datasource.DataSource(){
+            private androidx.media3.datasource.ByteArrayDataSource delegate;
+            public void addTransferListener(androidx.media3.datasource.TransferListener listener){}
+            public long open(androidx.media3.datasource.DataSpec spec)throws IOException{
+                String path=spec.uri.getPath();
+                if(path!=null&&path.endsWith("broken.ts"))throw new IOException("Synthetic broken stream");
+                delegate=new androidx.media3.datasource.ByteArrayDataSource(path!=null&&path.endsWith("720.ts")?hd:sd);
+                return delegate.open(spec);
+            }
+            public int read(byte[] buffer,int offset,int length)throws IOException{return delegate==null?-1:delegate.read(buffer,offset,length);}
+            public android.net.Uri getUri(){return delegate==null?null:delegate.getUri();}
+            public void close()throws IOException{if(delegate!=null){delegate.close();delegate=null;}}
+        });
+        NativePlayerActivity screen=null;
+        try{
+            screen=(NativePlayerActivity)instrumentation.startActivitySync(new Intent(target,NativePlayerActivity.class)
+              .putExtra("title","Canal sintético").putExtra("url","https://fixture.invalid/live/360.ts").putExtra("live",true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            final NativePlayerActivity activity=screen;
+            assertTrue("Actual initial 360p frame",awaitQuality(instrumentation,activity,360,null));
+            androidx.test.uiautomator.UiDevice ui=androidx.test.uiautomator.UiDevice.getInstance(instrumentation);
+            instrumentation.runOnMainSync(()->{View quality=findByDescription(activity.getWindow().getDecorView(),"Qualidade");assertNotNull(quality);quality.performClick();});
+            androidx.test.uiautomator.UiObject2 highButton=ui.wait(androidx.test.uiautomator.Until.findObject(androidx.test.uiautomator.By.text("HD · lista")),5000);
+            assertNotNull(highButton);
+            if(NativeStartupIntro.television(activity)){ui.pressDPadDown();ui.pressDPadCenter();}
+            else highButton.click();
+            assertTrue("Commit only after new 720p frame",awaitQuality(instrumentation,activity,720,"72"));
+            int epgBefore=program.get();
+            instrumentation.runOnMainSync(()->findByDescription(activity.getWindow().getDecorView(),"Qualidade").performClick());
+            androidx.test.uiautomator.UiObject2 failButton=ui.wait(androidx.test.uiautomator.Until.findObject(androidx.test.uiautomator.By.text("FHD · lista")),5000);
+            assertNotNull(failButton);
+            if(NativeStartupIntro.television(activity)){ui.pressDPadDown();ui.pressDPadCenter();}
+            else failButton.click();
+            long failedAt=SystemClock.elapsedRealtime()+6000;
+            while(!grants.contains(73)&&SystemClock.elapsedRealtime()<failedAt)SystemClock.sleep(50);
+            assertTrue("Actual attempted broken authorized variant",grants.contains(73));
+            assertTrue("Previously decoded 720p source restored after failed candidate",awaitQuality(instrumentation,activity,720,"72"));
+            assertEquals(java.util.Arrays.asList(72,73),new java.util.ArrayList<>(grants));
+            assertEquals(epgBefore,program.get());
+        }finally{
+            if(screen!=null){final NativePlayerActivity closing=screen;instrumentation.runOnMainSync(closing::finish);instrumentation.waitForIdleSync();}
+            NativePlayerActivity.installTestLiveSource(null);
+        }
     }
     @Test public void actualLiveEofRevalidatesLegacy404WithoutReusingSeq() throws Exception {
         Instrumentation instrumentation=InstrumentationRegistry.getInstrumentation();

@@ -153,6 +153,28 @@ public final class NativePlayerActivity extends Activity {
     private NativeLiveSession.Holder liveHolder;
     private NativePlayerPresence playerPresence;
     private final Map<Integer,JSONObject> selectedLiveSources=new HashMap<>();
+    private QualitySwitch qualitySwitch;
+    private long qualitySerial;
+    private static final class QualitySwitch {
+        final NativeLiveSession.Holder holder;final int index,generation;
+        final JSONObject previous,candidate;
+        final String previousOutput,engine,label,mediaId;
+        String candidateUrl,candidateOutput;boolean rollback;
+        QualitySwitch(NativeLiveSession.Holder holder,int index,int generation,JSONObject previous,JSONObject candidate,
+                      String previousOutput,String engine,String label,String mediaId){
+            this.holder=holder;this.index=index;this.generation=generation;this.previous=previous;this.candidate=candidate;
+            this.previousOutput=previousOutput;this.engine=engine;this.label=label;this.mediaId=mediaId;
+        }
+    }
+    private boolean qualityCurrent(QualitySwitch q){return q!=null&&qualitySwitch==q&&q.holder==liveHolder&&!q.holder.revoked&&q.index==q.holder.index&&q.generation==zapGeneration&&!isFinishing();}
+    private void completeQuality(QualitySwitch q){
+        if(!qualityCurrent(q)||q.candidateUrl==null)return;
+        qualitySwitch=null;
+        if(q.rollback){Toast.makeText(this,"Transmissão anterior retomada.",Toast.LENGTH_SHORT).show();return;}
+        selectedLiveSources.put(q.index,q.candidate);cacheAuthorized(q.index,q.candidateUrl);
+        Toast.makeText(this,"Fonte selecionada · "+q.label,Toast.LENGTH_SHORT).show();
+    }
+    private final Map<String,JSONArray> liveQualityCache=new HashMap<>();
     private JSONObject liveSource(int index,JSONObject fallback){JSONObject source=selectedLiveSources.get(index);return source==null?NativeLiveGroups.source(fallback):source;}
     private final ExecutorService io=Executors.newSingleThreadExecutor();private final ExecutorService guideWork=Executors.newFixedThreadPool(2);private java.util.concurrent.Future<?> guideTask;private int guideEpoch,guideCategoryIndex,guideIndexedCount=-1;private View guideClose;private JSONArray guideCategories=new JSONArray(),guideRows=new JSONArray();private android.widget.ListView guideList;private TextView guideTitle,guideCount;private NativeImages guideImages;
     private boolean fillScreen,osdVisible=true,wasInPip,favorite,favoriteBusy;
@@ -1089,6 +1111,7 @@ public final class NativePlayerActivity extends Activity {
         JSONObject item=guideRows.optJSONObject(n);if(item==null||liveHolder==null||player==null||liveThrottled())return;
         if(NativeLiveGroups.sameStation(item,liveHolder.current())){closePanels();return;}
         final NativeLiveSession.Holder h=liveHolder;final JSONObject cat=guideCategories.optJSONObject(guideCategoryIndex);
+        if(qualitySwitch!=null){Toast.makeText(this,"Aguarde a troca atual.",Toast.LENGTH_SHORT).show();return;}
         final JSONArray selectedRows=guideRows;final int generation=++zapGeneration;final JSONObject source=NativeLiveGroups.source(item);
         closePanels();
         io.submit(()->{try{NativeApi.LiveGrant grant=h.api.authorizeInitial(h.session,source,liveOutput);String url=grant.url;handler.post(()->{
@@ -1478,6 +1501,7 @@ public final class NativePlayerActivity extends Activity {
     }
     private void zapTo(int index){
         if(liveHolder==null||player==null||index==liveHolder.index||liveThrottled())return;
+        if(qualitySwitch!=null){Toast.makeText(this,"Aguarde a troca atual.",Toast.LENGTH_SHORT).show();return;}
         JSONObject item=liveHolder.channels.optJSONObject(index);if(item==null)return;
         final NativeLiveSession.Holder holder=liveHolder;
         final int generation=++zapGeneration;
@@ -1794,6 +1818,7 @@ public final class NativePlayerActivity extends Activity {
     // VOD position preserved; without a session holder, plain re-prepare. ----
     private void reload(){reload(false);}
     private void reload(boolean automatic){
+        if(qualitySwitch!=null){Toast.makeText(this,"Aguarde a troca atual.",Toast.LENGTH_SHORT).show();return;}
         if(player==null)return;
         if(live){if(liveThrottled()||liveRejected){if(liveRejected)Toast.makeText(this,"A fonte recusou o acesso. Volte ao catálogo para confirmar a lista.",Toast.LENGTH_LONG).show();return;}liveTerminalDetail="";}
         if(!live){
@@ -1841,26 +1866,85 @@ public final class NativePlayerActivity extends Activity {
     }
     private void resetVideoConstraints(){
         if(trackSelector==null)return;
-        DefaultTrackSelector.Parameters.Builder p=trackSelector.buildUponParameters();p.clearVideoSizeConstraints();
+        DefaultTrackSelector.Parameters.Builder p=trackSelector.buildUponParameters();p.clearVideoSizeConstraints().clearOverridesOfType(C.TRACK_TYPE_VIDEO);
         if(NativeDisplay.firstGenFire(Build.MANUFACTURER,Build.MODEL))p.setMaxVideoSize(1920,1080).setMaxVideoFrameRate(30);
         trackSelector.setParameters(p);
     }
     /** Source quality variants are distinct authorized streams, not fabricated Media3 tracks. */
     private void switchLiveQuality(JSONObject source,String name){
         if(!live||liveHolder==null||source==null||player==null||liveThrottled()||liveRejected)return;
+        if(qualitySwitch!=null){Toast.makeText(this,"Aguarde a troca atual.",Toast.LENGTH_SHORT).show();return;}
         final NativeLiveSession.Holder holder=liveHolder;final int index=holder.index;
+        JSONObject previous=liveSource(index,holder.current());
+        if(!NativeLiveGroups.sameStation(holder.current(),source)||previous==null)return;
         final int generation=++zapGeneration;zapPendingIndex=-1;
+        final QualitySwitch q=new QualitySwitch(holder,index,generation,previous,source,liveOutput,
+            activeEngine,name,"wv-quality-"+(++qualitySerial));
+        qualitySwitch=q;
         io.submit(()->{
-            try{NativeApi.LiveGrant grant=holder.api.authorizeInitial(holder.session,source,live?liveOutput:"auto");String url=grant.url;
+            try{
+                String url=holder.api.authorize(holder.session,source,q.previousOutput);
                 handler.post(()->{
-                    if(isFinishing()||liveHolder!=holder||holder.index!=index||generation!=zapGeneration||player==null||holder.revoked)return;
-                    liveOutput=grant.output;if(grant.originalFallback)Toast.makeText(this,"Usando o formato original deste canal.",Toast.LENGTH_SHORT).show();selectedLiveSources.put(index,source);cacheAuthorized(index,url);resetVideoConstraints();
-                    failed=false;if(errorCard!=null)errorCard.setVisibility(View.GONE);
-                    beginLiveSource(url,liveOutput,false);
-                    Toast.makeText(this,"Qualidade: "+name,Toast.LENGTH_SHORT).show();showOsd();refreshProgram();
+                    if(!qualityCurrent(q)||player==null)return;
+                    q.candidateUrl=url;q.candidateOutput=q.previousOutput;
+                    resetVideoConstraints();failed=false;
+                    if(errorCard!=null)errorCard.setVisibility(View.GONE);
+                    // Use the same active engine, and commit only on evidence from the new source.
+                    startQualityCandidate(q,url,q.previousOutput);
+                    handler.postDelayed(()->{if(qualityCurrent(q)&&!q.rollback)failQuality(q,0,0);},12000L);
+                    showOsd();
                 });
-            }catch(Exception error){handler.post(()->{if(generation==zapGeneration&&!isFinishing())Toast.makeText(this,"Qualidade indisponível; mantendo a transmissão atual.",Toast.LENGTH_LONG).show();});}
+            }catch(Exception error){handler.post(()->{
+                if(!qualityCurrent(q))return;
+                qualitySwitch=null;
+                // No new media was opened. Administrative denials remain terminal;
+                // provider throttling protects future requests without reopening another URL.
+                int status=httpStatus(error);
+                if(status==401||status==403||status==406||status==409){terminalLive("Autorização da lista recusada.",status,0);return;}
+                if(status==429){liveRetryNotBefore=SystemClock.elapsedRealtime()+retryAfterMs(error);}
+                Toast.makeText(this,"Fonte indisponível; mantendo a transmissão atual.",Toast.LENGTH_LONG).show();
+            });}
         });
+    }
+    private void startQualityCandidate(QualitySwitch q,String url,String output){
+        liveOutput=output;
+        String hint=NativeRecoveryPolicy.detectFormat(url,q.candidate.optString("media_format"));
+        recovery=new NativeRecoveryPolicy(true,"xtream".equals(q.holder.session.mode),fixtureMedia==null,fixtureMedia==null,q.engine,output,hint);
+        telemetry.reset(SystemClock.elapsedRealtime(),engineName(),formatName());
+        openingStarted=SystemClock.elapsedRealtime();openingShown=false;recovering=false;failed=false;bufferingSince=0;
+        startLiveCandidate(url,new NativeRecoveryPolicy.Candidate(q.engine,output),true);
+    }
+    private void failQuality(QualitySwitch q,int http,long delay){
+        if(!qualityCurrent(q))return;
+        // Never retry through another source when the provider or device denies access.
+        if(q.rollback||NativeRecoveryPolicy.denied(http)||http==409||delay>0){
+            qualitySwitch=null;terminalLive("Fonte indisponível · "+NativeRecoveryPolicy.liveFailureText(http,"QUALITY"),http,delay);return;
+        }
+        q.rollback=true;q.candidateUrl=null;engineEpoch++;
+        if(player!=null){player.pause();player.stop();}
+        closeAlternate(()->{
+            if(!qualityCurrent(q))return;
+            // One bounded restoration, never a cascade across engines or channels.
+            String previousUrl=freshAuthorized(q.index);
+            if(previousUrl!=null){restoreQuality(q,previousUrl,q.previousOutput);return;}
+            io.submit(()->{try{
+                String url=q.holder.api.authorize(q.holder.session,q.previous,q.previousOutput);
+                handler.post(()->{if(qualityCurrent(q))restoreQuality(q,url,q.previousOutput);});
+            }catch(Exception error){handler.post(()->{
+                if(!qualityCurrent(q))return;
+                qualitySwitch=null;terminalLive("Não foi possível retomar a fonte anterior.",httpStatus(error),explicitRetryAfterMs(error));
+            });}});
+        });
+        handler.postDelayed(()->{if(qualityCurrent(q))failQuality(q,0,0);},12000L);
+    }
+    private void restoreQuality(QualitySwitch q,String url,String output){
+        q.candidateUrl=url;q.candidateOutput=output;
+        cacheAuthorized(q.index,url);resetVideoConstraints();liveOutput=output;
+        String hint=NativeRecoveryPolicy.detectFormat(url,q.previous.optString("media_format"));
+        recovery=new NativeRecoveryPolicy(true,"xtream".equals(q.holder.session.mode),fixtureMedia==null,fixtureMedia==null,q.engine,output,hint);
+        telemetry.reset(SystemClock.elapsedRealtime(),engineName(),formatName());
+        openingStarted=SystemClock.elapsedRealtime();openingShown=false;recovering=false;failed=false;
+        startLiveCandidate(url,new NativeRecoveryPolicy.Candidate(q.engine,output),false);
     }
     private void qualityDialog(){
         if(player==null||trackSelector==null)return;if(live){liveQualityDialog();return;}
@@ -1888,23 +1972,69 @@ public final class NativePlayerActivity extends Activity {
         final NativeLiveSession.Holder h=liveHolder;final int index=h.index;final JSONObject item=h.current();
         final JSONObject current=liveSource(index,item);
         final java.util.LinkedHashMap<String,JSONObject> choices=new java.util.LinkedHashMap<>();
+        final String cacheKey=h.session.playlist+"|"+h.session.revision+"|"+NativeLiveGroups.baseKey(item);
+        JSONArray cached=liveQualityCache.get(cacheKey);
         JSONArray initial=NativeLiveGroups.variants(item);for(int i=0;i<initial.length();i++){JSONObject row=initial.optJSONObject(i);if(row!=null)choices.put(NativeLiveGroups.identity(row),row);}
         if(current!=null)choices.put(NativeLiveGroups.identity(current),current);
+        if(cached!=null)for(int i=0;i<cached.length();i++){JSONObject row=cached.optJSONObject(i);if(row!=null&&NativeLiveGroups.sameStation(item,row))choices.put(NativeLiveGroups.identity(row),row);}
         android.app.Dialog dialog=new android.app.Dialog(this);dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
         LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);panel.setPadding(dp(18),dp(14),dp(18),dp(14));panel.setBackground(shape(0xff181320,18,0xff503c69));
-        panel.addView(label("Qualidade",tv?24:21,Color.WHITE,true));TextView status=label("Consultando fontes disponíveis na lista…",13,0xffcfcae5,false);panel.addView(status);
+        panel.addView(label("Selecionar qualidade",tv?24:21,Color.WHITE,true));
+        String measured="";
+        if(alternate==null&&player!=null){VideoSize size=player.getVideoSize();if(size.width>0&&size.height>0)measured=size.width+"×"+size.height;}
+        else if(alternateState!=null&&alternateState.width>0&&alternateState.height>0)measured=alternateState.width+"×"+alternateState.height;
+        TextView status=label(measured.isEmpty()?"Consultando fontes disponíveis na lista…":"Reprodução atual: "+measured,13,0xffcfcae5,false);panel.addView(status);
         ScrollView scroll=hiddenScroll();LinearLayout rows=new LinearLayout(this);rows.setOrientation(LinearLayout.VERTICAL);scroll.addView(rows);panel.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-        Runnable draw=()->{rows.removeAllViews();Map<String,Integer> counts=new HashMap<>(),positions=new HashMap<>();for(JSONObject v:choices.values()){String l=NativeLiveGroups.quality(v);counts.put(l,counts.containsKey(l)?counts.get(l)+1:1);}
-            for(JSONObject source:choices.values()){String quality=NativeLiveGroups.quality(source);String title="Sem rótulo".equals(quality)?source.optString("name","Fonte da lista"):quality;int position=positions.containsKey(quality)?positions.get(quality)+1:1;positions.put(quality,position);if(counts.get(quality)>1)title+=" · Fonte "+position;
-                final String shown=title;boolean active=current!=null&&NativeLiveGroups.identity(source).equals(NativeLiveGroups.identity(current));
+        // Adaptive qualities are actual supported Media3 tracks in the current stream.
+        java.util.TreeMap<Integer,TrackSelectionOverride> adaptive=new java.util.TreeMap<>(java.util.Collections.reverseOrder());
+        final java.util.HashSet<Integer> selectedHeights=new java.util.HashSet<>();
+        if(alternate==null)for(Tracks.Group group:player.getCurrentTracks().getGroups()){
+            if(group.getType()!=C.TRACK_TYPE_VIDEO)continue;
+            for(int j=0;j<group.length;j++){
+                Format f=group.getTrackFormat(j);
+                if(group.isTrackSelected(j))selectedHeights.add(f.height);
+                if(f.height>0&&group.isTrackSupported(j)&&(!NativeDisplay.firstGenFire(Build.MANUFACTURER,Build.MODEL)||f.height<=1080)&&!adaptive.containsKey(f.height))
+                    adaptive.put(f.height,new TrackSelectionOverride(group.getMediaTrackGroup(),j));
+            }
+        }
+        if(adaptive.size()>1){
+            rows.addView(label("Resoluções desta transmissão",14,0xffcfcae5,true));
+            rows.addView(action("Automática",false,()->{dialog.dismiss();trackSelector.setParameters(trackSelector.buildUponParameters().clearOverridesOfType(C.TRACK_TYPE_VIDEO));showOsd();}),new LinearLayout.LayoutParams(-1,dp(48)));
+            for(Map.Entry<Integer,TrackSelectionOverride> entry:adaptive.entrySet()){
+                final int height=entry.getKey();final TrackSelectionOverride choice=entry.getValue();
+                rows.addView(action(NativeParity.qualityLabel(height)+" · transmissão"+(selectedHeights.contains(height)?"  ✓":""),selectedHeights.contains(height),()->{dialog.dismiss();trackSelector.setParameters(trackSelector.buildUponParameters().setOverrideForType(choice));showOsd();}),new LinearLayout.LayoutParams(-1,dp(48)));
+            }
+        }
+        rows.addView(label("Fontes da lista",14,0xffcfcae5,true));
+        final java.util.HashSet<String> shownRefs=new java.util.HashSet<>();
+        final Button[] currentButton={null};
+        Runnable draw=()->{
+            Map<String,Integer> positions=new HashMap<>();
+            for(JSONObject source:choices.values()){
+                String identity=NativeLiveGroups.identity(source);
+                String title=NativeLiveGroups.choiceLabel(source);
+                int position=positions.containsKey(title)?positions.get(title)+1:1;positions.put(title,position);
+                if(!shownRefs.add(identity))continue;
+                if(position>1)title+=" · "+position;
+                final String shown=title;boolean active=current!=null&&identity.equals(NativeLiveGroups.identity(current));
                 Button button=action(shown+(active?"  ✓":""),active,()->{dialog.dismiss();if(!active||player==null||failed)switchLiveQuality(source,shown);});
-                button.setContentDescription(shown+" · "+source.optString("name")+(active?" · selecionada":""));
-                LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,dp(48));lp.bottomMargin=dp(5);rows.addView(button,lp);}
+                String declared=NativeLiveGroups.quality(source).toUpperCase(Locale.ROOT);
+                boolean unsupported=NativeDisplay.firstGenFire(Build.MANUFACTURER,Build.MODEL)&&
+                    (declared.matches(".*(?:UHD|4K|QHD|2160|1440|H265|HD265).*"));
+                if(unsupported&&!active){button.setEnabled(false);button.setText(shown+" · incompatível");}
+                button.setContentDescription(shown+(active?" · selecionada":unsupported?" · incompatível":""));
+                LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,dp(48));lp.bottomMargin=dp(5);rows.addView(button,lp);
+                if(active)currentButton[0]=button;
+            }
         };
         draw.run();panel.addView(action("Voltar",false,dialog::dismiss),new LinearLayout.LayoutParams(-1,dp(48)));
         dialog.setContentView(panel);dialog.setOnDismissListener(d->showOsd());dialog.show();if(dialog.getWindow()!=null){dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);dialog.getWindow().setLayout(Math.min(dp(520),getResources().getDisplayMetrics().widthPixels-dp(32)),Math.min(dp(420),getResources().getDisplayMetrics().heightPixels-dp(32)));}
-        guideWork.submit(()->{try{JSONArray found=h.api.liveVariants(h.session,item);handler.post(()->{if(!dialog.isShowing()||liveHolder!=h||h.index!=index)return;
-            for(int i=0;i<found.length();i++){JSONObject row=found.optJSONObject(i);if(row!=null)choices.put(NativeLiveGroups.identity(row),row);}status.setText(choices.size()+" fontes da lista");draw.run();});
+        if(tv&&currentButton[0]!=null)currentButton[0].requestFocus();
+        if(cached!=null)return;
+        guideWork.submit(()->{try{JSONArray found=h.api.liveVariants(h.session,item);handler.post(()->{if(liveHolder!=h||h.index!=index||h.revoked)return;
+            if(liveQualityCache.size()>=64)liveQualityCache.clear();liveQualityCache.put(cacheKey,found);
+            if(!dialog.isShowing())return;
+            for(int i=0;i<found.length();i++){JSONObject row=found.optJSONObject(i);if(row!=null&&NativeLiveGroups.sameStation(item,row))choices.put(NativeLiveGroups.identity(row),row);}status.setText(choices.size()+" fontes da lista");draw.run();});
         }catch(Exception e){handler.post(()->{if(dialog.isShowing())status.setText("Fontes carregadas · "+choices.size());});}});
     }
     // ---- Audio/subtitle: actual Media3 tracks, not catalogue guesses. ----
@@ -2240,7 +2370,7 @@ public final class NativePlayerActivity extends Activity {
         if(!live||liveHolder==null||!"xtream".equals(liveHolder.session.mode))return "auto";
         return NativeRecoveryPolicy.normalize(getIntent().getStringExtra("live_output"));
     }
-    private String sourceHint(){JSONObject source=liveHolder==null?null:liveSource(liveHolder.index,liveHolder.current());return source==null?"":source.optString("media_format");}
+    private String sourceHint(){JSONObject source=qualityCurrent(qualitySwitch)&&qualitySwitch.candidateUrl!=null?(qualitySwitch.rollback?qualitySwitch.previous:qualitySwitch.candidate):liveHolder==null?null:liveSource(liveHolder.index,liveHolder.current());return source==null?"":source.optString("media_format");}
     private String recoveryEngine(){
         if(fixtureMedia!=null)return "exo";String engine=preferences.liveEngine();
         if("auto".equals(engine)&&liveHolder!=null&&liveHolder.current()!=null){
@@ -2261,7 +2391,7 @@ public final class NativePlayerActivity extends Activity {
         return item.build();
     }
     private MediaItem mediaItem(String url,String format){
-        MediaItem.Builder b=new MediaItem.Builder().setUri(Uri.parse(url));if("m3u8".equals(format))b.setMimeType(MimeTypes.APPLICATION_M3U8);else if("ts".equals(format))b.setMimeType("video/mp2t");return b.build();
+        MediaItem.Builder b=new MediaItem.Builder().setUri(Uri.parse(url));if(qualityCurrent(qualitySwitch)&&qualitySwitch.candidateUrl!=null)b.setMediaId(qualitySwitch.mediaId+(qualitySwitch.rollback?"-rollback":""));if("m3u8".equals(format))b.setMimeType(MimeTypes.APPLICATION_M3U8);else if("ts".equals(format))b.setMimeType("video/mp2t");return b.build();
     }
     private void closeAlternate(Runnable completion){
         NativeAlternateLiveEngine old=alternate;alternate=null;alternateState=null;
@@ -2270,6 +2400,7 @@ public final class NativePlayerActivity extends Activity {
         old.close(()->{altClosing=false;java.util.ArrayList<Runnable> queued=new java.util.ArrayList<>(altCloseWaiters);altCloseWaiters.clear();for(Runnable next:queued)next.run();});
     }
     private void beginLiveSource(String url,String output,boolean first){
+        qualitySwitch=null;
         liveTerminalDetail="";liveRejected=false;liveRetryNotBefore=0;setResult(Activity.RESULT_CANCELED);
         boolean xtream=liveHolder!=null&&"xtream".equals(liveHolder.session.mode);
         String hint=fixtureMedia==null?NativeRecoveryPolicy.detectFormat(url,sourceHint()):"auto";
@@ -2304,7 +2435,7 @@ public final class NativePlayerActivity extends Activity {
                     if(event.format!=null&&!"auto".equals(NativeRecoveryPolicy.normalize(event.format)))activeLiveFormat=NativeRecoveryPolicy.normalize(event.format);
                     boolean b=event.state==NativeAlternateLiveEngine.State.BUFFERING||event.state==NativeAlternateLiveEngine.State.CONNECTING;
                     boolean playing=event.state==NativeAlternateLiveEngine.State.PLAYING;
-                    if(playing)recordFrame();telemetry.state(SystemClock.elapsedRealtime(),b,playing);updateLoadingChip();refreshOsdClock();observePlayerPresence();
+                    if(playing){recordFrame();if(event.displayedFrames>0)completeQuality(qualitySwitch);}telemetry.state(SystemClock.elapsedRealtime(),b,playing);updateLoadingChip();refreshOsdClock();observePlayerPresence();
                     if(event.state==NativeAlternateLiveEngine.State.ERROR||event.state==NativeAlternateLiveEngine.State.ENDED){
                         if("TLS".equals(event.errorCode)||"UNSAFE_URL".equals(event.errorCode)){terminalLive("A origem não é HTTPS segura. Não será tentada por outro motor.",403,0);return;}
                         String cause=event.state==NativeAlternateLiveEngine.State.ENDED?"SOURCE_ENDED":event.errorCode;
@@ -2361,6 +2492,7 @@ public final class NativePlayerActivity extends Activity {
     private boolean liveThrottled(){if(SystemClock.elapsedRealtime()<liveRetryNotBefore){Toast.makeText(this,"Aguarde o limite temporário da fonte antes de trocar ou tentar novamente.",Toast.LENGTH_LONG).show();return true;}return false;}
     private void terminalLive(String detail){terminalLive(detail,0,0);}
     private void terminalLive(String detail,int status,long delay){
+        qualitySwitch=null;
         liveTerminalDetail=detail;liveRejected=status==401||status==403||status==406||status==409;
         if(status==429||delay>0)liveRetryNotBefore=SystemClock.elapsedRealtime()+(delay>0?delay:30000L);
         if(liveHolder!=null){authorizedUrl.remove(liveHolder.index);authorizedAt.remove(liveHolder.index);}
@@ -2374,6 +2506,8 @@ public final class NativePlayerActivity extends Activity {
     }
     private void recoverLive(NativeRecoveryPolicy.Fault fault,int http,boolean watchdog){recoverLive(fault,http,watchdog,watchdog?"WATCHDOG":"ENGINE_ERROR",0);}
     private void recoverLive(NativeRecoveryPolicy.Fault fault,int http,boolean watchdog,String cause,long retryDelay){
+        if(qualityCurrent(qualitySwitch)&&qualitySwitch.candidateUrl!=null){failQuality(qualitySwitch,http,retryDelay);return;}
+        if(qualityCurrent(qualitySwitch))qualitySwitch=null;
         if(!live||recovering||failed||recovery==null||liveHolder==null||liveHolder.revoked||fixtureMedia!=null||isFinishing())return;
         String diagnostic=NativeRecoveryPolicy.liveFailureText(http,cause);
         android.util.Log.w("WhoVisionPlayback","stage=live engine="+engineName()+" http="+http+" fault="+fault+" cause="+(cause!=null&&cause.matches("[A-Z][A-Z0-9_]{0,70}")?cause:"UNKNOWN"));
@@ -2438,13 +2572,21 @@ public final class NativePlayerActivity extends Activity {
             .setSeekBackIncrementMs(10000).setSeekForwardIncrementMs(10000).build();
         view.setPlayer(player);
         player.addAnalyticsListener(new androidx.media3.exoplayer.analytics.AnalyticsListener(){
-            @Override public void onRenderedFirstFrame(EventTime e,Object output,long renderTimeMs){if(alternate==null)recordFrame();}
+            @Override public void onRenderedFirstFrame(EventTime e,Object output,long renderTimeMs){if(alternate==null){
+                recordFrame();
+                QualitySwitch q=qualitySwitch;
+                if(qualityCurrent(q)&&q.candidateUrl!=null&&e.windowIndex>=0&&e.windowIndex<e.timeline.getWindowCount()){
+                    androidx.media3.common.Timeline.Window w=e.timeline.getWindow(e.windowIndex,new androidx.media3.common.Timeline.Window());
+                    if((q.mediaId+(q.rollback?"-rollback":"")).equals(w.mediaItem.mediaId))completeQuality(q);
+                }
+            }}
             @Override public void onBandwidthEstimate(EventTime e,int elapsedMs,long bytes,long bitrate){if(alternate==null)telemetry.transfer(SystemClock.elapsedRealtime(),bytes,elapsedMs);}
             @Override public void onDroppedVideoFrames(EventTime e,int count,long elapsedMs){if(alternate==null)telemetry.dropped(count);}
         });
         player.addListener(new Player.Listener() {
             @Override public void onPlayerError(PlaybackException error) {
                 if(alternate!=null||recovering||vodReloading)return;
+                if(qualityCurrent(qualitySwitch)&&qualitySwitch.candidateUrl!=null){failQuality(qualitySwitch,httpStatus(error),explicitRetryAfterMs(error));return;}
                 if(live&&fixtureMedia==null&&liveHolder!=null&&!failed){int http=httpStatus(error);NativeRecoveryPolicy.Fault f=error.errorCode>=2000&&error.errorCode<3000?NativeRecoveryPolicy.Fault.NETWORK:NativeRecoveryPolicy.Fault.DECODE;
                     boolean unsafe="ERROR_CODE_IO_CLEARTEXT_NOT_PERMITTED".equals(error.getErrorCodeName());for(Throwable cause=error;cause!=null;cause=cause.getCause())if(cause instanceof javax.net.ssl.SSLException)unsafe=true;
                     if(unsafe){terminalLive("A origem não é HTTPS segura. Não será tentada por outro motor.",403,0);return;}
@@ -2587,7 +2729,7 @@ public final class NativePlayerActivity extends Activity {
     private void release() {
         closeTrackPanel(false);
         handler.removeCallbacks(checkpoint);engineEpoch++;recovering=false;closeAlternate(()->{});
-        zapGeneration++;if(!live){episodeGeneration++;episodeSwitchPending=false;vodReloading=false;}
+        qualitySwitch=null;zapGeneration++;if(!live){episodeGeneration++;episodeSwitchPending=false;vodReloading=false;}
         if(playerPresence!=null)playerPresence.stop();
         if (player != null) {
             publishProgress();

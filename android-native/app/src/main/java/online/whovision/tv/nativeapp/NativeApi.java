@@ -399,11 +399,20 @@ final class NativeApi {
         for(int n=0;n<8;n++){
             JSONObject page;
             if("xtream".equals(s.mode))page=call(s,"xtream/search","kind","live","query",base,"cursor",cursor,"limit",100,"parental_filter",s.parentalFilter(),"artwork_thumbs",true);
-            else page=call(s,"catalog/page","kind","live","query",base,"category",emptyToNull(item.optString("category")),"after",cursor,"limit",100,"parental_filter",s.parentalFilter(),"artwork_thumbs",true);
+            else page=call(s,"catalog/page","kind","live","query",base,"after",cursor,"limit",100,"parental_filter",s.parentalFilter(),"artwork_thumbs",true);
             JSONArray rows=family(array(page,"items"),s.parentalUnlocked());
             for(int j=0;j<rows.length();j++){JSONObject row=rows.optJSONObject(j);if(row!=null&&"live".equals(row.optString("kind"))&&NativeLiveGroups.sameStation(item,row)&&refs.add(NativeLiveGroups.identity(row)))out.put(row);}
             Object next=page.opt("next");if(next==null||next==JSONObject.NULL)next=page.opt("cursor");
-            if(next==null||next==JSONObject.NULL||!(next instanceof Number||next instanceof String)||!cursors.add(String.valueOf(next)))break;cursor=next;
+            if(next==null||next==JSONObject.NULL)break;
+            String fingerprint;
+            if("xtream".equals(s.mode)&&next instanceof JSONObject){
+                JSONObject position=(JSONObject)next;
+                int kind=position.optInt("kind",-1),category=position.optInt("category",-1),offset=position.optInt("offset",-1);
+                if(kind<0||category<0||offset<0)break;
+                fingerprint=kind+":"+category+":"+offset;
+            }else if(!"xtream".equals(s.mode)&&next instanceof Number){fingerprint=String.valueOf(next);}
+            else break;
+            if(!cursors.add(fingerprint))break;cursor=next;
         }return out;
     }
     JSONArray liveCategories(Session s)throws Exception {

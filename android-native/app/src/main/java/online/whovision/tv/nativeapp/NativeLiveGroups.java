@@ -41,15 +41,25 @@ final class NativeLiveGroups {
         q.base=base.isEmpty()?source:base;return q;
     }
     static String quality(JSONObject item){if(item==null)return "Sem rótulo";Parsed q=parse(item.optString("name",""));return q.tags.isEmpty()?"Sem rótulo":androidTextJoin(q.tags);}
+    static String choiceLabel(JSONObject item){
+        String declared=quality(item);
+        return "Sem rótulo".equals(declared)?"Fonte · resolução não informada":declared+" · lista";
+    }
     private static String androidTextJoin(java.util.List<String> labels){StringBuilder s=new StringBuilder();for(String l:labels){if(s.length()>0)s.append(" · ");s.append(l);}return s.toString();}
     static String name(JSONObject item){if(item==null)return "Canal";return parse(item.optString("_wv_channel_name",item.optString("name","Canal"))).base;}
     static String baseKey(JSONObject item){
         String station=item.optString("station_key","").trim();
-        String raw=station.isEmpty()?name(item):parse(station).base;
+        String raw=station.isEmpty()?name(item):station;
+        if(station.isEmpty()){
+            String cat=item.optString("category_name",item.optString("category","")).toUpperCase(Locale.ROOT).replaceAll("[\\s|:/_-]+"," ").trim();
+            if(cat.matches(".*(?:^| )AO VIVO(?: |$).*"))raw=raw.replaceFirst("(?iu) AO VIVO$","");
+            if(cat.matches("PREMIERE CLUBES(?: AO VIVO)?")&&raw.matches("(?iu)PREMIERE [0-9]+"))raw+=" CLUBES";
+        }
         return java.text.Normalizer.normalize(raw,java.text.Normalizer.Form.NFC).replaceAll("\\s+"," ").toLowerCase(Locale.ROOT).replaceAll("(^|[^a-z0-9])0+(\\d+)(?=$|[^a-z0-9])","$1$2");
     }
     static String key(JSONObject item){return baseKey(item);}
-    static boolean sameStation(JSONObject a,JSONObject b){return a!=null&&b!=null&&(baseKey(a).equals(baseKey(b))||parse(a.optString("name")).base.equalsIgnoreCase(parse(b.optString("name")).base));}
+    static boolean sameStation(JSONObject a,JSONObject b){return a!=null&&b!=null&&baseKey(a).equals(baseKey(b));
+    }
     static String identity(JSONObject row){
         return row.has("seq")?"m:"+row.optString("seq"):"x:"+row.optString("category")+":"+row.optString("id");
     }

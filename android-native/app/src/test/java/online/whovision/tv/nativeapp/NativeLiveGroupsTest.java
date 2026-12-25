@@ -42,6 +42,14 @@ public final class NativeLiveGroupsTest {
         assertEquals("HD265",NativeLiveGroups.quality(rows.optJSONObject(6)));assertEquals("FHD · H265",NativeLiveGroups.quality(rows.optJSONObject(7)));
         assertEquals("PREMIERE 3",NativeLiveGroups.name(row(9,"PREMIERE 3 UHD","PREMIERE")));
     }
+    @Test public void qualityDeclarationNeverUsesRawChannelNameAndExplicitStationsCannotMerge(){
+        JSONObject a=NativeApi.json("kind","live","seq",1,"name","PREMIERE 2 FHD H264","station_key","PREMIERE 2 CLUBES");
+        JSONObject b=NativeApi.json("kind","live","seq",2,"name","PREMIERE 2 FHD","station_key","PREMIERE 2");
+        JSONObject c=NativeApi.json("kind","live","seq",3,"name","PREMIERE 2","category_name","PREMIERE CLUBES AO VIVO");
+        assertFalse(NativeLiveGroups.sameStation(a,b));assertTrue(NativeLiveGroups.sameStation(a,c));
+        assertEquals("FHD · H264 · lista",NativeLiveGroups.choiceLabel(a));
+        assertEquals("Fonte · resolução não informada",NativeLiveGroups.choiceLabel(c));
+    }
     @Test public void exactIndexedCountDoesNotDependOnRowsAlreadyLoaded(){
         JSONObject indexed=NativeApi.json("live_index",true,"count",1294,"source_count",2500,"next",36,"items",new JSONArray().put(row(1,"Canal HD","A")));
         assertEquals(1294,NativeLiveGroups.indexedCount(indexed));

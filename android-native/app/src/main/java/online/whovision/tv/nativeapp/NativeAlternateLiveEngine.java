@@ -477,7 +477,9 @@ abstract class NativeAlternateLiveEngine implements AutoCloseable {
                 +"v.addEventListener('playing',function(){if(state!=='error'){started=true;state='playing'}});v.addEventListener('waiting',function(){if(state!=='error')state='buffering'});"
                 +"v.addEventListener('stalled',function(){if(state!=='error')state='buffering'});v.addEventListener('pause',function(){if(started&&state!=='error')state='paused'});"
                 +"v.addEventListener('ended',function(){if(state!=='error')state='ended'});v.addEventListener('error',function(){if(state!=='error')failure('WEB_MEDIA_ERROR_'+(v.error?v.error.code:0),0)});"
-                +"function status(){var b=-1;try{for(var i=0;i<v.buffered.length;i++){if(v.currentTime>=v.buffered.start(i)&&v.currentTime<=v.buffered.end(i)){b=v.buffered.end(i)-v.currentTime;break}}}catch(_){}return JSON.stringify({state:state,error:err,http:http,w:v.videoWidth||0,h:v.videoHeight||0,buffer:b,networkMode:networkMode,mse:typeof MediaSource!=='undefined',streamIO:streamIO(),tsLib:!!window.mpegts,hlsLib:!!window.Hls,ready:v.readyState,net:v.networkState,download:download,downloadAge:downloadAt>0?Date.now()-downloadAt:-1})}"
+                +"var presented=0;if(typeof v.requestVideoFrameCallback==='function'){var frame=function(){presented++;v.requestVideoFrameCallback(frame)};v.requestVideoFrameCallback(frame)};"
+                +"function frames(){if(presented>0)return presented;try{if(typeof v.getVideoPlaybackQuality==='function'){var q=v.getVideoPlaybackQuality();return Math.max(0,q.totalVideoFrames-q.droppedVideoFrames-1)}}catch(_){}return -1}"
+                +"function status(){var b=-1;try{for(var i=0;i<v.buffered.length;i++){if(v.currentTime>=v.buffered.start(i)&&v.currentTime<=v.buffered.end(i)){b=v.buffered.end(i)-v.currentTime;break}}}catch(_){}return JSON.stringify({state:state,error:err,http:http,w:v.videoWidth||0,h:v.videoHeight||0,buffer:b,frames:frames(),networkMode:networkMode,mse:typeof MediaSource!=='undefined',streamIO:streamIO(),tsLib:!!window.mpegts,hlsLib:!!window.Hls,ready:v.readyState,net:v.networkState,download:download,downloadAge:downloadAt>0?Date.now()-downloadAt:-1})}"
                 +"function fit(on){v.style.objectFit=on?'cover':'contain'}"
                 +"</script></body></html>";
             web.loadDataWithBaseURL(LOCAL,html,"text/html","UTF-8",null);
@@ -515,6 +517,7 @@ abstract class NativeAlternateLiveEngine implements AutoCloseable {
                         }else bufferSince=0;
                         long age=data.optLong("downloadAge",-1),rate=data.optLong("download",-1);
                         if(fixtureAssets==null&&rate>0&&age>=0&&age<=10000)downloadRate(rate,now-age);else downloadRate(-1,0);
+                        frameStats(data.optInt("frames",-1),-1);
                         update(selectedFormat,shown,data.optInt("w"),data.optInt("h"),-1,data.optDouble("buffer",-1));
                     }
                 }catch(Exception ignored){}
