@@ -24,7 +24,7 @@ class NavIphoneTests(unittest.TestCase):
         html = nav_iphone.apply(SHELL)
         self.assertIn("pointerdown", html)
         self.assertIn("wv-nav-pending", html)
-        self.assertIn("content-visibility:auto", html)
+        self.assertNotIn("content-visibility:auto", html)  # deslocava toques no iOS
         self.assertIn("backdrop-filter:none!important", html)
         self.assertIn("decoding='async'", html)
         self.assertIn("requestAnimationFrame(flush)", html)

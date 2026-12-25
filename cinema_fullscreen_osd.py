@@ -63,13 +63,16 @@ Sem backdrop-filter, ES5.
 STYLE = """
 <style>
 /* ===== Fullscreen: fundo so video, sem UI de fundo vazando ===== */
-body.wvPhoneDevice.wvFsActive{overflow:hidden}
+body.wvPhoneDevice.wvFsActive{overflow:hidden;background:#000;
+ overscroll-behavior:none}
+html:has(>body.wvFsActive){background:#000}
 body.wvPhoneDevice.wvFsActive .stage>.top,
 body.wvPhoneDevice.wvFsActive .mobileNav,
 body.wvPhoneDevice.wvFsActive .side{display:none!important}
 body.wvPhoneDevice #play.wvFsFill{
  position:fixed;top:0;left:0;right:0;bottom:0;z-index:1001;
- width:100%;height:100%;margin:0;background:#000;overflow:hidden}
+ width:100%;height:100%;height:100dvh;margin:0;background:#000;
+ overflow:hidden;touch-action:manipulation}
 body.wvPhoneDevice #play:fullscreen,body.wvPhoneDevice #play:-webkit-full-screen{
  width:100%;height:100%;background:#000}
 body.wvPhoneDevice #play.wvLiveMode .player{height:100%}
@@ -79,8 +82,42 @@ body.wvPhoneDevice #play.wvLiveMode:not(.wvLiveDocked) #video{
    Gira na hora: largura = altura do retrato, altura = largura. */
 body.wvPhoneDevice #play.wvFsLandscape{
  position:fixed;top:50%;left:50%;right:auto;bottom:auto;z-index:1001;
- width:100vh;height:100vw;background:#000;overflow:hidden;
+ width:100vh;height:100vw;
+ /* iOS: 100vh inclui a area sob a barra de status e estoura a
+    tela visivel (faixa preta/OSD cortado). dvh e a medida real
+    do visualViewport (vars do runtime) vencem o fallback. */
+ width:var(--wvFsW,100dvh);height:var(--wvFsH,100dvw);
+ background:#000;overflow:hidden;
  transform:translate(-50%,-50%) rotate(90deg);transform-origin:center}
+/* Safe-area do OSD: paisagem real usa os insets fisicos; no
+   overlay girado (rotate 90deg) os eixos locais trocam -- esquerda
+   local = topo fisico (status/notch), direita local = rodape
+   fisico (home indicator). Fundo preto continuo sob a barra,
+   controles fora da area do sistema. */
+body.wvPhoneDevice #play.wvFsTarget .wvLiveFullHead{
+ padding-top:calc(12px + env(safe-area-inset-top,0px));
+ padding-left:calc(20px + env(safe-area-inset-left,0px));
+ padding-right:calc(20px + env(safe-area-inset-right,0px))}
+body.wvPhoneDevice #play.wvFsTarget .premiumTransport{
+ padding-left:calc(20px + env(safe-area-inset-left,0px));
+ padding-right:calc(20px + env(safe-area-inset-right,0px));
+ padding-bottom:calc(10px + env(safe-area-inset-bottom,0px))}
+body.wvPhoneDevice #play.wvFsLandscape .wvLiveFullHead{
+ padding-top:calc(12px + env(safe-area-inset-right,0px));
+ padding-left:calc(20px + env(safe-area-inset-top,0px));
+ padding-right:calc(20px + env(safe-area-inset-bottom,0px))}
+body.wvPhoneDevice #play.wvFsLandscape .premiumTransport{
+ padding-left:calc(20px + env(safe-area-inset-top,0px));
+ padding-right:calc(20px + env(safe-area-inset-bottom,0px));
+ padding-bottom:calc(10px + env(safe-area-inset-left,0px))}
+body.wvPhoneDevice #play.wvFsTarget #wvLiveChannelDrawer{
+ padding-top:calc(10px + env(safe-area-inset-top,0px));
+ padding-bottom:calc(10px + env(safe-area-inset-bottom,0px));
+ padding-right:calc(12px + env(safe-area-inset-right,0px))}
+body.wvPhoneDevice #play.wvFsLandscape #wvLiveChannelDrawer{
+ padding-top:calc(10px + env(safe-area-inset-right,0px));
+ padding-bottom:calc(10px + env(safe-area-inset-left,0px));
+ padding-right:calc(12px + env(safe-area-inset-bottom,0px))}
 /* ===== Layout-alvo paisagem (wvFsTarget: girado ou paisagem real) =====
    Geometria em %/px do elemento paisagem (904x407 no aparelho):
    nenhuma unidade vw/vh aqui dentro, pois no retrato elas sao os
@@ -345,8 +382,17 @@ body.wvPhoneDevice #play.wvVodFull #playMsg{
  position:absolute;left:16px;right:16px;bottom:128px;z-index:5;
  margin:0;text-align:center}
 body.wvPhoneDevice #play.wvVodFull #playRetry{
- position:absolute;left:50%;bottom:168px;z-index:5;
+ position:absolute;left:50%;bottom:118px;z-index:7;
  transform:translateX(-50%);min-height:44px}
+/* Mensagem única: o painel de carregamento já diz o estado; o playMsg
+   duplicava o mesmo texto sobreposto no player girado. */
+body.wvPhoneDevice #play.wvVodFull.wvVodLoading #playMsg{display:none!important}
+body.wvPhoneDevice #play.wvVodFull .playBlocked{
+ position:absolute;top:72px;left:16px;right:16px;bottom:176px;z-index:6;
+ min-height:0;overflow-y:auto;border-radius:16px;
+ background:rgba(8,7,12,.94);padding:20px 22px;box-sizing:border-box}
+body.wvPhoneDevice #play.wvVodFull .playBlocked strong{font-size:22px}
+body.wvPhoneDevice #play.wvVodFull .playBlocked p{font-size:15px;line-height:1.45}
 /* Overlay girado: eixos locais trocados (esquerda local = topo
    fisico/status, direita local = rodape fisico/home indicator,
    topo local = direita fisica). */
@@ -403,6 +449,58 @@ body.wvPhoneDevice .wvLivePhoneFilters button.wvIconBtn{
  border:1px solid rgba(255,255,255,.18);color:#fff}
 body.wvPhoneDevice .wvIconBtn:before{
  content:attr(data-wv-icon);font-size:21px}
+
+/* ===== Correção geral iPhone 25/12: safe-area final (vence shorthands
+   posteriores e o !important do parity), OSD sem duplicação/corte,
+   guia acima do OSD, preview sem corte no topo. ===== */
+body.wvPhoneDevice #play.wvFsTarget .wvLiveFullHead{
+ padding-top:calc(12px + env(safe-area-inset-top,0px))!important;
+ padding-left:calc(20px + env(safe-area-inset-left,0px))!important;
+ padding-right:calc(20px + env(safe-area-inset-right,0px))!important}
+body.wvPhoneDevice #play.wvFsLandscape .wvLiveFullHead{
+ padding-top:calc(12px + env(safe-area-inset-right,0px))!important;
+ padding-left:calc(20px + env(safe-area-inset-top,0px))!important;
+ padding-right:calc(20px + env(safe-area-inset-bottom,0px))!important}
+body.wvPhoneDevice #play.wvFsTarget .premiumTransport{
+ padding-left:calc(20px + env(safe-area-inset-left,0px))!important;
+ padding-right:calc(20px + env(safe-area-inset-right,0px))!important;
+ padding-bottom:calc(10px + env(safe-area-inset-bottom,0px))!important}
+body.wvPhoneDevice #play.wvFsLandscape .premiumTransport{
+ padding-left:calc(20px + env(safe-area-inset-top,0px))!important;
+ padding-right:calc(20px + env(safe-area-inset-bottom,0px))!important;
+ padding-bottom:calc(10px + env(safe-area-inset-left,0px))!important}
+body.wvPhoneDevice #play.wvVodFull .playerbar{
+ padding-left:calc(16px + env(safe-area-inset-left,0px))!important;
+ padding-right:calc(16px + env(safe-area-inset-right,0px))!important;
+ padding-top:calc(10px + env(safe-area-inset-top,0px))!important}
+body.wvPhoneDevice #play.wvVodFull.wvFsLandscape .playerbar{
+ padding-left:calc(16px + env(safe-area-inset-top,0px))!important;
+ padding-right:calc(16px + env(safe-area-inset-bottom,0px))!important;
+ padding-top:calc(10px + env(safe-area-inset-right,0px))!important}
+body.wvPhoneDevice #play.wvVodFull .premiumTransport{
+ padding-left:calc(16px + env(safe-area-inset-left,0px))!important;
+ padding-right:calc(16px + env(safe-area-inset-right,0px))!important;
+ padding-bottom:calc(8px + env(safe-area-inset-bottom,0px))!important}
+body.wvPhoneDevice #play.wvVodFull.wvFsLandscape .premiumTransport{
+ padding-left:calc(16px + env(safe-area-inset-top,0px))!important;
+ padding-right:calc(16px + env(safe-area-inset-bottom,0px))!important;
+ padding-bottom:calc(8px + env(safe-area-inset-left,0px))!important}
+/* Fileira OSD: uma linha rolável, rótulo+valor sem sobrepor vizinho. */
+body.wvPhoneDevice #play.wvFsTarget .wvLiveActions{
+ overflow-x:auto!important;overflow-y:hidden!important;flex-wrap:nowrap!important;
+ scrollbar-width:none;max-width:100%;box-sizing:border-box}
+body.wvPhoneDevice #play.wvFsTarget .wvLiveActions::-webkit-scrollbar{display:none}
+body.wvPhoneDevice #play.wvFsTarget .wvLiveControlLabel,
+body.wvPhoneDevice #play.wvFsTarget .wvLiveControlValue{
+ max-width:76px;overflow:hidden;text-overflow:ellipsis}
+/* Guia/drawers acima do OSD, nunca sobrepostos a ele. */
+body.wvPhoneDevice #play.wvFsTarget #wvLiveChannelDrawer,
+body.wvPhoneDevice #play.wvFsTarget .wvSchedulePanel,
+body.wvPhoneDevice #play.wvFsTarget .wvLivePop{z-index:20!important}
+/* Preview/minimizado: respiro do topo (status/cabeçalho) sem corte. */
+body.wvPhoneDevice .wvLiveTouchPremium .liveCinema{
+ padding-top:calc(10px + env(safe-area-inset-top,0px))!important}
+body.wvPhoneDevice #play.wvLiveDocked{z-index:11}
 </style>
 """
 
@@ -655,9 +753,26 @@ RUNTIME = """
  }
  /* Maquina de estados: retrato = overlay girado sem nativo;
     paisagem real = sem rotacao CSS + nativo com lock. */
+ function measureViewport(){
+  /* Medida real da area visivel (iOS: visualViewport exclui a
+     faixa da barra de status que 100vh inclui). */
+  var root=play();if(!root)return;
+  var w=window.innerWidth||0,h=window.innerHeight||0;
+  try{
+   if(window.visualViewport){
+    w=Math.round(window.visualViewport.width)||w;
+    h=Math.round(window.visualViewport.height)||h;
+   }
+  }catch(e){}
+  if(w&&h&&root.style&&root.style.setProperty){
+   root.style.setProperty('--wvFsW',h+'px');
+   root.style.setProperty('--wvFsH',w+'px');
+  }
+ }
  function settleLandscape(){
   var root=play();
   if(!root||!fullWanted)return;
+  measureViewport();
   if(portrait()){
    nativeTried=false;nativeLandscape=false;
    root.classList.add('wvFsLandscape');
@@ -755,6 +870,10 @@ RUNTIME = """
  document.addEventListener('fullscreenchange',onFullChange);
  document.addEventListener('webkitfullscreenchange',onFullChange);
  window.addEventListener('resize',settleLandscape);
+ try{
+  if(window.visualViewport)
+   window.visualViewport.addEventListener('resize',settleLandscape);
+ }catch(e){}
  window.addEventListener('pagehide',function(){
   if(nativeWindowActive){setNativeWindow(false);nativeWindowActive=false}
  });

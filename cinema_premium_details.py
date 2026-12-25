@@ -135,8 +135,9 @@ body:not(.wvMsxSeries) #detail.wvSeriesDetail.wvPremiumSeriesTouch button:focus-
  body:not(.wvMsxSeries) #detail.wvSeriesDetail.wvPremiumSeriesTouch #detailPlay{flex:1 1 42%}
  #wvMovieDetails.wvmdTouch .wvmdHero{display:block;padding:0 16px 16px}
  #wvMovieDetails.wvmdTouch .wvmdEditorial{width:100%;padding-top:13px}
- #wvMovieDetails.wvmdTouch .wvmdBackdrop{position:relative;display:none;margin:0 -16px;width:auto;height:56.25vw;max-height:34vh}
- #wvMovieDetails.wvmdTouch .wvmdBackdrop.wvmdArtReady{display:block}
+ #wvMovieDetails.wvmdTouch .wvmdBackdrop{position:relative;display:block;margin:0 -16px;width:auto;height:56.25vw;max-height:34vh;background:#0d0a16}
+ #wvMovieDetails.wvmdTouch .wvmdBackdrop img{opacity:0;transition:opacity .3s ease}
+ #wvMovieDetails.wvmdTouch .wvmdBackdrop.wvmdArtReady img{opacity:1}
  #wvMovieDetails.wvmdTouch .wvmdBackdrop img{object-position:center 22%}
  #wvMovieDetails.wvmdTouch .wvmdBackdrop.wvmdPortraitArt img{object-fit:contain;object-position:center}
  #wvMovieDetails.wvmdTouch .wvmdBackdrop:after{
