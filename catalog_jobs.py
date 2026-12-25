@@ -3,6 +3,7 @@ from collections import OrderedDict
 import contextlib
 import copy
 import hashlib
+import hmac
 import json
 import logging
 import math
@@ -21,7 +22,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from urllib.parse import urljoin, urlsplit, urlunsplit
+from urllib.parse import urljoin, urlsplit, urlunsplit, unquote, parse_qsl
 
 import android_device_cloud as android_cloud
 from catalog_store import (CatalogStore, CatalogIntegrityError, CatalogReuseUnavailable, catalog_storage_error,
@@ -656,6 +657,7 @@ class CatalogJobs:
         self._guide_lock=threading.Lock();self._guide_pending={};self._guide_retry=OrderedDict()
         self._guide_warm_lock=threading.Lock();self._guide_warming={};self._guide_warm_recent=OrderedDict();self._guide_warm_attempts=OrderedDict()
         self._auto_refresh_lock=threading.Lock();self._auto_refresh_pending={};self._auto_refresh_recent=OrderedDict()
+        self._m3u_detail_lock=threading.Lock();self._m3u_detail_cache=OrderedDict();self._m3u_detail_pending={}
         self.direct=XtreamDirect(opener,account_opener=(lambda url:open_catalog(url,timeout=4,seconds=6))
                                  if opener is open_catalog else opener)
         self.direct.xmltv=self.xmltv
@@ -1240,6 +1242,131 @@ class CatalogJobs:
                     validate_url(source)
                     return source,'pending'
         return None
+
+    def m3u_vod_details(self,owner,revision,seq,item):
+        """Provider metadata only, for an exact authorized get.php VOD row.
+        No stream request, title scan, alternate DNS or user-supplied lookup.
+        """
+        from movie_details import artwork_detail_matches, lookup_title, known_year, normalize
+        kind=item.get('kind');props=item.get('_provider_metadata') or {}
+        if kind not in ('movie','series'):return {},()
+        explicit_series_id=str(props.get('series_id') or '')
+        if kind=='series' and not re.fullmatch(r'[0-9]{1,18}',explicit_series_id):return {},()
+        with self.store.connect() as db:
+            db.execute('BEGIN')
+            active=self._active(db,owner)
+            if not active or active['id']!=revision or active['mode']!='m3u':return {},()
+            row=db.execute('SELECT source FROM m3u_refresh_sources WHERE owner=? AND revision=?',(owner,revision)).fetchone()
+            if not row:return {},()
+            sealed=row[0]
+        try:
+            saved=self.vault.open(sealed,'m3u:'+owner+':'+revision)
+            # TS/HLS aliases are only a transport choice; metadata requests
+            # need the existing canonical Xtream config, not a stream probe.
+            parsed=urlsplit(saved);query=parse_qsl(parsed.query,keep_blank_values=True)
+            outputs=[v for k,v in query if k=='output']
+            if len(outputs)==1 and outputs[0] in ('ts','hls'):
+                alias='mpegts' if outputs[0]=='ts' else 'm3u8'
+                saved=urlunsplit((parsed.scheme,parsed.netloc,parsed.path,
+                    provider_query([(k,alias if k=='output' else v) for k,v in query]),parsed.fragment))
+            source=source_from_m3u(saved)
+            if not source:return {},()
+            private=tuple(source['auth'].values())
+            url=self.store.playback_url(owner,revision,seq)
+            if not url:return {},private
+            stream=urlsplit(url)
+            # Playback locator is used as evidence only. The request always
+            # uses the SAVED provider's player_api, never this media URL.
+            if (stream.username or stream.password or stream.query or stream.fragment
+                    or base_url(stream.scheme+'://'+stream.netloc)!=source['base']):return {},private
+            matched=re.fullmatch('/'+kind+r'/([^/]+)/([^/]+)/([0-9]{1,18})(?:\.[a-zA-Z0-9]{1,8})?',stream.path)
+            if not matched:return {},private
+            user,password,ident=matched.groups()
+            if not (hmac.compare_digest(unquote(user).encode(),source['auth']['username'].encode())
+                    and hmac.compare_digest(unquote(password).encode(),source['auth']['password'].encode())):return {},private
+        except (ValueError,TypeError,KeyError,UnicodeError):return {},()
+        detail_id=explicit_series_id if kind=='series' else ident
+        key=(owner,revision,seq,kind,detail_id)
+        now=time.monotonic()
+        with self._m3u_detail_lock:
+            old=self._m3u_detail_cache.pop(key,None)
+            if old:
+                self._m3u_detail_cache[key]=old
+                if old[0]>now:return dict(old[2]),private
+            stale=dict(old[2]) if old and old[1]>now else {}
+            pending=self._m3u_detail_pending.get(key)
+            if pending is None:
+                if len(self._m3u_detail_pending)>=2:return stale,private
+                self._m3u_detail_pending[key]=threading.Event()
+        if pending is not None:
+            if stale:return stale,private
+            pending.wait(2.5)
+            with self._m3u_detail_lock:
+                current=self._m3u_detail_cache.get(key)
+                return (dict(current[2]) if current and current[1]>time.monotonic() else {}),private
+        facts=None;conflict=False
+        try:
+            # Reuse the existing pinned-public-host, guarded redirect client
+            # with a small bounded response and short metadata-only deadline.
+            opener=(lambda url:open_catalog(url,timeout=1.4,seconds=2.5)) if self.opener is open_catalog else self.opener
+            action,param=('get_series_info','series_id') if kind=='series' else ('get_vod_info','vod_id')
+            _,response=self.direct._request(source,action,max_bytes=512*1024,opener=opener,
+                                            retain_raw=False,**{param:detail_id})
+            info=response.get('info') if isinstance(response,dict) else None
+            movie=response.get('series_data' if kind=='series' else 'movie_data') if isinstance(response,dict) else None
+            if not isinstance(info,dict):raise ValueError('Metadados indisponíveis')
+            movie=movie if isinstance(movie,dict) else {}
+            id_field='series_id' if kind=='series' else 'stream_id'
+            declared=movie.get(id_field,info.get(id_field))
+            identity={'kind':kind,'id':detail_id,'name':item.get('name'),'year':item.get('year'),
+                      '_provider_metadata':item.get('_provider_metadata')}
+            candidate=dict(info)
+            if movie.get('name') and not candidate.get('name'):candidate['name']=movie['name']
+            if declared is not None:candidate[id_field]=declared
+            # A known series ID must additionally contain the precise
+            # authorized episode in the returned membership. No inference
+            # from episode ID or a similar title, even if dates match.
+            member=True
+            if kind=='series':
+                episodes=response.get('episodes')
+                groups=episodes.values() if isinstance(episodes,dict) else ()
+                member=any(isinstance(ep,dict) and str(ep.get('id'))==ident
+                           for season in groups if isinstance(season,list) for ep in season)
+            declared_name=candidate.get('name') or candidate.get('title') or candidate.get('original_title')
+            # Require positive identity evidence in addition to the exact
+            # local stream binding; a contradictory ID/year/name is refused.
+            if (not member or (declared is not None and str(declared)!=detail_id)
+                    or (not declared and not lookup_title(declared_name,known_year(identity)))
+                    or not artwork_detail_matches(identity,candidate)):
+                conflict=True
+            else:
+                normalized=normalize({},info,private=private)
+                # Canonical real facts only. An encoded empty cast, blank
+                # synopsis or placeholder cannot replace a validated field.
+                fields=('overview','cast','directors','genres','year','release_date','rating','certification','runtime_minutes')
+                facts={('duration_minutes' if k=='runtime_minutes' else k):normalized[k]
+                       for k in fields if normalized.get(k) not in (None,'',[],{})}
+                if adult_metadata(info) or adult_metadata(movie):facts['adult']=True
+        except (ValueError,OSError,TypeError,KeyError,RuntimeError):
+            pass
+        finally:
+            with self._m3u_detail_lock:
+                if conflict:
+                    result={};stale_until=now+30
+                elif facts:
+                    # An incomplete/transient response must not erase the
+                    # last validated positive fields for this exact revision.
+                    result=dict(stale)
+                    for field,value in facts.items():
+                        if value not in (None,'',[],{}):result[field]=value
+                    stale_until=now+86400
+                else:
+                    result=stale;stale_until=old[1] if stale and old else now+30
+                self._m3u_detail_cache[key]=(now+(120 if facts and not conflict else 30),stale_until,result)
+                while len(self._m3u_detail_cache)>256:self._m3u_detail_cache.popitem(last=False)
+                event=self._m3u_detail_pending.pop(key,None)
+                if event:event.set()
+        return dict(result),private
 
     def direct_source(self,owner):
         with self.store.connect() as db:

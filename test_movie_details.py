@@ -359,3 +359,205 @@ class ActorFilmographyHttpTests(unittest.TestCase):
             self.assertNotIn('art.example.net',str(row))
             self.assertEqual(self.post(url,{**payload,'actor_name':'Stranger'})[0],404)
             tmdb.assert_called_once_with('Átora')
+
+
+class DetailsWithProviderCoverTests(unittest.TestCase):
+    setUp=fixture.ApiTests.setUp
+    tearDown=fixture.ApiTests.tearDown
+    post=fixture.ApiTests.post
+
+    def test_exact_metadata_enriches_a_real_provider_poster_without_replacing_it(self):
+        import io
+        _,device,_=self.post('/api/device/register',{})
+        with server.connect() as db:
+            db.execute('UPDATE devices SET expires=4000000000 WHERE code=?',(device['code'],))
+        manifest=b'''#EXTM3U
+#EXTINF:-1 group-title="ROMANCE" tvg-logo="https://covers.example.org/images/one.jpg",Fixture Holiday (2023) [L]
+https://provider.invalid/movie/1.mp4
+#EXTINF:-1 group-title="ROMANCE" tvg-logo="https://covers.example.org/images/two.jpg",Fixture Holiday (2019)
+https://provider.invalid/movie/2.mp4
+#EXTINF:-1 group-title="ROMANCE" tvg-logo="https://covers.example.org/images/three.jpg",Fixture Holiday
+https://provider.invalid/movie/3.mp4
+'''
+        revision=server.CATALOG_V3.store.import_stream(device['code'],io.BytesIO(manifest))['version']
+        meta=md.Metadata();seen=[]
+        def request(path,query,deadline):
+            seen.append(path)
+            if path=='search/movie':
+                return {'results':[{'id':23,'title':'Fixture Holiday','release_date':'2023-11-01'},
+                                   {'id':19,'title':'Fixture Holiday','release_date':'2019-11-01'}]}
+            if path=='movie/23':
+                return {'id':23,'title':'Fixture Holiday','release_date':'2023-11-01',
+                        'poster_path':'/public.jpg','overview':'Verified 2023 synopsis',
+                        'credits':{'cast':[{'id':23,'name':'Verified Actor'}]}}
+            if path=='movie/19':
+                return {'id':19,'title':'Fixture Holiday','release_date':'2019-11-01',
+                        'poster_path':'/different.jpg','overview':'Different production',
+                        'credits':{'cast':[{'id':19,'name':'Other Actor'}]}}
+            raise AssertionError(path)
+        payload={'token':device['token'],'version':revision}
+        with patch.object(server,'MOVIE_METADATA',meta),patch.object(meta,'_request',side_effect=request),patch.object(meta,'related_posters',return_value={}):
+            code,details,_=self.post('/api/device/movie/details',{**payload,'seq':1})
+            self.assertEqual(code,200,details)
+            self.assertEqual(details['overview'],'Verified 2023 synopsis')
+            self.assertEqual(details['cast'][0]['name'],'Verified Actor')
+            self.assertEqual(details['poster_source'],'playlist')
+            self.assertNotIn('/public.jpg',details['poster'])
+            code,other,_=self.post('/api/device/movie/details',{**payload,'seq':2})
+            self.assertEqual(code,200,other)
+            self.assertEqual(other['overview'],'Different production')
+            self.assertEqual(other['cast'][0]['name'],'Other Actor')
+            code,ambiguous,_=self.post('/api/device/movie/details',{**payload,'seq':3})
+            self.assertEqual(code,200,ambiguous)
+            self.assertEqual(ambiguous['overview'],'')
+            self.assertEqual(ambiguous['cast'],[])
+            self.assertEqual(ambiguous['poster_source'],'playlist')
+            before=seen.count('movie/23')
+            with patch.object(server.ARTWORK_THUMBS,'source_status',return_value=200):
+                self.post('/api/device/movie/details',{**payload,'seq':1,'artwork_only':True})
+            self.assertEqual(seen.count('movie/23'),before)
+            code,reopened,_=self.post('/api/device/movie/details',{**payload,'seq':1})
+            self.assertEqual(code,200,reopened)
+            self.assertEqual(reopened['overview'],details['overview'])
+            self.assertEqual(seen.count('movie/23'),before)
+
+    def test_encoded_empty_and_real_cast_never_produce_punctuation_cards(self):
+        for value in ('[]','[ ]','{}','[','["[","]","---"]',[],None):
+            self.assertEqual(md.normalize({'name':'Fixture','cast':value})['cast'],[])
+        cast=md.normalize({'name':'Fixture','cast':'[{"name":"Real Name","character":"Role"},"Second Name"]'})['cast']
+        self.assertEqual([p['name'] for p in cast],['Real Name','Second Name'])
+        self.assertEqual(cast[0]['character'],'Role')
+
+
+    def test_saved_m3u_exact_provider_metadata_cache_and_conflict(self):
+        import io,time
+        _,device,_=self.post('/api/device/register',{})
+        owner=device['code']
+        with server.connect() as db:
+            db.execute('UPDATE devices SET expires=4000000000 WHERE code=?',(owner,))
+        manifest=b'''#EXTM3U
+#EXTINF:-1 group-title="ROMANCE" tvg-logo="https://covers.example.org/images/one.jpg",Fixture Holiday (2023)
+https://provider.example.org:443/movie/fixtureUser/fixturePass/1868.mp4
+#EXTINF:-1 group-title="ROMANCE" tvg-logo="https://covers.example.org/images/two.jpg",Fixture Movie (2020)
+https://different.example.org/movie/fixtureUser/fixturePass/1869.mp4
+'''
+        catalog=server.CATALOG_V3
+        revision=catalog.store.import_stream(owner,io.BytesIO(manifest))['version']
+        saved='https://provider.example.org/get.php?username=fixtureUser&password=fixturePass&type=m3u_plus&output=ts'
+        with catalog.store.connect() as db:
+            db.execute('INSERT INTO m3u_refresh_sources VALUES (?,?,?)',(owner,revision,
+                catalog.vault.seal(saved,'m3u:'+owner+':'+revision)))
+        payload={'token':device['token'],'version':revision}
+        def expire():
+            with catalog._m3u_detail_lock:
+                key=next(iter(catalog._m3u_detail_cache))
+                _,stale,info=catalog._m3u_detail_cache[key]
+                catalog._m3u_detail_cache[key]=(time.monotonic()-1,stale,info)
+        seen=[]
+        result={'info':{'name':'Fixture Holiday','releasedate':'2023-11-01','plot':'Real stored provider synopsis',
+                        'cast':'Named Actor','cover_big':'https://invalid.example/foreign.jpg'},
+                'movie_data':{'stream_id':1868,'name':'Fixture Holiday (2023)'}}
+        def request(source,action,**params):
+            seen.append((source['base'],action,params['vod_id']))
+            self.assertEqual(params['max_bytes'],512*1024)
+            self.assertFalse(params['retain_raw'])
+            self.assertEqual(source['base'],'https://provider.example.org')
+            return None,result
+        with patch.object(catalog.direct,'_request',side_effect=request),patch.object(server.MOVIE_METADATA,'movie',return_value=None):
+            code,first,_=self.post('/api/device/movie/details',{**payload,'seq':1})
+            self.assertEqual(code,200,first)
+            self.assertEqual(first['overview'],'Real stored provider synopsis')
+            self.assertEqual(first['cast'][0]['name'],'Named Actor')
+            self.assertEqual(first['poster_source'],'playlist')
+            self.assertNotIn('foreign.jpg',str(first))
+            self.assertNotIn('fixturePass',str(first))
+            self.assertEqual(seen,[('https://provider.example.org','get_vod_info','1868')])
+            self.post('/api/device/movie/details',{**payload,'seq':1})
+            self.post('/api/device/movie/details',{**payload,'seq':2})
+            self.assertEqual(len(seen),1)
+            expire()
+            with patch.object(catalog.direct,'_request',side_effect=OSError('temporary')):
+                code,stale,_=self.post('/api/device/movie/details',{**payload,'seq':1})
+                self.assertEqual(code,200,stale);self.assertEqual(stale['overview'],first['overview'])
+                self.assertEqual(stale['cast'],first['cast'])
+            expire()
+            with patch.object(catalog.direct,'_request',return_value=(None,{'info':{'name':'Different title','plot':'Wrong synopsis','cast':'Wrong Actor'},'movie_data':{'stream_id':1868}})):
+                code,conflict,_=self.post('/api/device/movie/details',{**payload,'seq':1})
+                self.assertEqual(code,200,conflict);self.assertEqual(conflict['overview'],'')
+                self.assertEqual(conflict['cast'],[])
+
+
+    def test_series_provider_id_and_episode_membership_or_public_exact_fallback(self):
+        import io,time
+        _,device,_=self.post('/api/device/register',{})
+        owner=device['code']
+        with server.connect() as db:
+            db.execute('UPDATE devices SET expires=4000000000 WHERE code=?',(owner,))
+        manifest=b'''#EXTM3U
+#EXTINF:-1 group-title="Series" series-id="77" series-poster="https://covers.example.org/images/series.jpg",Fixture Series (2024) S01E01
+https://provider.example.org/series/fixtureUser/fixturePass/8761.mp4
+#EXTINF:-1 group-title="Series" series-poster="https://covers.example.org/images/other.jpg",Other Series (2022) S01E01
+https://provider.example.org/series/fixtureUser/fixturePass/8762.mp4
+'''
+        catalog=server.CATALOG_V3
+        revision=catalog.store.import_stream(owner,io.BytesIO(manifest))['version']
+        saved='https://provider.example.org/get.php?username=fixtureUser&password=fixturePass&type=m3u_plus&output=mpegts'
+        with catalog.store.connect() as db:
+            db.execute('INSERT INTO m3u_refresh_sources VALUES (?,?,?)',(owner,revision,
+                catalog.vault.seal(saved,'m3u:'+owner+':'+revision)))
+        payload={'token':device['token'],'version':revision}
+        seen=[]
+        def request(source,action,**params):
+            seen.append((source['base'],action,params['series_id']))
+            self.assertEqual(params['max_bytes'],512*1024)
+            return None,{'info':{'name':'Fixture Series','releaseDate':'2024-01-01','plot':'Verified series synopsis','cast':'Series Actor'},
+                         'episodes':{'1':[{'id':'8761'}]}}
+        def public(name,year):
+            if md.lookup_title(name,year)=='other series':
+                self.assertEqual(year,'2022')
+                return {'id':52,'name':'Other Series','first_air_date':'2022-01-01','overview':'Exact public synopsis',
+                        'credits':{'cast':[{'name':'Exact Public Actor'}]}}
+            return None
+        with patch.object(catalog.direct,'_request',side_effect=request),patch.object(server.MOVIE_METADATA,'series',side_effect=public):
+            status,series,_=self.post('/api/device/msx/series/details',{**payload,'seq':1})
+            self.assertEqual(status,200,series)
+            self.assertEqual(series['overview'],'Verified series synopsis')
+            self.assertEqual(series['cast'][0]['name'],'Series Actor')
+            self.assertEqual(series['poster_source'],'playlist')
+            self.assertEqual(seen,[('https://provider.example.org','get_series_info','77')])
+            status,second,_=self.post('/api/device/msx/series/details',{**payload,'seq':2})
+            self.assertEqual(status,200,second)
+            self.assertEqual(second['overview'],'Exact public synopsis')
+            self.assertEqual(second['cast'][0]['name'],'Exact Public Actor')
+            self.assertEqual(second['poster_source'],'playlist')
+            self.assertEqual(len(seen),1) # no guessing at episode ID 8762
+            with catalog._m3u_detail_lock:
+                key=next(iter(catalog._m3u_detail_cache));_,stale,info=catalog._m3u_detail_cache[key]
+                catalog._m3u_detail_cache[key]=(time.monotonic()-1,stale,info)
+            with patch.object(catalog.direct,'_request',return_value=(None,{'info':{'name':'Fixture Series','plot':'Wrong recording','cast':'Wrong Actor'},'episodes':{'1':[{'id':'9999'}]}})):
+                status,conflict,_=self.post('/api/device/msx/series/details',{**payload,'seq':1})
+                self.assertEqual(status,200,conflict)
+                self.assertEqual(conflict['overview'],'')
+                self.assertEqual(conflict['cast'],[])
+
+
+    def test_concurrent_exact_public_metadata_joins_instead_of_false_absence(self):
+        import threading,time
+        service=md.Metadata()
+        started=threading.Event();release=threading.Event()
+        calls=[];results=[]
+        def request(endpoint,query,deadline):
+            calls.append(endpoint)
+            if endpoint=='search/movie':
+                started.set()
+                if not release.wait(2):raise AssertionError('fixture release missing')
+                return {'results':[{'id':42,'title':'Exact Movie','release_date':'2024-01-01'}]}
+            return {'id':42,'title':'Exact Movie','overview':'Exact synopsis','credits':{'cast':[{'name':'Exact Actor'}]}}
+        with patch.object(service,'_request',side_effect=request):
+            def invoke():results.append(service.movie('Exact Movie','2024'))
+            first=threading.Thread(target=invoke);second=threading.Thread(target=invoke)
+            first.start();self.assertTrue(started.wait(1))
+            second.start();time.sleep(.08);release.set();first.join(3);second.join(3)
+        self.assertEqual(len(results),2)
+        self.assertTrue(all(result and result['overview']=='Exact synopsis' for result in results))
+        self.assertEqual(calls,['search/movie','movie/42'])

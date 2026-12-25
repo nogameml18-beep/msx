@@ -17891,6 +17891,16 @@ class Handler(BaseHTTPRequestHandler):
             return 200
 
         known=movie_meta.normalize(item,info,private=private)
+        # On a standard saved M3U get.php, the catalog's exact VOD locator
+        # may provide a metadata-only Xtream record even when M3U lacks facts.
+        # Never use it for artwork-only, title search or an unlicensed entry.
+        if not artwork_only and not legacy and published['mode']=='m3u' and not adult and (not known.get('overview') or not known.get('cast')):
+            info,private=catalog.m3u_vod_details(owner,revision,item['seq'],item)
+            if adult_metadata(info):
+                if policy.configured:self.parental_require(policy,True)
+                if family:return self.send(403,{'error':'Categoria protegida'})
+                adult=True
+            known=movie_meta.normalize(item,info,private=private)
         if adult and policy.enabled:
             status=verify_current()
             if status!=200:return self.send(status,{'error':messages[status]})
@@ -17969,7 +17979,11 @@ class Handler(BaseHTTPRequestHandler):
         if selected_backdrop and ARTWORK_THUMBS.cached_status(selected_backdrop) in (404,502):
             selected_backdrop,backdrop_state=select(backdrop_candidates,True,verify=True)
         lookup=MOVIE_METADATA.series if series else MOVIE_METADATA.movie
-        tmdb=lookup(use_name,known['year']) if use_name and poster_state=='none' and backdrop_state=='none' else None
+        # A valid list poster is authoritative artwork, not evidence that the
+        # synopsis/cast exist. Enrich missing real facts through the same
+        # exact, bounded public identity lookup; art priority stays separate.
+        needs_facts=not known.get('overview') or not known.get('cast')
+        tmdb=lookup(use_name,known['year']) if use_name and (needs_facts or poster_state==backdrop_state=='none') else None
         if series and tmdb:
             tmdb=dict(tmdb,title=tmdb.get('name'),original_title=tmdb.get('original_name'),
                       release_date=tmdb.get('first_air_date'))

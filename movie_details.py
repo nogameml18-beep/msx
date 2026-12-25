@@ -23,7 +23,7 @@ _IMAGE=re.compile(r'/[a-zA-Z0-9_-]{1,100}\.jpg')
 # This is a cache of public URLs, not the JPEG bodies (bounded in memory).
 _POSTER_DISK_BYTES = 8 * 1024 * 1024
 _POSTER_DISK_ENTRIES = 8192
-_EMPTY=frozenset(('-', '--', '—', 'n/a', 'null', 'none', 'undefined', 'sem título', 'sem sinopse', 'sem sinopse para este título.', 'sinopse não disponível.'))
+_EMPTY=frozenset(('-', '--', '—', 'n/a', 'null', 'none', 'undefined', 'sem título', 'sem sinopse', 'sem sinopse para este título.', 'sinopse não disponível.','[]','{}','sinopse não disponibilizada nesta lista.','sinopse não disponibilizada nesta lista'))
 _SENSITIVE=re.compile(r'://|\b(?:token|password|username|api[_-]?key)\s*=',re.I)
 
 
@@ -38,10 +38,29 @@ def text(value,limit=240,private=()):
     return value[:limit]
 
 
+def structured_list(value):
+    """Accept real JSON arrays, including encoded arrays, or legacy flat names.
+    A malformed array/object is not a person name and must not become one.
+    """
+    if isinstance(value,str):
+        candidate=value.strip()
+        if not candidate:return []
+        if candidate.startswith(('[','{')):
+            if len(candidate)>65536:return []
+            try:value=json.loads(candidate)
+            except (ValueError,TypeError):return []
+        else:value=re.split(r'\s*[,;|]\s*',candidate)
+    return value if isinstance(value,list) else []
+
+
+def person_name(value,private=()):
+    label=text(value,100,private)
+    return label if any(c.isalpha() for c in label) else ''
+
+
 def string_list(value,private=(),limit=16):
-    if isinstance(value,str):value=re.split(r'\s*[,;|]\s*',value)
-    if not isinstance(value,list):return []
-    return list(dict.fromkeys(filter(None,(text(row.get('name') if isinstance(row,dict) else row,100,private)
+    value=structured_list(value)
+    return list(dict.fromkeys(filter(None,(person_name(row.get('name') if isinstance(row,dict) else row,private)
                                            for row in value[:limit]))))
 
 
@@ -340,15 +359,14 @@ def normalize(item,info=None,tmdb=None,*,private=()):
     public_cast=[dict(name=name,character=clean(person.get('character'),120),photo=image(person.get('profile_path'),'w185'),
                       **({'id': ident,'tmdb_person_id': ident}
                          if (ident:=number(person.get('id'),1,10**12,True)) else {}))
-                 for person in rows(credits.get('cast'),24) if (name:=clean(person.get('name'),100))]
+                 for person in rows(credits.get('cast'),24) if (name:=person_name(person.get('name'),private))]
 
     def cast_of(raw):
-        if isinstance(raw,str):raw=string_list(raw,private,24)
-        if not isinstance(raw,list):return []
+        raw=structured_list(raw)
         cast=[]
         for person in raw[:24]:
             if not isinstance(person,dict):person={'name':person}
-            name=clean(person.get('name'),100)
+            name=person_name(person.get('name'),private)
             if name:
                 cast.append(dict(name=name,character=clean(person.get('character'),120),
                                  photo=allowed_art(person.get('photo') or person.get('profile_url'))))
@@ -411,6 +429,7 @@ class Metadata:
         self.lock=threading.Lock()
         self.slots=threading.BoundedSemaphore(4)
         self.pending=set()
+        self.pending_events={}
         self.poster_batch=threading.BoundedSemaphore(1)
 
     def _request(self,endpoint,query,deadline):
@@ -434,15 +453,29 @@ class Metadata:
                 payload.extend(chunk)
         return None
 
-    def _query(self,key,work):
+    def _query(self,key,work,*,join_pending=False,positive_ttl=None):
         now=self.clock()
+        event=None
         with self.lock:
             old=self.cache.pop(key,None)
             if old and old[0]>now:
                 self.cache[key]=old
                 return old[1]
-            if key in self.pending or not self.slots.acquire(blocking=False):return None
-            self.pending.add(key)
+            if key in self.pending:
+                if not join_pending:return None
+                event=self.pending_events.get(key)
+                if event is None:return None
+            elif not self.slots.acquire(blocking=False):return None
+            else:
+                self.pending.add(key)
+                self.pending_events[key]=threading.Event()
+        if event is not None:
+            # A visible details request may share the already bounded lookup
+            # for the same exact identity rather than return a false absence.
+            event.wait(2.6)
+            with self.lock:
+                result=self.cache.get(key)
+                return result[1] if result and result[0]>self.clock() else None
         result=None
         try:
             result=work(now+2.6)
@@ -452,9 +485,18 @@ class Metadata:
             with self.lock:
                 self.pending.discard(key)
                 self.slots.release()
-                self.cache[key]=(self.clock()+(21600 if result is not None else 120),result)
+                ttl=120 if result is None else positive_ttl(result) if positive_ttl else 21600
+                self.cache[key]=(self.clock()+ttl,result)
+                finished=self.pending_events.pop(key,None)
+                if finished:finished.set()
                 while len(self.cache)>self.capacity:self.cache.popitem(last=False)
         return result
+
+    @staticmethod
+    def _details_ttl(result):
+        credits=result.get('credits')
+        # Search-only partial metadata or missing facts should retry sooner.
+        return 21600 if result.get('overview') and isinstance(credits,dict) and credits.get('cast') else 120
 
     def _exact_movie(self,query,year,deadline):
         doc=self._request('search/movie',{'query':query,'include_adult':'false',**({'year':year} if year else {})},deadline)
@@ -477,7 +519,7 @@ class Metadata:
             detail=self._request('movie/'+str(ident),{'append_to_response':'credits,release_dates'},deadline)
             if detail and detail.get('id')==ident and detail.get('adult') is not True:return detail
             return candidate
-        return self._query(('movie',query,year),fetch)
+        return self._query(('movie',query,year),fetch,join_pending=True,positive_ttl=self._details_ttl)
 
     def series(self,title,year):
         year=known_year({'name':title,'year':year})
@@ -498,7 +540,7 @@ class Metadata:
             detail=self._request('tv/'+str(ident),{'append_to_response':'credits,content_ratings'},deadline)
             if detail and detail.get('id')==ident and detail.get('adult') is not True:return detail
             return candidate
-        return self._query(('series',query,year),fetch)
+        return self._query(('series',query,year),fetch,join_pending=True,positive_ttl=self._details_ttl)
 
     def hero_art(self,title,year,*,series=False):
         """Search-only, unambiguous public artwork, using the shared lookup budget."""
