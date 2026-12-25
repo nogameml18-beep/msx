@@ -5,6 +5,8 @@ painel, para os tutoriais não divergirem. Só entram rotas já existentes do
 WhoVision; nenhum link ou função é inventado aqui.
 """
 from html import escape
+import re
+import unicodedata
 
 
 HELP_CSS = r"""
@@ -80,6 +82,9 @@ HELP_SCRIPT = r"""
    });
    if(empty)empty.hidden=visible!==0;
   }
+  var initialQuery='',initialTutorial='';
+  try{var params=new URLSearchParams(window.location.search);initialQuery=params.get('busca')||params.get('q')||'';initialTutorial=params.get('tutorial')||''}catch(e){}
+  if(search&&initialQuery)search.value=initialQuery;
   if(search)search.addEventListener('input',apply);
   filters.forEach(function(button){button.addEventListener('click',function(){
    category=button.dataset.helpFilter;
@@ -92,12 +97,19 @@ HELP_SCRIPT = r"""
    });
   });
   apply();
+  if(initialTutorial){var target=cards.find(function(card){return card.dataset.helpId===initialTutorial});if(target){target.open=true;target.scrollIntoView({block:'center'})}}else if(initialQuery){var first=cards.find(function(card){return !card.hidden});if(first)first.open=true}
  });
  }
  window.wvBindHelp=bindHelp;
  bindHelp(document);
 })();
 """
+
+
+def _slug(value):
+    normalized = unicodedata.normalize("NFKD", value)
+    ascii_value = normalized.encode("ascii", "ignore").decode("ascii").lower()
+    return re.sub(r"[^a-z0-9]+", "-", ascii_value).strip("-")
 
 
 def _card(category, icon, title, summary, steps, links=(), note=""):
@@ -111,7 +123,7 @@ def _card(category, icon, title, summary, steps, links=(), note=""):
     note_html = f"<p>{escape(note)}</p>" if note else ""
     search = escape(f"{category} {title} {summary}", quote=True)
     return (
-        f'<details class="wvHelpCard" data-help-card data-category="{escape(category, quote=True)}" '
+        f'<details class="wvHelpCard" data-help-card data-help-id="{_slug(title)}" data-category="{escape(category, quote=True)}" '
         f'data-search="{search}"><summary><span class="wvHelpIcon" aria-hidden="true">{escape(icon)}</span>'
         f'<span class="wvHelpCardTitle"><strong>{escape(title)}</strong><span>{escape(summary)}</span></span>'
         '<span class="wvHelpChevron" aria-hidden="true">+</span></summary>'

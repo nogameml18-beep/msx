@@ -25,7 +25,7 @@ class HelpBrowserTests(unittest.TestCase):
                     errors = []
                     page.on("pageerror", lambda error: errors.append(str(error)))
                     page.set_content(host_routing.landing_html("panel"))
-                    expect(page.get_by_role("link", name="Ajudas e Links")).to_be_visible()
+                    expect(page.get_by_role("link", name="Ajudas e Links", exact=True).first).to_be_visible()
                     self.assert_no_horizontal_overflow(page)
 
                     page.set_content(help_page.help_html(

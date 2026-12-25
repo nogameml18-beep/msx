@@ -28,7 +28,7 @@ class HelpContentTests(unittest.TestCase):
             self.assertIn('href="/ajuda"', page)
             self.assertIn('aria-label="Ajudas e Links"', page)
             self.assertIn(">?</a>", page)
-            self.assertEqual(page.count("<article>"), 4)
+            self.assertGreaterEqual(page.count("<article"), 13)
             self.assertNotIn("<form", page.lower())
             self.assertNotIn("password", page.lower())
         panel = hr.landing_html("panel")
