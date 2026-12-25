@@ -67,3 +67,65 @@ def adult_metadata(row):
         if any(_explicit_flag(source.get(key)) for key in _FLAG_KEYS):return True
         if any(_explicit_age(source.get(key)) for key in _AGE_KEYS):return True
     return False
+
+# Generic provider warning-cover labels are artwork, not title classifications.
+# A title such as Sex Education is not an adult-content decision; only the
+# *entire basename* of a known generic warning is rejected.
+_GENERIC_ADULT_ART=re.compile(
+    r'(?:sex|xxx+|porn(?:o|ography)?|adult(?:o|a)?|18\s*\+|\+\s*18|18[-_ ]?(?:plus|anos)|adult[-_ ]?(?:only|content))'
+    r'(?:[-_ ]?(?:poster|cover|logo|warning|image|placeholder))?(?:[-_ ]?[0-9]{1,3})?', re.I)
+
+def generic_adult_art(value):
+    from urllib.parse import unquote, urlsplit
+    if not isinstance(value,str):return False
+    try:
+        basename=unquote(urlsplit(value).path.rsplit('/',1)[-1])
+        stem=basename.rsplit('.',1)[0] if '.' in basename else basename
+        return bool(_GENERIC_ADULT_ART.fullmatch(stem.strip()))
+    except ValueError:return False
+
+
+def artwork_fingerprint(value):
+    """Identity of one artwork resource, never the credentials themselves.
+    HTTP and HTTPS delivery of the same URL share one identity; retain path
+    and query exactly because they may select different image resources.
+    The caller always scopes this digest to one catalogue storage revision.
+    """
+    import hashlib
+    from urllib.parse import urlsplit
+    if not isinstance(value,str) or not value:return None
+    try:
+        uri=urlsplit(value)
+        if uri.scheme not in ('http','https') or not uri.hostname or uri.username or uri.password:return None
+        authority=uri.hostname.lower()+(':'+str(uri.port) if uri.port not in (None,80,443) else '')
+        return hashlib.sha256((authority+uri.path+'?'+uri.query).encode()).digest()
+    except (ValueError,UnicodeError):return None
+
+
+ARTWORK_FIELDS=frozenset((
+    'logo','_relay_logo','tvg-logo','stream_icon','cover','poster','cover_big','movie_image',
+    'series_poster','backdrop','_relay_backdrop','series_backdrop','backdrop_path','backdrops',
+    'fanart','thumb','poster_url','poster_thumb','backdrop_thumb','backdrop_url',
+    'snapshot_logo','snapshot_backdrop','tmdb_poster','tmdb_backdrop','_provider_posters',
+))
+
+def artwork_values(row):
+    """Only known image aliases and trusted nested metadata objects."""
+    if not isinstance(row,dict):return
+    for name,value in row.items():
+        if name in ARTWORK_FIELDS:
+            for candidate in value if isinstance(value,list) else [value]:
+                if isinstance(candidate,str) and candidate:yield candidate
+        elif name in ('_provider_metadata','snapshot'):
+            yield from artwork_values(value)
+
+
+def scrub_artwork(row,rejected):
+    """Remove unsafe aliases without mutating unrelated metadata fields."""
+    if not isinstance(row,dict):return
+    for name,value in list(row.items()):
+        if name in ARTWORK_FIELDS:
+            if isinstance(value,list):row[name]=[x for x in value if not rejected(x)]
+            elif rejected(value):row[name]=''
+        elif name in ('_provider_metadata','snapshot') and isinstance(value,dict):
+            scrub_artwork(value,rejected)

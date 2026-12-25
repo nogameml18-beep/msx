@@ -13,9 +13,10 @@ from contextlib import contextmanager, suppress
 from functools import lru_cache
 from urllib.parse import parse_qsl, urljoin, urlsplit
 from provider_http_profiles import provider_query
-from parental_categories import adult_category, adult_metadata
+from parental_categories import (adult_category, adult_metadata, generic_adult_art,
+    artwork_fingerprint, artwork_values, scrub_artwork)
 from catalog_limits import MAX_SEQUENCE, budget, check_limit, log_limit
-from movie_details import actor_name, episode_metadata, episode_variant_priority, known_year, series_group_identity, text as safe_metadata_text
+from movie_details import actor_name, episode_metadata, episode_variant_priority, known_year, series_group_identity, lookup_title, text as safe_metadata_text
 
 MAX_ITEMS = budget('MAX_ITEMS')
 MAX_BYTES = budget('M3U_MAX_BYTES')
@@ -602,6 +603,14 @@ class CatalogStore:
                 CREATE TABLE IF NOT EXISTS catalog_series_ready (
                     version INTEGER PRIMARY KEY REFERENCES catalog_versions(storage_id) ON DELETE CASCADE
                 ) WITHOUT ROWID;
+                CREATE TABLE IF NOT EXISTS catalog_adult_artwork (
+                    version INTEGER NOT NULL REFERENCES catalog_versions(storage_id) ON DELETE CASCADE,
+                    fingerprint BLOB NOT NULL,
+                    PRIMARY KEY(version,fingerprint)
+                ) WITHOUT ROWID;
+                CREATE TABLE IF NOT EXISTS catalog_artwork_ready (
+                    version INTEGER PRIMARY KEY REFERENCES catalog_versions(storage_id) ON DELETE CASCADE
+                ) WITHOUT ROWID;
                 CREATE INDEX IF NOT EXISTS cat_kind ON catalog_items(version,kind,seq);
                 CREATE INDEX IF NOT EXISTS cat_group ON catalog_items(version,kind,category,seq);
                 CREATE INDEX IF NOT EXISTS cat_meta ON catalog_items(meta_id,version,seq);
@@ -682,10 +691,66 @@ class CatalogStore:
             identity='seq:'+str(seq)
         return _COMPACT_JSON([identity,title or name,year or '',season,episode])
 
+    @staticmethod
+    def _build_artwork_guard(db,version):
+        """Index artwork from explicitly adult entries in this exact revision.
+        Only digests of known image fields are retained; never import imagery,
+        move playback IDs, or consult other lists. One bounded streaming pass,
+        then indexed membership checks for ordinary catalogue windows.
+        """
+        if db.execute('SELECT 1 FROM catalog_artwork_ready WHERE version=?',(version,)).fetchone():return
+        db.execute('DELETE FROM catalog_adult_artwork WHERE version=?',(version,))
+        batch=[]
+        for raw in db.execute("""SELECT m.logo,i.private_logo,p.info FROM catalog_items i
+            JOIN shared_metadata m ON m.id=i.meta_id
+            LEFT JOIN catalog_provider_metadata p ON p.version=i.version AND p.seq=i.seq
+            WHERE i.version=? AND (wv_adult_category(i.category) OR wv_adult_metadata(p.info))""",(version,)):
+            source={'logo':raw['logo'],'_relay_logo':raw['private_logo'],
+                    '_provider_metadata':json.loads(raw['info']) if raw['info'] else {}}
+            for url in artwork_values(source):
+                fingerprint=artwork_fingerprint(url)
+                if fingerprint is not None:batch.append((version,fingerprint))
+                if len(batch)>=1000:
+                    db.executemany('INSERT OR IGNORE INTO catalog_adult_artwork VALUES (?,?)',batch)
+                    batch=[]
+        if batch:db.executemany('INSERT OR IGNORE INTO catalog_adult_artwork VALUES (?,?)',batch)
+        # Existing lists are repaired once without changing public revision or
+        # membership. Any old grouped card may carry a warned-about cover.
+        db.execute('DELETE FROM catalog_series_cards WHERE version=?',(version,))
+        db.execute('DELETE FROM catalog_series_ready WHERE version=?',(version,))
+        db.execute('INSERT INTO catalog_artwork_ready VALUES (?)',(version,))
+
+    def _ensure_artwork_guard(self,db,owner):
+        active=self._active(db,owner)
+        if not active or db.execute('SELECT 1 FROM catalog_artwork_ready WHERE version=?',(active['storage_id'],)).fetchone():return
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            active=self._active(db,owner)
+            if active:self._build_artwork_guard(db,active['storage_id'])
+
+    @staticmethod
+    def _scrub_artwork_rows(db,storage,rows):
+        """Never expose art shared with adult entries on unrelated VOD rows."""
+        family=[r for r in rows if r.get('kind') in ('movie','series','episode') and not
+                (r.get('adult') or adult_category(r.get('category_name') or r.get('category','')) or
+                 adult_metadata(r) or adult_metadata(r.get('_provider_metadata')))]
+        keys=list(dict.fromkeys(f for row in family for url in artwork_values(row)
+                                if (f:=artwork_fingerprint(url)) is not None))
+        quarantined=set()
+        for start in range(0,len(keys),400):
+            group=keys[start:start+400]
+            marks=','.join('?' for _ in group)
+            quarantined.update(r[0] for r in db.execute(
+                'SELECT fingerprint FROM catalog_adult_artwork WHERE version=? AND fingerprint IN ('+marks+')',
+                (storage,*group)))
+        for row in family:
+            scrub_artwork(row,lambda url:generic_adult_art(url) or artwork_fingerprint(url) in quarantined)
+
     @classmethod
     def _build_series_cards(cls,db,version):
         # Derived browsing index, never a replacement for playback membership.
         # Build in SQLite once, not in Python RAM or on every request.
+        cls._build_artwork_guard(db,version)
         if db.execute('SELECT 1 FROM catalog_series_ready WHERE version=?',(version,)).fetchone():return
         db.create_function('wv_series_fields',3,cls._series_fields,deterministic=True)
         db.execute('''WITH
@@ -710,13 +775,30 @@ class CatalogStore:
                   json_extract(grouping,'$[3]') AS season,json_extract(grouping,'$[4]') AS episode,
                   logo,COALESCE(json_extract(info,'$.series_poster'),'') AS explicit_logo,
                   COALESCE(json_extract(info,'$.series_backdrop'),'') AS explicit_backdrop,
-                  COALESCE(json_extract(info,'$.backdrop'),'') AS backdrop
+                  COALESCE(json_extract(info,'$.backdrop'),'') AS backdrop,
+                  (wv_adult_category(category) OR wv_adult_metadata(info)) AS adult
                 FROM source
+            ),
+            cleaned AS MATERIALIZED (
+                SELECT seq,category,identity,title,year,season,episode,adult,
+                    CASE WHEN wv_generic_adult_art(logo) OR (NOT adult AND EXISTS(
+                        SELECT 1 FROM catalog_adult_artwork bad WHERE bad.version=?1
+                        AND bad.fingerprint=wv_artwork_fingerprint(logo))) THEN '' ELSE logo END AS logo,
+                    CASE WHEN wv_generic_adult_art(explicit_logo) OR (NOT adult AND EXISTS(
+                        SELECT 1 FROM catalog_adult_artwork bad WHERE bad.version=?1
+                        AND bad.fingerprint=wv_artwork_fingerprint(explicit_logo))) THEN '' ELSE explicit_logo END AS explicit_logo,
+                    CASE WHEN wv_generic_adult_art(explicit_backdrop) OR (NOT adult AND EXISTS(
+                        SELECT 1 FROM catalog_adult_artwork bad WHERE bad.version=?1
+                        AND bad.fingerprint=wv_artwork_fingerprint(explicit_backdrop))) THEN '' ELSE explicit_backdrop END AS explicit_backdrop,
+                    CASE WHEN wv_generic_adult_art(backdrop) OR (NOT adult AND EXISTS(
+                        SELECT 1 FROM catalog_adult_artwork bad WHERE bad.version=?1
+                        AND bad.fingerprint=wv_artwork_fingerprint(backdrop))) THEN '' ELSE backdrop END AS backdrop
+                FROM members
             ),
             groups AS (
                 SELECT category,identity,MIN(seq) AS seq,
                   MIN(NULLIF(explicit_backdrop,'')) AS explicit_backdrop
-                FROM members GROUP BY category,identity
+                FROM cleaned GROUP BY category,identity
             ),
             -- The group poster is the artwork the list itself repeats for
             -- the series: explicit series cover first, then the logo shared
@@ -728,7 +810,7 @@ class CatalogStore:
                     SELECT category,identity,explicit_logo,
                       ROW_NUMBER() OVER (PARTITION BY category,identity
                         ORDER BY COUNT(*) DESC,MIN(seq)) AS rn
-                    FROM members WHERE explicit_logo<>''
+                    FROM cleaned WHERE explicit_logo<>''
                     GROUP BY category,identity,explicit_logo
                 ) WHERE rn=1
             ),
@@ -737,7 +819,7 @@ class CatalogStore:
                     SELECT category,identity,logo,
                       ROW_NUMBER() OVER (PARTITION BY category,identity
                         ORDER BY COUNT(DISTINCT season||':'||episode) DESC,MIN(seq)) AS rn
-                    FROM members WHERE logo<>''
+                    FROM cleaned WHERE logo<>''
                       AND season IS NOT NULL AND episode IS NOT NULL
                     GROUP BY category,identity,logo
                     HAVING COUNT(DISTINCT season||':'||episode)>1
@@ -747,17 +829,34 @@ class CatalogStore:
             SELECT ?,g.seq,g.category,g.identity,m.title,m.year,
                 COALESCE(e.logo,r.logo,CASE WHEN m.season IS NULL AND m.episode IS NULL THEN m.logo END,''),
                 COALESCE(g.explicit_backdrop,CASE WHEN m.season IS NULL AND m.episode IS NULL THEN m.backdrop END,'')
-            FROM groups g JOIN members m ON m.seq=g.seq
+            FROM groups g JOIN cleaned m ON m.seq=g.seq
             LEFT JOIN explicit e ON e.category=g.category AND e.identity=g.identity
             LEFT JOIN repeated r ON r.category=g.category AND r.identity=g.identity
         ''',(version,version))
+        # A missing/bad poster may reuse a single, independently indexed
+        # language/quality variant of the same exact known-year title. Never
+        # guess across unknown years, anime/live action, bonus content or
+        # conflicting candidate images; no change to series/episode grouping.
+        db.execute("""WITH unique_art AS MATERIALIZED (
+            SELECT wv_art_title(title,year) AS name,year,MIN(poster) AS poster
+            FROM catalog_series_cards c
+            WHERE version=?1 AND year<>'' AND poster<>''
+              AND NOT wv_adult_category(category) AND """+_family_metadata('c')+"""
+            GROUP BY wv_art_title(title,year),year HAVING COUNT(DISTINCT poster)=1 AND name<>''
+        )
+        UPDATE catalog_series_cards AS c SET poster=COALESCE((
+            SELECT a.poster FROM unique_art a WHERE a.name=wv_art_title(c.title,c.year) AND a.year=c.year
+        ),'')
+        WHERE c.version=?1 AND c.poster='' AND c.year<>'' AND NOT wv_adult_category(c.category)
+            AND """+_family_metadata('c'),(version,))
         db.execute('INSERT INTO catalog_series_ready(version) VALUES (?)',(version,))
 
     def _ensure_series_cards(self,db,owner):
         active=self._active(db,owner)
         if not active:return
         version=active['storage_id']
-        if db.execute('SELECT 1 FROM catalog_series_ready WHERE version=?',(version,)).fetchone():return
+        if (db.execute('SELECT 1 FROM catalog_series_ready WHERE version=?',(version,)).fetchone()
+                and db.execute('SELECT 1 FROM catalog_artwork_ready WHERE version=?',(version,)).fetchone()):return
         # Existing snapshots are repaired once without changing the public
         # revision or playback IDs. Serialize concurrent first readers.
         with db:
@@ -788,6 +887,9 @@ class CatalogStore:
             db.create_function('wv_live_media_format',1,self._live_media_format,deterministic=True)
             db.create_function('wv_adult_category',1,adult_category,deterministic=True)
             db.create_function('wv_adult_metadata',1,_adult_meta_json,deterministic=True)
+            db.create_function('wv_artwork_fingerprint',1,artwork_fingerprint,deterministic=True)
+            db.create_function('wv_generic_adult_art',1,generic_adult_art,deterministic=True)
+            db.create_function('wv_art_title',2,lookup_title,deterministic=True)
             db.create_function('wv_series_public_key',2,lambda version,identity: hashlib.sha256((str(version)+'|'+identity).encode()).hexdigest() if identity else None,deterministic=True)
             db.execute('PRAGMA foreign_keys=ON')
             db.execute('PRAGMA cache_size=-8192')
@@ -1096,9 +1198,10 @@ class CatalogStore:
             raise
     def _page(self,owner,*,kind=None,category=None,query=None,after=0,limit=60,version=None,home_metadata=False,parental_filter=False,has_art=False,relay_art=False,include_relay_art=False,cat_key=None,group_series=False):
         with self.connect() as db:
-            if query:self._search_deadline(db)
             self._reindex_if_needed(db,owner)
             if group_series and kind in (None,'series'):self._ensure_series_cards(db,owner)
+            elif kind!='live':self._ensure_artwork_guard(db,owner)
+            if query:self._search_deadline(db)
             db.execute('BEGIN')
             a=self._active(db,owner)
             if not a:return {'version':None,'items':[],'next':None}
@@ -1156,6 +1259,7 @@ class CatalogStore:
             for row in rows:
                 adult=adult_category(row['category']) or adult_metadata(self._provider_metadata(db,a['storage_id'],row['seq']))
                 if adult or parental_filter:row['adult']=adult
+            self._scrub_artwork_rows(db,a['storage_id'],rows)
             return {'version':v,'items':rows[:limit],'next':rows[limit-1]['seq'] if len(rows)>limit else None}
     def live_station_page(self,owner,version,*,category=None,cat_key=None,after=0,limit=36,
                           parental_filter=False,include_relay_art=False):
@@ -1221,10 +1325,11 @@ class CatalogStore:
             matched=year_pattern.search(name or '')
             return matched[1] if matched else None
         with self.connect() as db:
-            if query:self._search_deadline(db)
             db.create_function('wv_vod_year',1,year,deterministic=True)
             self._reindex_if_needed(db,owner)
             if kind=='series':self._ensure_series_cards(db,owner)
+            else:self._ensure_artwork_guard(db,owner)
+            if query:self._search_deadline(db)
             db.execute('BEGIN')
             current=self._active(db,owner)
             if not current or current['id']!=version:raise ValueError('Lista alterada; atualize o catálogo')
@@ -1318,6 +1423,7 @@ class CatalogStore:
             for row in rows:
                 adult=adult_category(row['category']) or adult_metadata(self._provider_metadata(db,storage,row['seq']))
                 if adult or parental_filter:row['adult']=adult
+            self._scrub_artwork_rows(db,storage,rows)
             if parental_filter:
                 for group in groups:
                     if not group.get('adult') and (restricted or group['id']!=category):group['count']=max(0,group['count']-adult_counts.get((kind,group['id']),0))
@@ -1379,6 +1485,7 @@ class CatalogStore:
         """Read the current catalog membership and its private provider fields."""
         with self.connect() as db:
             if kind=='series':self._ensure_series_cards(db,owner)
+            elif kind!='live':self._ensure_artwork_guard(db,owner)
             db.execute('BEGIN')
             active=self._active(db,owner)
             if not active or active['id']!=revision:return None
@@ -1402,6 +1509,8 @@ class CatalogStore:
                 item['_provider_metadata']={'series_title':item['name'],'year':year}
                 if card and card['backdrop']:item['_provider_metadata']['backdrop']=card['backdrop']
                 if card and card['poster']:item['_provider_metadata']['series_poster']=card['poster']
+                if adult_metadata(fields):item['adult']=True
+            self._scrub_artwork_rows(db,storage,[item])
             return item
 
     def series_episodes(self,owner,revision,seq,*,parental_filter=True,relay_art=False):
@@ -1409,6 +1518,7 @@ class CatalogStore:
         if type(seq) is not int or not 1 <= seq <= MAX_SEQUENCE:
             return None
         with self.connect() as db:
+            if relay_art:self._ensure_artwork_guard(db,owner)
             db.execute('BEGIN')
             active=self._active(db,owner)
             if not active or active['id']!=revision:return None
@@ -1473,11 +1583,14 @@ class CatalogStore:
                         episode['_relay_logo']=row['private_logo'] or row['logo']
                         episode['_provider_metadata']=fields_for(row)
                     picks[slot]=(score,episode)
-            return [picks[slot][1] for slot in sorted(picks)]
+            result=[picks[slot][1] for slot in sorted(picks)]
+            if relay_art:self._scrub_artwork_rows(db,storage,result)
+            return result
 
     def movie_metadata(self,owner,revision,seq,*,parental_filter=False,actor_artwork=False):
         """A bounded local candidate window, without playback URLs or credentials."""
         with self.connect() as db:
+            self._ensure_artwork_guard(db,owner)
             db.execute('BEGIN')
             active=self._active(db,owner)
             if not active or active['id']!=revision:return None,[]
@@ -1505,12 +1618,14 @@ class CatalogStore:
                             (storage,*sequences)):
                         if value['posters']:
                             known[value['seq']]['_provider_posters']=json.loads(value['posters'])
+            self._scrub_artwork_rows(db,storage,[item,*known.values()])
             return item,list(known.values())
 
     def movie_actor_candidates(self,owner,revision,match,*,timeout=.75,limit=72):
         """Check the active catalogue, not the short related-title window."""
         found=[]
         with self.connect() as db:
+            self._ensure_artwork_guard(db,owner)
             db.execute('BEGIN')
             active=self._active(db,owner)
             if not active or active['id']!=revision:return found,False
@@ -1535,11 +1650,12 @@ class CatalogStore:
                 return found,False
             finally:
                 db.set_progress_handler(None,0)
+                self._scrub_artwork_rows(db,active['storage_id'],found)
 
     def parental_item(self,owner,version,seq):
         item=self.item_metadata(owner,version,seq)
         if not item:raise ValueError('Conteúdo não encontrado')
-        return adult_category(item['category']) or adult_metadata(item.get('_provider_metadata',{}))
+        return bool(item.get('adult')) or adult_category(item['category']) or adult_metadata(item.get('_provider_metadata',{}))
 
     def playback_item(self,owner,version,seq):
         with self.connect() as db:

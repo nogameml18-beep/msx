@@ -20,6 +20,7 @@ import time
 from urllib.parse import parse_qsl, quote, unquote, urljoin, urlsplit, urlunsplit
 
 from home_snapshot import public_art
+from parental_categories import generic_adult_art
 from tv_media_relay import public_addresses, public_addresses_list
 import provider_http_profiles as http_profiles
 from media_delivery import EGRESS, thumbnail_enabled, direct_artwork
@@ -993,7 +994,7 @@ def playlist_candidates(item,info=None,*,backdrop=False):
                 if not isinstance(value,str) or not value.strip() or value in out:continue
                 try:filename=unquote(urlsplit(value).path).rsplit('/',1)[-1]
                 except ValueError:continue
-                if _PLACEHOLDER.fullmatch(filename):continue
+                if _PLACEHOLDER.fullmatch(filename) or generic_adult_art(value):continue
                 out.append(value)
                 if len(out)>=4:return out
     return out
@@ -1001,6 +1002,7 @@ def playlist_candidates(item,info=None,*,backdrop=False):
 
 def playlist_art_available(cache,candidates,scope,*,credentials=(),backdrop=False,series_poster=False,movie_poster=False):
     for raw in candidates[:4]:
+        if generic_adult_art(raw):continue
         direct=direct_artwork(raw,credentials,backdrop=backdrop)
         target=provider_url(raw,credentials,tmdb=True) or (provider_url(direct,credentials,tmdb=True) if direct else None)
         if cache.source_status(target,scope,backdrop=backdrop,series_poster=series_poster,movie_poster=movie_poster)==200:return True
@@ -1020,6 +1022,7 @@ def select_playlist_art(cache,candidates,scope,*,credentials=(),backdrop=False,v
     start=time.monotonic()
     choices=[]
     for raw in candidates[:4]:
+        if generic_adult_art(raw):continue
         direct=direct_artwork(raw,credentials,backdrop=backdrop)
         target=provider_url(raw,credentials,tmdb=True)
         if not target and direct:target=provider_url(direct,credentials,tmdb=True)
