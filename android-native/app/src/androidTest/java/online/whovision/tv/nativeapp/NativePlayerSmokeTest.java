@@ -494,6 +494,37 @@ public final class NativePlayerSmokeTest {
             if(ok[0])return true;SystemClock.sleep(80);
         }return false;
     }
+    private void activateQualityRow(Instrumentation instrumentation,NativePlayerActivity activity,String title,boolean remote)throws Exception{
+        java.lang.reflect.Field field=NativePlayerActivity.class.getDeclaredField("liveQualityWindow");
+        field.setAccessible(true);
+        instrumentation.waitForIdleSync();
+        instrumentation.runOnMainSync(()->{
+            try{
+                android.app.Dialog visible=(android.app.Dialog)field.get(activity);
+                assertNotNull("Real quality dialog",visible);assertTrue(visible.isShowing());
+                View row=findByDescription(visible.getWindow().getDecorView(),title);
+                assertNotNull("Real selectable row "+title,row);assertTrue(row.isShown());assertTrue(row.isEnabled());
+                assertTrue(row.getWidth()>0&&row.getHeight()>0);
+                long now=SystemClock.uptimeMillis();
+                if(remote){
+                    row.setFocusableInTouchMode(true);assertTrue(row.requestFocus());
+                    assertTrue(row.dispatchKeyEvent(new KeyEvent(now,now,KeyEvent.ACTION_DOWN,KeyEvent.KEYCODE_DPAD_CENTER,0)));
+                    assertTrue(row.dispatchKeyEvent(new KeyEvent(now,now+16,KeyEvent.ACTION_UP,KeyEvent.KEYCODE_DPAD_CENTER,0)));
+                }else{
+                    // Dispatch a genuine DOWN/UP sequence to the real Button, bypassing
+                    // only emulator/SystemUI coordinate routing, not View touch/click handling.
+                    android.view.MotionEvent down=android.view.MotionEvent.obtain(now,now,android.view.MotionEvent.ACTION_DOWN,row.getWidth()/2f,row.getHeight()/2f,0);
+                    android.view.MotionEvent up=android.view.MotionEvent.obtain(now,now+16,android.view.MotionEvent.ACTION_UP,row.getWidth()/2f,row.getHeight()/2f,0);
+                    try{assertTrue(row.dispatchTouchEvent(down));assertTrue(row.dispatchTouchEvent(up));}finally{down.recycle();up.recycle();}
+                }
+            }catch(ReflectiveOperationException e){throw new AssertionError(e);}
+        });
+    }
+    private static void awaitLiveGrant(java.util.List<Integer> grants,int seq){
+        long until=SystemClock.elapsedRealtime()+6000;
+        while(!grants.contains(seq)&&SystemClock.elapsedRealtime()<until)SystemClock.sleep(50);
+        assertTrue("Visible quality row must send exactly its source authorization: "+seq,grants.contains(seq));
+    }
     @Test public void realLiveQualityCommitsFirstFrameAndRollsBackBrokenSource() throws Exception {
         Instrumentation instrumentation=InstrumentationRegistry.getInstrumentation();Context target=instrumentation.getTargetContext();
         byte[] sd=qualityFixture(instrumentation,"wv-quality-360.ts"),hd=qualityFixture(instrumentation,"wv-quality-720.ts");
@@ -541,18 +572,15 @@ public final class NativePlayerSmokeTest {
             instrumentation.runOnMainSync(()->{View quality=findByDescription(activity.getWindow().getDecorView(),"Qualidade");assertNotNull(quality);quality.performClick();});
             androidx.test.uiautomator.UiObject2 highButton=ui.wait(androidx.test.uiautomator.Until.findObject(androidx.test.uiautomator.By.text("HD · lista")),5000);
             assertNotNull(highButton);
-            if(NativeStartupIntro.television(activity)){ui.pressDPadDown();ui.pressDPadCenter();}
-            else highButton.click();
+            activateQualityRow(instrumentation,activity,"HD · lista",NativeStartupIntro.television(activity));
+            awaitLiveGrant(grants,72);
             assertTrue("Commit only after new 720p frame",awaitQuality(instrumentation,activity,720,"72"));
             int epgBefore=program.get();
             instrumentation.runOnMainSync(()->findByDescription(activity.getWindow().getDecorView(),"Qualidade").performClick());
             androidx.test.uiautomator.UiObject2 failButton=ui.wait(androidx.test.uiautomator.Until.findObject(androidx.test.uiautomator.By.text("FHD · lista")),5000);
             assertNotNull(failButton);
-            if(NativeStartupIntro.television(activity)){ui.pressDPadDown();ui.pressDPadCenter();}
-            else failButton.click();
-            long failedAt=SystemClock.elapsedRealtime()+6000;
-            while(!grants.contains(73)&&SystemClock.elapsedRealtime()<failedAt)SystemClock.sleep(50);
-            assertTrue("Actual attempted broken authorized variant",grants.contains(73));
+            activateQualityRow(instrumentation,activity,"FHD · lista",NativeStartupIntro.television(activity));
+            awaitLiveGrant(grants,73);
             assertTrue("Previously decoded 720p source restored after failed candidate",awaitQuality(instrumentation,activity,720,"72"));
             assertEquals(java.util.Arrays.asList(72,73),new java.util.ArrayList<>(grants));
             assertEquals(epgBefore,program.get());

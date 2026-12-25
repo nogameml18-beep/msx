@@ -155,6 +155,7 @@ public final class NativePlayerActivity extends Activity {
     private NativePlayerPresence playerPresence;
     private final Map<Integer,JSONObject> selectedLiveSources=new HashMap<>();
     private QualitySwitch qualitySwitch;
+    private android.app.Dialog liveQualityWindow;
     private long qualitySerial;
     private static final class QualitySwitch {
         final NativeLiveSession.Holder holder;final int index,generation;
@@ -173,6 +174,7 @@ public final class NativePlayerActivity extends Activity {
         qualitySwitch=null;
         if(q.rollback){Toast.makeText(this,"Transmissão anterior retomada.",Toast.LENGTH_SHORT).show();return;}
         selectedLiveSources.put(q.index,q.candidate);cacheAuthorized(q.index,q.candidateUrl);
+        android.util.Log.i("WhoVisionPlayback","stage=quality state=committed");
         Toast.makeText(this,"Fonte selecionada · "+q.label,Toast.LENGTH_SHORT).show();
     }
     private final Map<String,JSONArray> liveQualityCache=new HashMap<>();
@@ -1806,9 +1808,10 @@ public final class NativePlayerActivity extends Activity {
         if(!live||liveHolder==null||liveHolder.current()==null)return;
         final NativeLiveSession.Holder holder=liveHolder;
         final JSONObject item=holder.current();
+        final JSONObject epgSource=liveSource(holder.index,item);
         io.submit(()->{
             try{
-                JSONArray rows=holder.api.epg(holder.session,liveSource(holder.index,item));
+                JSONArray rows=holder.api.epg(holder.session,epgSource);
                 long now=System.currentTimeMillis()/1000;
                 long[] starts=new long[rows.length()],ends=new long[rows.length()];
                 for(int n=0;n<rows.length();n++){JSONObject r=rows.optJSONObject(n);
@@ -2142,12 +2145,14 @@ public final class NativePlayerActivity extends Activity {
         final QualitySwitch q=new QualitySwitch(holder,index,generation,previous,source,liveOutput,
             activeEngine,name,"wv-quality-"+(++qualitySerial));
         qualitySwitch=q;
+        android.util.Log.i("WhoVisionPlayback","stage=quality state=authorizing");
         io.submit(()->{
             try{
                 String url=holder.api.authorize(holder.session,source,q.previousOutput);
                 handler.post(()->{
                     if(!qualityCurrent(q)||player==null)return;
                     q.candidateUrl=url;q.candidateOutput=q.previousOutput;
+                    android.util.Log.i("WhoVisionPlayback","stage=quality state=opening");
                     resetVideoConstraints();failed=false;
                     if(errorCard!=null)errorCard.setVisibility(View.GONE);
                     // Use the same active engine, and commit only on evidence from the new source.
@@ -2182,6 +2187,7 @@ public final class NativePlayerActivity extends Activity {
             qualitySwitch=null;terminalLive("Fonte indisponível · "+NativeRecoveryPolicy.liveFailureText(http,"QUALITY"),http,delay);return;
         }
         q.rollback=true;q.candidateUrl=null;engineEpoch++;
+        android.util.Log.i("WhoVisionPlayback","stage=quality state=rollback");
         if(player!=null){player.pause();player.stop();}
         closeAlternate(()->{
             if(!qualityCurrent(q))return;
@@ -2230,6 +2236,7 @@ public final class NativePlayerActivity extends Activity {
     }
     /** Live quality is a separate provider channel, never a guessed resolution or forced HLS track. */
     private void liveQualityDialog(){
+        if(liveQualityWindow!=null&&liveQualityWindow.isShowing())return;
         if(liveHolder==null||liveHolder.current()==null){Toast.makeText(this,"Nenhuma fonte alternativa disponível.",Toast.LENGTH_SHORT).show();return;}
         final NativeLiveSession.Holder h=liveHolder;final int index=h.index;final JSONObject item=h.current();
         final JSONObject current=liveSource(index,item);
@@ -2280,6 +2287,7 @@ public final class NativePlayerActivity extends Activity {
                 if(position>1)title+=" · "+position;
                 final String shown=title;boolean active=current!=null&&identity.equals(NativeLiveGroups.identity(current));
                 Button button=action(shown+(active?"  ✓":""),active,()->{dialog.dismiss();if(!active||player==null||failed)switchLiveQuality(source,shown);});
+                if(tv)enableTrackRowFocus(button);else button.setFocusableInTouchMode(false);
                 String declared=NativeLiveGroups.quality(source).toUpperCase(Locale.ROOT);
                 boolean unsupported=NativeDisplay.firstGenFire(Build.MANUFACTURER,Build.MODEL)&&
                     (declared.matches(".*(?:UHD|4K|QHD|2160|1440|H265|HD265).*"));
@@ -2290,7 +2298,8 @@ public final class NativePlayerActivity extends Activity {
             }
         };
         draw.run();panel.addView(action("Voltar",false,dialog::dismiss),new LinearLayout.LayoutParams(-1,dp(48)));
-        dialog.setContentView(panel);dialog.setOnDismissListener(d->showOsd());dialog.show();if(dialog.getWindow()!=null){dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);dialog.getWindow().setLayout(Math.min(dp(520),getResources().getDisplayMetrics().widthPixels-dp(32)),Math.min(dp(420),getResources().getDisplayMetrics().heightPixels-dp(32)));}
+        liveQualityWindow=dialog;
+        dialog.setContentView(panel);dialog.setOnDismissListener(d->{if(liveQualityWindow==dialog)liveQualityWindow=null;showOsd();});dialog.show();if(dialog.getWindow()!=null){dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);dialog.getWindow().setLayout(Math.min(dp(520),getResources().getDisplayMetrics().widthPixels-dp(32)),Math.min(dp(420),getResources().getDisplayMetrics().heightPixels-dp(32)));}
         if(tv&&currentButton[0]!=null)currentButton[0].requestFocus();
         if(cached!=null)return;
         guideWork.submit(()->{try{JSONArray found=h.api.liveVariants(h.session,item);handler.post(()->{if(liveHolder!=h||h.index!=index||h.revoked)return;
@@ -2972,6 +2981,7 @@ public final class NativePlayerActivity extends Activity {
     }
 
     @Override protected void onPause() {
+        if(liveQualityWindow!=null){android.app.Dialog dialog=liveQualityWindow;liveQualityWindow=null;dialog.setOnDismissListener(null);dialog.dismiss();}
         closeTrackPanel(false);foreground = false;
         handler.removeCallbacks(checkpoint);
         boolean pip = Build.VERSION.SDK_INT >= 26 && isInPictureInPictureMode();
@@ -3234,6 +3244,7 @@ public final class NativePlayerActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        if(liveQualityWindow!=null){android.app.Dialog dialog=liveQualityWindow;liveQualityWindow=null;dialog.setOnDismissListener(null);dialog.dismiss();}
         handler.removeCallbacksAndMessages(null);
         release();
         if(playerPresence!=null){playerPresence.close();playerPresence=null;}
