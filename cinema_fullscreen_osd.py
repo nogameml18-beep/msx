@@ -501,6 +501,50 @@ body.wvPhoneDevice #play.wvFsTarget .wvLivePop{z-index:20!important}
 body.wvPhoneDevice .wvLiveTouchPremium .liveCinema{
  padding-top:calc(10px + env(safe-area-inset-top,0px))!important}
 body.wvPhoneDevice #play.wvLiveDocked{z-index:11}
+
+/* ===== Ao Vivo iPhone pos-#282: OSD sem sobreposicao, preview sem
+   corte, buffer settings sem valores sobrepostos ===== */
+body.wvPhoneDevice #play.wvFsTarget .wvLiveActions{
+ display:flex!important;flex-wrap:nowrap!important;gap:6px;
+ overflow-x:auto!important;overflow-y:hidden!important;
+ align-items:flex-start!important;justify-content:flex-start!important;
+ max-width:100%;box-sizing:border-box;padding:2px 2px 6px;
+ scrollbar-width:none}
+body.wvPhoneDevice #play.wvFsTarget .wvLiveActions::-webkit-scrollbar{display:none}
+body.wvPhoneDevice #play.wvFsTarget .wvLiveControl{
+ flex:0 0 84px!important;width:84px;min-width:84px!important;max-width:84px!important;
+ display:grid;justify-items:center;align-content:start;gap:3px;box-sizing:border-box}
+body.wvPhoneDevice #play.wvFsTarget .wvLiveControlIcon{
+ width:52px;height:52px;flex:0 0 auto}
+body.wvPhoneDevice #play.wvFsTarget .wvLiveControlLabel{
+ display:block;width:100%;max-width:84px;min-height:26px;
+ font-size:11px;line-height:1.18;text-align:center;
+ white-space:normal;overflow:hidden;overflow-wrap:break-word}
+body.wvPhoneDevice #play.wvFsTarget .wvLiveControlValue{
+ display:block;width:100%;max-width:84px;min-height:15px;
+ font-size:11px;line-height:1.2;text-align:center;
+ white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+body.wvPhoneDevice #play.wvFsTarget .premiumTransport{
+ max-height:46%;overflow:visible;box-sizing:border-box}
+/* Preview/minimizado: respiro real do topo (status + cabecalho). */
+body.wvPhoneDevice .wvLiveTouchPremium .liveCinema{
+ padding-top:calc(14px + env(safe-area-inset-top,0px))!important;
+ box-sizing:border-box}
+body.wvPhoneDevice .wvPreviewStage{margin-top:6px;box-sizing:border-box}
+body.wvPhoneDevice #play.wvLiveDocked #video{
+ border-radius:12px;overflow:hidden}
+/* Fundo continuo sob a barra de status (limite iOS web). */
+html,body{background:#06070c}
+/* Configuracoes de buffer: botoes e valores quebram, nunca sobrepoem. */
+body #settingsModal #wvLiveBufferStatus{
+ overflow-wrap:anywhere;white-space:normal;line-height:1.45}
+body #settingsModal #wvLiveBufferMode,
+body #settingsModal .playerbar{
+ display:flex;flex-wrap:wrap;gap:8px;box-sizing:border-box;max-width:100%}
+body #settingsModal #wvLiveBufferMode button,
+body #settingsModal .playerbar button{
+ flex:1 1 140px;min-width:0;white-space:normal;overflow-wrap:break-word;
+ text-align:center;box-sizing:border-box}
 </style>
 """
 
