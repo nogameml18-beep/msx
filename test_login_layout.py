@@ -83,13 +83,13 @@ class LoginLayoutTests(unittest.TestCase):
                         has_touch=name != "tv")
                     page = context.new_page()
                     page.route("**/*", serve)
-                    page.add_init_script(
-                        "sessionStorage.setItem("
-                        "'wv_opening_animation_20261224','1')")
                     errors = []
                     page.on("pageerror", lambda e: errors.append(str(e)))
                     page.goto("http://whovision.test/tv",
                               wait_until="domcontentloaded")
+                    page.keyboard.press("Escape")
+                    page.locator("#wvOpeningAnimation").wait_for(
+                        state="detached", timeout=3000)
                     expect(page.get_by_role("heading", name="Entrar")).to_be_visible()
                     expect(page.get_by_text(
                         "Use os dados que o seu revendedor enviou.")).to_be_visible()
@@ -182,10 +182,10 @@ class LoginLayoutTests(unittest.TestCase):
                     reduced_motion="reduce")
                 page = context.new_page()
                 page.route("**/*", serve)
-                page.add_init_script(
-                    "sessionStorage.setItem('wv_opening_animation_20261224','1')")
                 page.goto("http://whovision.test/tv",
                           wait_until="domcontentloaded")
+                page.locator("#wvOpeningAnimation").wait_for(
+                    state="detached", timeout=3000)
                 expect(page.locator("#check")).to_contain_text(
                     "Aguardando ativação")
                 self.assertEqual(page.locator("#check").evaluate(

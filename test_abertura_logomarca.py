@@ -34,44 +34,14 @@ class AberturaLogomarca(unittest.TestCase):
         finally:
             conn.close()
 
-    def test_video_otimizado_range_etag_e_erro(self):
-        status, data, kind, headers = opening_animation.asset(
-            opening_animation.VIDEO_PATH)
-        self.assertEqual((status, kind), (200, "video/mp4"))
-        self.assertLess(len(data), 1_100_000)
-        self.assertLess(data.find(b"moov"), data.find(b"mdat"))  # faststart
-        self.assertIn("immutable", headers["Cache-Control"])
-
-        status, chunk, _, headers = opening_animation.asset(
-            opening_animation.VIDEO_PATH, "bytes=100-199")
-        self.assertEqual(status, 206)
-        self.assertEqual(chunk, data[100:200])
-        self.assertEqual(headers["Content-Range"],
-                         f"bytes 100-199/{len(data)}")
-        self.assertEqual(opening_animation.asset(
-            opening_animation.VIDEO_PATH, "bytes=99999999-")[0], 416)
-        self.assertEqual(opening_animation.asset(
-            opening_animation.VIDEO_PATH, None, headers["ETag"])[0], 304)
-
-        status, headers, body = self.get(
-            opening_animation.VIDEO_PATH, headers={"Range": "bytes=0-99"})
-        self.assertEqual(status, 206)
-        self.assertEqual(len(body), 100)
-        self.assertEqual(headers["Accept-Ranges"], "bytes")
-        status, headers, body = self.get(
-            opening_animation.VIDEO_PATH, method="HEAD")
-        self.assertEqual(status, 200)
-        self.assertEqual(body, b"")
-        self.assertEqual(int(headers["Content-Length"]), len(data))
-
     def test_shells_com_abertura_e_legado_sem(self):
         for name in ("msx-tv.html", "msx-cinema.html", "msx-classic.html"):
             html = server.ASSETS[name]
             self.assertIn('id="wvOpeningAnimation"', html, name)
-            self.assertIn(opening_animation.VIDEO_PATH, html, name)
-            self.assertIn("object-fit:contain", html, name)
-            self.assertIn("max-width:177.78vh", html, name)
-            self.assertIn("sessionStorage", html, name)
+            self.assertIn("wvOpeningCanvas", html, name)
+            self.assertIn("wvOpeningMark", html, name)
+            self.assertNotIn("abertura-whovision", html, name)
+            self.assertNotIn("wvOpeningVideo", html, name)
             self.assertIn("prefers-reduced-motion", html, name)
             self.assertIn("/tv/manifest.webmanifest", html, name)
             self.assertIn(brand_assets.APPLE_ICON_PATH, html, name)
@@ -122,7 +92,7 @@ class AberturaLogomarca(unittest.TestCase):
             self.assertEqual(status, 200, path)
             self.assertIn(brand_assets.SVG_PATH.encode(), body, path)
             self.assertIn(b'class="brandMark"', body, path)
-            self.assertNotIn(opening_animation.VIDEO_PATH.encode(), body, path)
+            self.assertNotIn(b"wvOpeningAnimation", body, path)
             if path != "/admin":
                 self.assertIn(b'property="og:image"', body, path)
                 self.assertIn(b'name="twitter:image"', body, path)
@@ -174,9 +144,6 @@ class AberturaLogomarca(unittest.TestCase):
                 if path == "/tv":
                     route.fulfill(status=200, content_type="text/html",
                                   body=server.ASSETS["msx-tv.html"])
-                elif path in opening_animation.ASSET_PATHS:
-                    _, data, kind, _ = opening_animation.asset(path)
-                    route.fulfill(status=200, content_type=kind, body=data)
                 elif path in brand_assets.ASSET_PATHS:
                     data, kind = brand_assets.asset(path)
                     route.fulfill(status=200, content_type=kind, body=data)
@@ -197,23 +164,12 @@ class AberturaLogomarca(unittest.TestCase):
                     page.goto(base + "/tv", wait_until="domcontentloaded")
                     overlay = page.locator("#wvOpeningAnimation")
                     overlay.wait_for(state="visible", timeout=5000)
-                    page.wait_for_function(
-                        "document.querySelector('.wvOpeningVideo').readyState >= 2",
-                        timeout=8000)
-                    box = page.locator(".wvOpeningVideo").bounding_box()
+                    page.wait_for_timeout(1200)
+                    box = overlay.bounding_box()
                     self.assertIsNotNone(box, name)
-                    self.assertAlmostEqual(box["width"] / box["height"],
-                                           16 / 9, delta=0.02, msg=name)
-                    self.assertGreaterEqual(box["x"], -1, name)
-                    self.assertGreaterEqual(box["y"], -1, name)
-                    self.assertLessEqual(box["x"] + box["width"],
-                                         viewport["width"] + 1, name)
-                    self.assertLessEqual(box["y"] + box["height"],
-                                         viewport["height"] + 1, name)
-                    page.evaluate(
-                        "const v=document.querySelector('.wvOpeningVideo');"
-                        "v.currentTime=11.8;v.pause()")
-                    page.wait_for_timeout(350)
+                    self.assertAlmostEqual(box["width"], viewport["width"], delta=1, msg=name)
+                    self.assertAlmostEqual(box["height"], viewport["height"], delta=1, msg=name)
+                    self.assertEqual(page.locator("video.wvOpeningVideo").count(), 0, name)
                     page.screenshot(path=str(shots / f"browser-{name}.png"))
                     if name == "tv":
                         page.keyboard.press("Enter")
@@ -223,38 +179,22 @@ class AberturaLogomarca(unittest.TestCase):
                     overlay.wait_for(state="detached", timeout=3000)
                     self.assertTrue(page.locator("body").is_visible())
                     page.reload(wait_until="domcontentloaded")
-                    page.wait_for_timeout(400)
-                    self.assertEqual(page.locator("#wvOpeningAnimation").count(), 0)
+                    page.locator("#wvOpeningAnimation").wait_for(
+                        state="visible", timeout=5000)
+                    page.keyboard.press("Enter")
+                    page.locator("#wvOpeningAnimation").wait_for(
+                        state="detached", timeout=3000)
                     context.close()
 
-                # Reduced motion: poster curto, sem baixar/tocar o vídeo.
+                # Reduced motion: cena curta e estática, sem vídeo.
                 context = browser.new_context(
                     viewport={"width": 390, "height": 844},
                     reduced_motion="reduce")
                 page = context.new_page()
                 page.route("**/*", serve)
                 page.goto(base + "/tv", wait_until="domcontentloaded")
-                page.wait_for_function(
-                    "document.querySelector('#wvOpeningAnimation')"
-                    "?.classList.contains('wvOpeningStatic')",
-                    timeout=5000)
-                self.assertEqual(page.evaluate(
-                    "document.querySelector('.wvOpeningVideo').getAttribute('src')"),
-                    None)
                 page.locator("#wvOpeningAnimation").wait_for(
                     state="detached", timeout=3000)
-                context.close()
-
-                # Falha do asset: poster/fallback e login, nunca tela presa.
-                context = browser.new_context(
-                    viewport={"width": 844, "height": 390})
-                page = context.new_page()
-                page.route("**/*", serve)
-                page.route("**" + opening_animation.VIDEO_PATH,
-                           lambda route: route.abort())
-                page.goto(base + "/tv", wait_until="domcontentloaded")
-                page.locator("#wvOpeningAnimation").wait_for(
-                    state="detached", timeout=8000)
                 context.close()
             finally:
                 browser.close()
