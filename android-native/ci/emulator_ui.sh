@@ -30,13 +30,13 @@ adb shell wm size
 adb shell wm density
 adb shell getprop ro.build.version.sdk
 # Clear only this test's synthetic screenshot files before executing the fixture.
-for screen in home films categories details series live sports player search; do
+for screen in home films categories details series live sports player search profile settings premiumlogin startupintro; do
   adb shell rm -f "/data/local/tmp/wv-native-ui-$screen.png"
 done
 case "${WV_TEST_SUITE:-all}" in
-  journey) extra=(-Pandroid.testInstrumentationRunnerArguments.class=online.whovision.tv.nativeapp.NativeUiSmokeTest); screens=(profile home films categories details series live sports settings search);;
+  journey) extra=(-Pandroid.testInstrumentationRunnerArguments.class=online.whovision.tv.nativeapp.NativeUiSmokeTest); screens=(profile home films categories details series live sports settings search premiumlogin startupintro);;
   player) extra=(-Pandroid.testInstrumentationRunnerArguments.class=online.whovision.tv.nativeapp.NativePlayerSmokeTest,online.whovision.tv.nativeapp.NativeAlternateLiveEngineSmokeTest); screens=(player);;
-  all) extra=(); screens=(home films categories details series live sports player search);;
+  all) extra=(); screens=(home films categories details series live sports player search premiumlogin startupintro);;
   *) exit 2;;
 esac
 set +e
