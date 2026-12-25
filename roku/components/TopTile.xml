@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<component name="TopTile" extends="Group">
+    <interface>
+        <field id="itemContent" type="node" onChange="paint" />
+        <field id="itemHasFocus" type="boolean" onChange="focusChanged" />
+    </interface>
+    <script type="text/brightscript" uri="pkg:/components/TopTile.brs" />
+    <children>
+        <Rectangle id="outline" width="330" height="92" color="0x3B2958FF" />
+        <Rectangle translation="[3,3]" width="324" height="86" color="0x1C152BFF" />
+        <!-- Hollow rank number: offset copies behind a background-coloured
+             copy leave only the outline visible (Netflix-style, no fill). -->
+        <Label id="rankA" translation="[4,8]" width="76" height="76" horizAlign="center" color="0xC99AFFFF" font="font:LargeBoldSystemFont" />
+        <Label id="rankB" translation="[8,8]" width="76" height="76" horizAlign="center" color="0xC99AFFFF" font="font:LargeBoldSystemFont" />
+        <Label id="rankC" translation="[6,6]" width="76" height="76" horizAlign="center" color="0xC99AFFFF" font="font:LargeBoldSystemFont" />
+        <Label id="rankD" translation="[6,10]" width="76" height="76" horizAlign="center" color="0xC99AFFFF" font="font:LargeBoldSystemFont" />
+        <Label id="rankFill" translation="[6,8]" width="76" height="76" horizAlign="center" color="0x1C152BFF" font="font:LargeBoldSystemFont" />
+        <Poster id="poster" translation="[88,5]" width="55" height="82" loadWidth="220" loadHeight="330" loadDisplayMode="scaleToFit" />
+        <Label id="title" translation="[152,10]" width="168" height="72" maxLines="3" wrap="true" color="0xFFFFFFFF" font="font:SmallSystemFont" />
+    </children>
+</component>

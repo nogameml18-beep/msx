@@ -1,0 +1,583 @@
+package online.whovision.tv.nativeapp;
+
+import android.app.Instrumentation;
+import android.content.Context;
+import android.content.Intent;
+import android.os.SystemClock;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import androidx.media3.common.Player;
+import androidx.media3.ui.PlayerView;
+import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.test.platform.app.InstrumentationRegistry;
+import java.io.*;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import static org.junit.Assert.*;
+
+/** Exercises actual Media3 decoding of an original, locally generated AVC fixture. */
+@RunWith(AndroidJUnit4.class)
+public final class NativePlayerSmokeTest {
+    private View findByDescription(View v,String description){
+        if(description.equals(String.valueOf(v.getContentDescription())))return v;
+        if(v instanceof ViewGroup)for(int i=0;i<((ViewGroup)v).getChildCount();i++){
+            View found=findByDescription(((ViewGroup)v).getChildAt(i),description);
+            if(found!=null)return found;
+        }
+        return null;
+    }
+    private PlayerView findPlayer(View v){
+        if(v instanceof PlayerView)return (PlayerView)v;
+        if(v instanceof ViewGroup)for(int i=0;i<((ViewGroup)v).getChildCount();i++){
+            PlayerView p=findPlayer(((ViewGroup)v).getChildAt(i));if(p!=null)return p;
+        }
+        return null;
+    }
+    @Test public void nativePlaybackControlsAndPremiumOsd() throws Exception {
+        Instrumentation instrumentation=InstrumentationRegistry.getInstrumentation();
+        Context target=instrumentation.getTargetContext();
+        File fixture=new File(target.getCacheDir(),"wv-player-fixture.mp4");
+        try(InputStream in=instrumentation.getContext().getAssets().open("wv-player-fixture.mp4");OutputStream out=new FileOutputStream(fixture)){
+            byte[] bytes=new byte[4096];int n;while((n=in.read(bytes))!=-1)out.write(bytes,0,n);
+        }
+        NativePlayerActivity activity=null;
+        NativePlayerActivity.installTestMedia(true);
+        try{
+            Intent intent=new Intent(target,NativePlayerActivity.class).putExtra("title","Vídeo local de homologação").putExtra("live",false).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            activity=(NativePlayerActivity)instrumentation.startActivitySync(intent);
+            final NativePlayerActivity screen=activity;
+            final AtomicReference<PlayerView> ref=new AtomicReference<>();
+            final AtomicReference<Player> player=new AtomicReference<>();
+            long deadline=SystemClock.elapsedRealtime()+18000;
+            boolean ready=false;
+            while(SystemClock.elapsedRealtime()<deadline){
+                final boolean[] playing={false};
+                instrumentation.runOnMainSync(()->{PlayerView p=findPlayer(screen.getWindow().getDecorView());ref.set(p);if(p!=null){Player x=p.getPlayer();player.set(x);playing[0]=x!=null&&x.getPlaybackState()==Player.STATE_READY&&x.getDuration()>15000&&x.getVideoSize().width>0&&x.getPlayWhenReady();}});
+                if(playing[0]){ready=true;break;}SystemClock.sleep(150);
+            }
+            assertTrue("The local AVC fixture must actually decode and become READY",ready);
+            assertNotNull(ref.get());assertNotNull(player.get());
+            instrumentation.runOnMainSync(()->{
+                // Single premium OSD: Media3 controller must be off and the
+                // player must already be landscape (no vertical letterbox).
+                assertFalse("Media3 controller duplicado desligado",
+                    ref.get().isControllerFullyVisible());
+                assertTrue("Fullscreen horizontal imediato",
+                    screen.getResources().getConfiguration().orientation
+                        ==android.content.res.Configuration.ORIENTATION_LANDSCAPE);
+                View play=findByDescription(screen.getWindow().getDecorView(),"Pausar");
+                assertNotNull("Botao Pausar do OSD unico",play);
+                View back=findByDescription(screen.getWindow().getDecorView(),"Voltar 10s");
+                View forward=findByDescription(screen.getWindow().getDecorView(),"Avançar 10s");
+                assertNotNull(back);assertNotNull(forward);
+                ViewGroup controlRow=(ViewGroup)play.getParent().getParent();
+                assertTrue("Voltar, pausar e avançar na ordem de foco visual",
+                    controlRow.indexOfChild((View)back.getParent())<controlRow.indexOfChild((View)play.getParent())&&
+                    controlRow.indexOfChild((View)play.getParent())<controlRow.indexOfChild((View)forward.getParent()));
+                assertNull("Sem favoritar no OSD VOD",findByDescription(screen.getWindow().getDecorView(),"Favoritar"));
+                assertTrue("OSD play/pause click",play.performClick());
+                assertFalse("Native UI pause",player.get().getPlayWhenReady());
+                // Exercise the Activity's real remote handlers explicitly.
+                // System routing of global media keys varies by emulator;
+                // catalogue D-pad uses separate physical injected key tests.
+                assertTrue(screen.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN,KeyEvent.KEYCODE_MEDIA_PLAY)));
+                assertTrue(screen.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP,KeyEvent.KEYCODE_MEDIA_PLAY)));
+                assertTrue("Remote handler play",player.get().getPlayWhenReady());
+                assertTrue(screen.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN,KeyEvent.KEYCODE_MEDIA_PAUSE)));
+                assertFalse("Remote handler pause",player.get().getPlayWhenReady());
+            });
+            // A source with no subtitles still has an accessible discovery
+            // control, but must report absence rather than invent a language.
+            androidx.test.uiautomator.UiDevice ui=androidx.test.uiautomator.UiDevice.getInstance(instrumentation);
+            instrumentation.runOnMainSync(()->{
+                View subtitle=findByDescription(screen.getWindow().getDecorView(),"Legendas");
+                assertNotNull(subtitle);assertTrue(subtitle.isShown());assertTrue(subtitle.performClick());
+            });
+            assertTrue(ui.wait(androidx.test.uiautomator.Until.hasObject(androidx.test.uiautomator.By.textContains("não disponibiliza legendas")),5000));
+            ui.pressBack();
+            // Capture only the synthetic geometric fixture and native controls.
+            try(InputStream shell=new android.os.ParcelFileDescriptor.AutoCloseInputStream(instrumentation.getUiAutomation().executeShellCommand("screencap -p /data/local/tmp/wv-native-ui-player.png"))){
+                byte[] buffer=new byte[1024];while(shell.read(buffer)!=-1){}
+            }
+        }finally{
+            if(activity!=null){final NativePlayerActivity closing=activity;instrumentation.runOnMainSync(closing::finish);instrumentation.waitForIdleSync();}
+            NativePlayerActivity.installTestMedia(false);fixture.delete();
+        }
+    }
+
+    /** An actual local MP4 has two AAC audio and two tx3g subtitle tracks.
+     * Exercise the production UI and Media3 selection instead of mocks. */
+    @Test public void vodAudioAndSubtitleSelectorsSwitchRealTracks() throws Exception {
+        Instrumentation instrumentation=InstrumentationRegistry.getInstrumentation();
+        Context target=instrumentation.getTargetContext();
+        File fixture=new File(target.getCacheDir(),"wv-player-fixture.mp4");
+        try(InputStream in=instrumentation.getContext().getAssets().open("wv-vod-tracks-fixture.mp4");
+            OutputStream out=new FileOutputStream(fixture)){
+            byte[] bytes=new byte[8192];int n;while((n=in.read(bytes))!=-1)out.write(bytes,0,n);
+        }
+        // A real VOD catalogue holder exercises the previous favorite
+        // condition, without touching any account or network service.
+        NativeApi fake=new NativeApi((path,body,bearer)->NativeApi.json("ok",true));
+        NativeApi.Session session=new NativeApi.Session("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            NativeApi.json("status","active","catalog_v3",true,"revision","0123456789abcdef0123456789abcdef",
+            "catalog_mode","m3u","code","TRACKTEST1","expires",4102444800L));
+        NativeLiveSession.install(fake,session,new org.json.JSONArray().put(NativeApi.json("kind","movie","seq",1,"name","Fixture de faixas")),0);
+        NativeLiveSession.Holder holder=NativeLiveSession.get();
+        NativePlaybackPrefs prefs=new NativePlaybackPrefs(target,holder.session.code,holder.profile);
+        prefs.rememberVodAudioLanguage(null);
+        NativePlayerActivity activity=null;NativePlayerActivity.installTestMedia(true);
+        androidx.test.uiautomator.UiDevice ui=androidx.test.uiautomator.UiDevice.getInstance(instrumentation);
+        try{
+            activity=(NativePlayerActivity)instrumentation.startActivitySync(new Intent(target,NativePlayerActivity.class)
+                .putExtra("title","Fixture de faixas").putExtra("live",false).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            final NativePlayerActivity screen=activity;
+            AtomicReference<Player> player=new AtomicReference<>();
+            assertTrue("Actual decoder exposes two supported audio and subtitle tracks",
+                waitPlayer(instrumentation,15000,()->{
+                    PlayerView pv=findPlayer(screen.getWindow().getDecorView());Player x=pv==null?null:pv.getPlayer();
+                    player.set(x);if(x==null||x.getPlaybackState()!=Player.STATE_READY)return false;
+                    int audio=0,text=0;
+                    for(androidx.media3.common.Tracks.Group g:x.getCurrentTracks().getGroups())
+                        for(int i=0;i<g.length;i++)if(g.isTrackSupported(i)){
+                            if(g.getType()==androidx.media3.common.C.TRACK_TYPE_AUDIO)audio++;
+                            if(g.getType()==androidx.media3.common.C.TRACK_TYPE_TEXT)text++;
+                        }
+                    return audio>=2&&text>=2;
+                }));
+            instrumentation.runOnMainSync(()->{
+                View decor=screen.getWindow().getDecorView();
+                assertNull("A holder nao deve gerar favoritos no player VOD",findByDescription(decor,"Favoritar"));
+                player.get().pause();
+                View audio=findByDescription(decor,"Áudio");assertNotNull(audio);assertTrue(audio.performClick());
+            });
+            assertTrue("Seletor recebe foco local",waitPlayer(instrumentation,5000,()->{
+                View overlay=screen.trackDialogDecorForTest();
+                return overlay!=null&&overlay.isAttachedToWindow()&&overlay.hasFocus()
+                    &&screen.getCurrentFocus() instanceof android.widget.Button;
+            }));
+            instrumentation.runOnMainSync(()->{
+                View original=screen.getCurrentFocus();
+                long position=player.get().getCurrentPosition();
+                assertTrue(screen.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN,KeyEvent.KEYCODE_DPAD_DOWN)));
+                assertTrue(screen.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP,KeyEvent.KEYCODE_DPAD_DOWN)));
+                assertNotSame("Controle remoto move foco para outra opção",original,screen.getCurrentFocus());
+                assertTrue(screen.trackDialogDecorForTest().hasFocus());
+                assertTrue(screen.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN,KeyEvent.KEYCODE_DPAD_UP)));
+                assertTrue(screen.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP,KeyEvent.KEYCODE_DPAD_UP)));
+                assertSame("Controle remoto mantém foco dentro do seletor",original,screen.getCurrentFocus());
+                assertEquals("Controle remoto não busca vídeo atrás do modal",position,player.get().getCurrentPosition());
+            });
+            instrumentation.runOnMainSync(screen::onBackPressed);
+            assertTrue("Voltar fecha só o seletor",waitPlayer(instrumentation,5000,()->screen.trackDialogDecorForTest()==null&&!screen.isFinishing()));
+            instrumentation.runOnMainSync(()->{
+                View audio=findByDescription(screen.getWindow().getDecorView(),"Áudio");assertNotNull(audio);assertTrue(audio.performClick());
+            });
+            choose(instrumentation,screen,"Áudio: Português",true);
+            assertTrue("Actual Portuguese audio selected by explicit override",waitPlayer(instrumentation,8000,()->
+                selectedOverride(player.get(),androidx.media3.common.C.TRACK_TYPE_AUDIO,"pt","por")));
+            assertTrue(prefs.vodAudioLanguage().matches("pt|por"));
+            final AtomicReference<androidx.media3.common.MediaItem> playingItem=new AtomicReference<>();
+            final long[] beforeTrackChange={0};
+            instrumentation.runOnMainSync(()->{player.get().seekTo(2500);player.get().play();});
+            assertTrue("Fixture avançando antes de trocar áudio",waitPlayer(instrumentation,8000,()->player.get().isPlaying()&&player.get().getCurrentPosition()>=2500));
+            instrumentation.runOnMainSync(()->{
+                playingItem.set(player.get().getCurrentMediaItem());beforeTrackChange[0]=player.get().getCurrentPosition();
+                View audio=findByDescription(screen.getWindow().getDecorView(),"Áudio");assertNotNull(audio);assertTrue(audio.performClick());
+            });
+            choose(instrumentation,screen,"Áudio: Inglês",false);
+            assertTrue("Actual English audio selected by explicit override",waitPlayer(instrumentation,8000,()->
+                selectedOverride(player.get(),androidx.media3.common.C.TRACK_TYPE_AUDIO,"en","eng")));
+            assertTrue(prefs.vodAudioLanguage().matches("en|eng"));
+            assertTrue("Troca de áudio preserva reprodução e posição",waitPlayer(instrumentation,8000,()->
+                player.get().getPlayWhenReady()&&player.get().isPlaying()&&java.util.Objects.equals(playingItem.get(),player.get().getCurrentMediaItem())
+                &&player.get().getCurrentPosition()>=beforeTrackChange[0]-500&&player.get().getCurrentPosition()<20000));
+            instrumentation.runOnMainSync(()->player.get().pause());
+            instrumentation.runOnMainSync(()->{
+                View subtitle=findByDescription(screen.getWindow().getDecorView(),"Legendas");
+                assertNotNull(subtitle);assertTrue(subtitle.performClick());
+            });
+            choose(instrumentation,screen,"Legendas: Inglês",false);
+            assertTrue("Actual English subtitle selected by explicit override",waitPlayer(instrumentation,8000,()->
+                selectedOverride(player.get(),androidx.media3.common.C.TRACK_TYPE_TEXT,"en","eng")));
+            instrumentation.runOnMainSync(()->{
+                View subtitle=findByDescription(screen.getWindow().getDecorView(),"Legendas");assertNotNull(subtitle);assertTrue(subtitle.performClick());
+            });
+            choose(instrumentation,screen,"Legendas: Português",false);
+            assertTrue("Actual Portuguese subtitle selected by explicit override",waitPlayer(instrumentation,8000,()->
+                selectedOverride(player.get(),androidx.media3.common.C.TRACK_TYPE_TEXT,"pt","por")));
+            instrumentation.runOnMainSync(()->{player.get().seekTo(2000);player.get().play();});
+            assertTrue("Actual subtitle cue decoded",waitPlayer(instrumentation,8000,()->{
+                for(androidx.media3.common.text.Cue cue:player.get().getCurrentCues().cues)
+                    if(cue.text!=null&&cue.text.toString().contains("Legenda de teste"))return true;
+                return false;
+            }));
+            instrumentation.runOnMainSync(()->{
+                player.get().pause();View subtitle=findByDescription(screen.getWindow().getDecorView(),"Legendas");
+                assertNotNull(subtitle);assertTrue(subtitle.performClick());
+            });
+            choose(instrumentation,screen,"Legendas: Desligadas",false);
+            assertTrue("Off disables the actual text track and clears cues",waitPlayer(instrumentation,8000,()->{
+                if(!player.get().getTrackSelectionParameters().disabledTrackTypes.contains(androidx.media3.common.C.TRACK_TYPE_TEXT))return false;
+                for(androidx.media3.common.Tracks.Group g:player.get().getCurrentTracks().getGroups())
+                    if(g.getType()==androidx.media3.common.C.TRACK_TYPE_TEXT&&g.isSelected())return false;
+                return player.get().getCurrentCues().cues.isEmpty();
+            }));
+            instrumentation.runOnMainSync(()->{
+                View audio=findByDescription(screen.getWindow().getDecorView(),"Áudio");assertNotNull(audio);assertTrue(audio.performClick());
+            });
+            choose(instrumentation,screen,"Áudio: Automático",false);
+            assertEquals("",prefs.vodAudioLanguage());
+            assertTrue("Automatic mode removes audio override",waitPlayer(instrumentation,8000,()->{
+                for(androidx.media3.common.TrackSelectionOverride override:player.get().getTrackSelectionParameters().overrides.values())
+                    if(override.getType()==androidx.media3.common.C.TRACK_TYPE_AUDIO)return false;
+                return true;
+            }));
+        }finally{
+            prefs.rememberVodAudioLanguage(null);
+            if(activity!=null){final NativePlayerActivity closing=activity;instrumentation.runOnMainSync(closing::finish);instrumentation.waitForIdleSync();}
+            NativeLiveSession.clear(holder);
+            NativePlayerActivity.installTestMedia(false);fixture.delete();
+        }
+    }
+    private static View trackRow(View v,String prefix){
+        if(v==null)return null;
+        CharSequence desc=v.getContentDescription();
+        if(desc!=null&&desc.toString().startsWith(prefix))return v;
+        if(v instanceof ViewGroup){
+            ViewGroup group=(ViewGroup)v;
+            for(int i=0;i<group.getChildCount();i++){
+                View found=trackRow(group.getChildAt(i),prefix);if(found!=null)return found;
+            }
+        }
+        return null;
+    }
+    private static String trackViewState(View v){
+        if(v==null)return "null";
+        android.graphics.Rect r=new android.graphics.Rect();boolean visible=v.getGlobalVisibleRect(r);
+        int[] xy=new int[2];v.getLocationOnScreen(xy);
+        return v.getClass().getSimpleName()+"@"+xy[0]+","+xy[1]+" size="+v.getWidth()+"x"+v.getHeight()
+            +" visibility="+v.getVisibility()+" shown="+v.isShown()+" focus="+v.hasFocus()+" windowFocus="+v.hasWindowFocus()
+            +" enabled="+v.isEnabled()+" visibleRect="+visible+":"+r+" scroll="+v.getScrollX()+","+v.getScrollY();
+    }
+    private void choose(Instrumentation instrumentation,NativePlayerActivity screen,String startsWith,boolean accessibility){
+        boolean ready=waitPlayer(instrumentation,5000,()->{
+            View decor=screen.trackDialogDecorForTest();View row=trackRow(decor,startsWith);
+            android.graphics.Rect visible=new android.graphics.Rect();
+            // The input actions below are dispatched within this Activity's actual
+            // view tree. WindowManager focus may be absent in a headless runner
+            // even while the resumed player owns a fully visible focused modal.
+            if(decor==null||!decor.isAttachedToWindow()||decor.getWindowVisibility()!=View.VISIBLE||!decor.hasFocus()
+                    ||row==null||!row.isShown()||row.getWidth()<=0||row.getHeight()<=0)return false;
+            boolean hasVisible=row.getGlobalVisibleRect(visible);
+            boolean full=hasVisible&&visible.width()>=row.getWidth()-2&&visible.height()>=row.getHeight()-2
+                &&row.getHeight()>=Math.round(48*row.getResources().getDisplayMetrics().density);
+            // Reveal even a fully clipped row; returning early before scrolling
+            // would never reach a lower track in a short landscape viewport.
+            if(!full)screen.revealTrackRow(row);
+            return full;
+        });
+        if(!ready){
+            final String[] debug={""};
+            instrumentation.runOnMainSync(()->{
+                View decor=screen.trackDialogDecorForTest();View row=trackRow(decor,startsWith);
+                StringBuilder b=new StringBuilder("target=").append(startsWith).append(" activityFocus=").append(screen.hasWindowFocus())
+                    .append(" overlay=").append(trackViewState(decor)).append(" row=").append(trackViewState(row));
+                if(row!=null)for(android.view.ViewParent parent=row.getParent();parent instanceof View;parent=parent.getParent())
+                    b.append(" ancestor=").append(trackViewState((View)parent));
+                PlayerView pv=findPlayer(screen.getWindow().getDecorView());Player player=pv==null?null:pv.getPlayer();
+                if(player!=null)b.append(" state=").append(player.getPlaybackState()).append(" playWhenReady=").append(player.getPlayWhenReady())
+                    .append(" pos=").append(player.getCurrentPosition()).append(" groups=").append(player.getCurrentTracks().getGroups().size());
+                debug[0]=b.toString();android.util.Log.e("WV_TrackTest",debug[0]);
+            });
+            fail("Diálogo focado e alvo plenamente visível: "+debug[0]);
+        }
+        instrumentation.runOnMainSync(()->{
+            View decor=screen.trackDialogDecorForTest();View row=trackRow(decor,startsWith);
+            assertNotNull(row);assertTrue(row instanceof android.widget.Button);
+            if(!decor.hasWindowFocus())android.util.Log.w("WV_TrackTest",
+                "WindowManager focus absent; attached visible modal has local focus: "+trackViewState(decor)
+                    +" target="+startsWith+" "+trackViewState(row));
+            assertTrue(row.isEnabled());assertTrue(row.isFocusable());assertTrue(row.isClickable());assertTrue(row.hasOnClickListeners());
+            if(accessibility){
+                assertTrue("Ação acessível do botão real: "+startsWith,row.performAccessibilityAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK,null));
+            }else{
+                if("Áudio: Inglês".equals(startsWith)){
+                    assertFalse("Primeiro toque precisa selecionar faixa ainda sem foco",row.isFocused());
+                }
+                // Use the focused dialog's own coordinate space (not stale
+                // physical-screen coordinates during landscape rotation).
+                int[] rowXY=new int[2],decorXY=new int[2];
+                row.getLocationOnScreen(rowXY);decor.getLocationOnScreen(decorXY);
+                float x=rowXY[0]-decorXY[0]+row.getWidth()/2f,y=rowXY[1]-decorXY[1]+row.getHeight()/2f;
+                assertTrue(x>=0&&x<decor.getWidth()&&y>=0&&y<decor.getHeight());
+                long time=SystemClock.uptimeMillis();
+                android.view.MotionEvent down=android.view.MotionEvent.obtain(time,time,android.view.MotionEvent.ACTION_DOWN,x,y,0);
+                android.view.MotionEvent up=android.view.MotionEvent.obtain(time,time+30,android.view.MotionEvent.ACTION_UP,x,y,0);
+                try{
+                    assertTrue("Toque recebido no diálogo: "+startsWith,decor.dispatchTouchEvent(down));
+                    assertTrue("Soltar toque no botão: "+startsWith,decor.dispatchTouchEvent(up));
+                }finally{down.recycle();up.recycle();}
+            }
+        });
+        assertTrue("Diálogo fechado: "+startsWith,waitPlayer(instrumentation,5000,()->screen.trackDialogDecorForTest()==null));
+    }
+    private static boolean selectedOverride(Player player,int type,String shortCode,String longCode){
+        for(androidx.media3.common.Tracks.Group g:player.getCurrentTracks().getGroups())if(g.getType()==type)
+            for(int i=0;i<g.length;i++)if(g.isTrackSelected(i)){
+                String language=g.getTrackFormat(i).language;
+                androidx.media3.common.TrackSelectionOverride override=player.getTrackSelectionParameters().overrides.get(g.getMediaTrackGroup());
+                if((shortCode.equals(language)||longCode.equals(language))&&override!=null&&override.trackIndices.contains(i))return true;
+            }
+        return false;
+    }
+    private static boolean waitPlayer(Instrumentation instrumentation,long timeout,java.util.concurrent.Callable<Boolean> condition){
+        final boolean[] yes={false};long end=SystemClock.elapsedRealtime()+timeout;
+        do{
+            instrumentation.runOnMainSync(()->{try{yes[0]=condition.call();}catch(Exception ex){throw new AssertionError(ex);}});
+            if(yes[0])return true;SystemClock.sleep(100);
+        }while(SystemClock.elapsedRealtime()<end);
+        return false;
+    }
+
+    @Test public void liveGuideCategoriesAndSourceQualityMenu() throws Exception {
+        Instrumentation instrumentation=InstrumentationRegistry.getInstrumentation();Context target=instrumentation.getTargetContext();
+        File fixture=new File(target.getCacheDir(),"wv-player-fixture.mp4");
+        try(InputStream in=instrumentation.getContext().getAssets().open("wv-player-fixture.mp4");OutputStream out=new FileOutputStream(fixture)){byte[] bytes=new byte[4096];int n;while((n=in.read(bytes))!=-1)out.write(bytes,0,n);}
+        org.json.JSONObject premium=NativeApi.json("id","premiere","name","Premiere","count",1,"cat_key","");
+        org.json.JSONObject sport=NativeApi.json("id","sport","name","Esportes","count",1,"cat_key","");
+        org.json.JSONArray categories=new org.json.JSONArray().put(premium).put(sport);
+        org.json.JSONObject uhd=NativeApi.json("kind","live","seq",11,"name","PREMIERE 2 UHD","category","premiere");
+        org.json.JSONObject hd1=NativeApi.json("kind","live","seq",12,"name","PREMIERE 2 HD1","category","premiere");
+        org.json.JSONObject hevc=NativeApi.json("kind","live","seq",13,"name","PREMIERE 2 HD265","category","premiere");
+        org.json.JSONObject hd2=NativeApi.json("kind","live","seq",14,"name","PREMIERE 2 HD2","category","premiere");
+        java.util.concurrent.CountDownLatch playingPresence=new java.util.concurrent.CountDownLatch(1), stoppedPresence=new java.util.concurrent.CountDownLatch(1);
+        NativeApi fake=new NativeApi((path,body,bearer)->{
+            if(path.equals("/api/device/player-presence")){assertEquals("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",bearer);assertFalse(body.has("token"));assertFalse(body.has("url"));if("playing".equals(body.optString("state"))){assertEquals("fullscreen",body.optString("surface"));assertEquals("PREMIERE 2",body.getJSONObject("content").getString("title"));playingPresence.countDown();}if("stop".equals(body.optString("action")))stoppedPresence.countDown();return NativeApi.json("ok",true);}
+            if(path.endsWith("/catalog/page")){
+                if("sport".equals(body.optString("category")))return NativeApi.json("items",new org.json.JSONArray().put(NativeApi.json("kind","live","seq",20,"name","CANAL ESPORTIVO","category","sport")),"count",1);
+                if(!body.optString("query").isEmpty())return NativeApi.json("items",new org.json.JSONArray().put(uhd).put(hd1).put(hevc).put(hd2),"count",4);
+                if(body.optInt("after",0)==1)return NativeApi.json("items",new org.json.JSONArray().put(NativeApi.json("kind","live","seq",30,"name","PREMIERE 3 HD","category","premiere")),"count",2,"live_index",true);
+                return NativeApi.json("items",new org.json.JSONArray().put(uhd).put(hd1).put(hevc).put(hd2),"count",2,"live_index",true,"next",1);
+            }
+            if(path.endsWith("/catalog/epg"))return NativeApi.json("programs",new org.json.JSONArray());
+            if(path.contains("profile-cloud"))return NativeApi.json("account","fedcba9876543210fedcba9876543210","records",new org.json.JSONArray());
+            return new org.json.JSONObject();
+        });
+        NativeApi.Session session=new NativeApi.Session("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",NativeApi.json("status","active","catalog_v3",true,"revision","0123456789abcdef0123456789abcdef","catalog_mode","m3u","code","ABCDEF1234","expires",4102444800L));
+        NativeLiveGroups grouped=new NativeLiveGroups();grouped.add(new org.json.JSONArray().put(uhd).put(hd1).put(hevc));
+        NativeLiveSession.install(fake,session,grouped.items,0,"principal",categories,"premiere","","Premiere");
+        NativePlayerActivity screen=null;NativePlayerActivity.installTestMedia(true);
+        androidx.test.uiautomator.UiDevice ui=androidx.test.uiautomator.UiDevice.getInstance(instrumentation);
+        try{
+            screen=(NativePlayerActivity)instrumentation.startActivitySync(new Intent(target,NativePlayerActivity.class).putExtra("title","PREMIERE 2").putExtra("live",true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            final NativePlayerActivity activity=screen;
+            instrumentation.runOnMainSync(()->{View decor=activity.getWindow().getDecorView();assertNull(findByDescription(decor,"Pausar"));assertNull(findByDescription(decor,"Canal −"));assertNull(findByDescription(decor,"Canal +"));View guide=findByDescription(decor,"Guia");assertNotNull(guide);guide.performClick();});
+            assertTrue(ui.wait(androidx.test.uiautomator.Until.hasObject(androidx.test.uiautomator.By.text("Premiere")),5000));
+            assertTrue("Opening guide must obtain total and all cursor pages",ui.wait(androidx.test.uiautomator.Until.hasObject(androidx.test.uiautomator.By.text("2 canais")),8000));
+            instrumentation.runOnMainSync(()->{View header=findByDescription(activity.getWindow().getDecorView(),"Inteira");if(header!=null)assertFalse("Guide hides player header",header.isShown());});
+            instrumentation.runOnMainSync(()->{View next=findByDescription(activity.getWindow().getDecorView(),"Próxima categoria");assertNotNull(next);next.performClick();});
+            assertTrue("Real category request must show its own channel",ui.wait(androidx.test.uiautomator.Until.hasObject(androidx.test.uiautomator.By.text("CANAL ESPORTIVO")),8000));
+            instrumentation.runOnMainSync(()->activity.onBackPressed());
+            instrumentation.runOnMainSync(()->{View quality=findByDescription(activity.getWindow().getDecorView(),"Qualidade");assertNotNull(quality);quality.performClick();});
+            assertTrue(ui.wait(androidx.test.uiautomator.Until.hasObject(androidx.test.uiautomator.By.text("HD265")),5000));
+            assertTrue(ui.wait(androidx.test.uiautomator.Until.hasObject(androidx.test.uiautomator.By.text("HD2")),8000));
+            ui.pressBack();
+            instrumentation.runOnMainSync(()->{View diagnostic=findByDescription(activity.getWindow().getDecorView(),"Diagnóstico");assertNotNull(diagnostic);diagnostic.performClick();});
+            assertTrue("Premium diagnostic title",ui.wait(androidx.test.uiautomator.Until.hasObject(androidx.test.uiautomator.By.text("Diagnóstico")),5000));
+            assertTrue("Actual playback engine information",ui.wait(androidx.test.uiautomator.Until.hasObject(androidx.test.uiautomator.By.textContains("WhoVision Media3")),5000));
+            androidx.test.uiautomator.UiObject2 close=ui.wait(androidx.test.uiautomator.Until.findObject(androidx.test.uiautomator.By.text("Fechar")),5000);assertNotNull("Visible diagnostic close button",close);close.click();
+            assertTrue("Diagnostic closes back to actual player",ui.wait(androidx.test.uiautomator.Until.gone(androidx.test.uiautomator.By.textContains("WhoVision Media3")),5000));
+            assertTrue("Media3 actual playing state is visible to the panel",playingPresence.await(8,java.util.concurrent.TimeUnit.SECONDS));
+        }finally{if(screen!=null){final NativePlayerActivity closing=screen;instrumentation.runOnMainSync(closing::finish);instrumentation.waitForIdleSync();}NativePlayerActivity.installTestMedia(false);fixture.delete();}
+        assertTrue("Closing player reports stop",stoppedPresence.await(8,java.util.concurrent.TimeUnit.SECONDS));
+    }
+    @Test public void actualLiveEofRevalidatesLegacy404WithoutReusingSeq() throws Exception {
+        Instrumentation instrumentation=InstrumentationRegistry.getInstrumentation();
+        Context target=instrumentation.getTargetContext();
+        final String token="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",old="0123456789abcdef0123456789abcdef",next="11111111111111111111111111111111";
+        byte[] video;
+        try(InputStream in=instrumentation.getContext().getAssets().open("wv-live-test/fixture.ts");ByteArrayOutputStream out=new ByteArrayOutputStream()){
+            byte[] b=new byte[8192];int n;while((n=in.read(b))!=-1)out.write(b,0,n);video=out.toByteArray();
+        }
+        assertTrue(video.length>0);
+        java.util.concurrent.atomic.AtomicInteger grants=new java.util.concurrent.atomic.AtomicInteger(),checks=new java.util.concurrent.atomic.AtomicInteger();
+        NativeApi fake=new NativeApi((path,body,bearer)->{
+            if(path.equals("/api/device/catalog/play")){
+                grants.incrementAndGet();assertEquals(token,body.optString("token"));assertEquals(old,body.optString("version"));assertEquals(17,body.optInt("seq"));
+                // Production before the backend hotfix reports 404, not 409,
+                // when the revision was replaced between opening and recovery.
+                throw new NativeApi.ApiError(404,"","","Conteúdo não encontrado",0);
+            }
+            if(path.equals("/api/device/status")){
+                checks.incrementAndGet();assertEquals(token,body.optString("token"));assertFalse(body.optBoolean("home_warmup",true));
+                return NativeApi.json("status","active","catalog_v3",true,"revision",next,"catalog_mode","m3u","playlist_id","fixture-list","code","EOFTEST001","expires",4102444800L);
+            }
+            if(path.equals("/api/device/player-presence"))return NativeApi.json("ok",true);
+            if(path.endsWith("/catalog/epg"))return NativeApi.json("programs",new org.json.JSONArray());
+            if(path.contains("profile-cloud"))return NativeApi.json("records",new org.json.JSONArray());
+            return new org.json.JSONObject();
+        });
+        NativeApi.Session session=new NativeApi.Session(token,NativeApi.json("status","active","catalog_v3",true,"revision",old,"catalog_mode","m3u","playlist_id","fixture-list","code","EOFTEST001","expires",4102444800L));
+        org.json.JSONObject station=NativeApi.json("kind","live","seq",17,"name","Canal sintético EOF","category","TV","media_format","ts");
+        new NativePlaybackPrefs(target,"EOFTEST001","principal").set("liveEngine","exo");
+        NativeLiveSession.install(fake,session,new org.json.JSONArray().put(station),0);
+        NativePlayerActivity.installTestLiveSource(()->new androidx.media3.datasource.ByteArrayDataSource(video));
+        NativePlayerActivity screen=null;
+        try{
+            screen=(NativePlayerActivity)instrumentation.startActivitySync(new Intent(target,NativePlayerActivity.class)
+                .putExtra("title","Canal sintético EOF").putExtra("url","https://fixture.invalid/live/fixture.ts").putExtra("live",true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            final NativePlayerActivity actual=screen;final boolean[] decoded={false};
+            long until=SystemClock.elapsedRealtime()+35000;
+            while(SystemClock.elapsedRealtime()<until&&checks.get()==0){
+                instrumentation.runOnMainSync(()->{PlayerView p=findPlayer(actual.getWindow().getDecorView());Player x=p==null?null:p.getPlayer();if(x!=null&&x.getVideoSize().width>0&&x.isPlaying())decoded[0]=true;});
+                SystemClock.sleep(80);
+            }
+            assertTrue("Finite local TS really decoded before ending",decoded[0]);
+            androidx.test.uiautomator.UiDevice ui=androidx.test.uiautomator.UiDevice.getInstance(instrumentation);
+            assertTrue("Stale list diagnosed from API, not a false missing station",ui.wait(androidx.test.uiautomator.Until.hasObject(androidx.test.uiautomator.By.textContains("A lista mudou")),10000));
+            assertEquals("Only one old-reference grant",1,grants.get());
+            assertEquals("One authorized status lookup",1,checks.get());
+            androidx.test.uiautomator.UiObject2 retry=ui.findObject(androidx.test.uiautomator.By.text("Tentar novamente"));if(retry!=null)retry.click();
+            SystemClock.sleep(1200);assertEquals("Must not silently use old seq with new revision",1,grants.get());
+        }finally{
+            if(screen!=null){final NativePlayerActivity closing=screen;instrumentation.runOnMainSync(closing::finish);instrumentation.waitForIdleSync();}
+            NativePlayerActivity.installTestLiveSource(null);
+        }
+    }
+    private static boolean checkpointFor(java.util.Queue<String> received,int seq){
+        for(String item:received)if(item.startsWith(seq+":"))return true;
+        return false;
+    }
+    @Test public void episodeSideActionsSeekAuthorizeAndCheckpointActualEpisode() throws Exception {
+        Instrumentation instrumentation=InstrumentationRegistry.getInstrumentation();
+        Context target=instrumentation.getTargetContext();
+        File fixture=new File(target.getCacheDir(),"wv-player-fixture.mp4");
+        try(InputStream in=instrumentation.getContext().getAssets().open("wv-player-fixture.mp4");
+                OutputStream out=new FileOutputStream(fixture)){
+            byte[] bytes=new byte[4096];int n;while((n=in.read(bytes))!=-1)out.write(bytes,0,n);
+        }
+        final String token="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",revision="0123456789abcdef0123456789abcdef";
+        final org.json.JSONObject first=NativeApi.json("kind","episode","seq",41,"category","Anime fixture",
+            "name","Episódio fixture 1","season",1,"episode",2,"intro_start_ms",0,"intro_end_ms",8000);
+        final org.json.JSONObject second=NativeApi.json("kind","episode","seq",42,"category","Anime fixture",
+            "name","Episódio fixture 2","season",2,"episode",1);
+        final java.util.concurrent.atomic.AtomicInteger grants=new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.atomic.AtomicReference<Throwable> contract=new java.util.concurrent.atomic.AtomicReference<>();
+        NativeApi api=new NativeApi((path,body,bearer)->{
+            try{
+                if(path.equals("/api/device/catalog/episodes")){
+                    assertEquals(token,body.optString("token"));
+                    assertEquals(revision,body.optString("version"));
+                    assertEquals(41,body.optInt("seq"));
+                    return NativeApi.json("episodes",new org.json.JSONArray().put(second).put(first));
+                }
+                if(path.equals("/api/device/catalog/play")){
+                    assertEquals(token,body.optString("token"));
+                    assertEquals(revision,body.optString("version"));
+                    assertEquals(42,body.optInt("seq"));
+                    // First denied grant must leave the currently playing
+                    // episode intact; second selection is authorized.
+                    if(grants.incrementAndGet()==1)throw new NativeApi.ApiError(403,"blocked");
+                    return NativeApi.json("url","https://fixture.invalid/authorized-episode.mp4");
+                }
+                if(path.contains("profile-cloud"))return NativeApi.json("account","fedcba9876543210fedcba9876543210","records",new org.json.JSONArray());
+                if(path.endsWith("/player-presence"))return NativeApi.json("ok",true);
+                throw new AssertionError("Unexpected fixture route "+path);
+            }catch(NativeApi.ApiError rejected){throw rejected;}
+            catch(Throwable invalid){contract.set(invalid);throw new IOException(invalid);}
+        });
+        NativeApi.Session session=new NativeApi.Session(token,NativeApi.json("status","active","catalog_v3",true,
+            "revision",revision,"catalog_mode","m3u","code","CTSEPISODE1","expires",4102444800L));
+        NativeLiveSession.install(api,session,new org.json.JSONArray().put(first),0,"fixture-profile");
+        NativePlaybackPrefs prefs=new NativePlaybackPrefs(target,"CTSEPISODE1","fixture-profile");
+        prefs.setEnabled("marathon",false);
+        final java.util.concurrent.ConcurrentLinkedQueue<String> received=new java.util.concurrent.ConcurrentLinkedQueue<>();
+        final java.util.concurrent.atomic.AtomicLong lastSequence=new java.util.concurrent.atomic.AtomicLong();
+        android.os.ResultReceiver receipt=new android.os.ResultReceiver(new android.os.Handler(android.os.Looper.getMainLooper())){
+            @Override protected void onReceiveResult(int code,android.os.Bundle data){
+                try{
+                    long sequence=data.getLong("progress_sequence");
+                    assertTrue(sequence>lastSequence.getAndSet(sequence));
+                    org.json.JSONObject item=new org.json.JSONObject(data.getString("playing_item"));
+                    assertFalse(item.has("url"));assertFalse(item.has("token"));
+                    received.add(item.optInt("seq")+":"+data.getLong("position_ms"));
+                }catch(Throwable invalid){contract.set(invalid);}
+            }
+        };
+        NativePlayerActivity activity=null;NativePlayerActivity.installTestMedia(true);
+        try{
+            activity=(NativePlayerActivity)instrumentation.startActivitySync(new Intent(target,NativePlayerActivity.class)
+                .putExtra("title","Episódio fixture 1").putExtra("live",false)
+                .putExtra("progress_receiver",receipt).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            final NativePlayerActivity screen=activity;
+            androidx.test.uiautomator.UiDevice ui=androidx.test.uiautomator.UiDevice.getInstance(instrumentation);
+            assertTrue("Contextual intro action must be visible on a decoded marked episode",
+                ui.wait(androidx.test.uiautomator.Until.hasObject(androidx.test.uiautomator.By.desc("Pular abertura")),18000));
+            instrumentation.runOnMainSync(()->{
+                Player player=findPlayer(screen.getWindow().getDecorView()).getPlayer();
+                player.pause();player.seekTo(1000);
+            });
+            long introDeadline=SystemClock.elapsedRealtime()+8000;
+            boolean openingReady=false;
+            while(SystemClock.elapsedRealtime()<introDeadline){
+                final boolean[] ready={false};
+                instrumentation.runOnMainSync(()->{
+                    Player player=findPlayer(screen.getWindow().getDecorView()).getPlayer();
+                    View opening=findByDescription(screen.getWindow().getDecorView(),"Pular abertura");
+                    ready[0]=player.getPlaybackState()==Player.STATE_READY&&opening.isShown();
+                });
+                if(ready[0]){openingReady=true;break;}
+                SystemClock.sleep(100);
+            }
+            assertTrue(openingReady);
+            instrumentation.runOnMainSync(()->{
+                Player player=findPlayer(screen.getWindow().getDecorView()).getPlayer();
+                assertFalse(findByDescription(screen.getWindow().getDecorView(),"Próximo episódio").isShown());
+                View opening=findByDescription(screen.getWindow().getDecorView(),"Pular abertura");
+                assertTrue(opening.isShown());assertTrue(opening.performClick());
+                assertTrue("Real Media3 seek must advance to the opening end",player.getCurrentPosition()>=7900);
+                player.seekTo(player.getDuration()-500);
+            });
+            assertTrue("Near the actual ending, a contextual next action appears",
+                ui.wait(androidx.test.uiautomator.Until.hasObject(androidx.test.uiautomator.By.desc("Próximo episódio")),10000));
+            instrumentation.runOnMainSync(()->findByDescription(screen.getWindow().getDecorView(),"Próximo episódio").performClick());
+            long until=SystemClock.elapsedRealtime()+8000;
+            while(SystemClock.elapsedRealtime()<until&&grants.get()<1)SystemClock.sleep(100);
+            assertEquals(1,grants.get());
+            assertEquals(41,NativeLiveSession.get().current().optInt("seq"));
+            assertTrue("Rejected next action returns without changing title",
+                ui.wait(androidx.test.uiautomator.Until.hasObject(androidx.test.uiautomator.By.desc("Próximo episódio")),8000));
+            instrumentation.runOnMainSync(()->findByDescription(screen.getWindow().getDecorView(),"Próximo episódio").performClick());
+            until=SystemClock.elapsedRealtime()+16000;
+            boolean started=false;
+            while(SystemClock.elapsedRealtime()<until){
+                final boolean[] ready={false};
+                instrumentation.runOnMainSync(()->{
+                    Player player=findPlayer(screen.getWindow().getDecorView()).getPlayer();
+                    ready[0]=NativeLiveSession.get().current().optInt("seq")==42
+                        &&player!=null&&player.getPlaybackState()==Player.STATE_READY;
+                });
+                if(ready[0]){started=true;break;}
+                SystemClock.sleep(100);
+            }
+            assertTrue("Next season begins actual playback of the authorized fixture",started);
+            assertEquals(2,grants.get());
+            instrumentation.runOnMainSync(()->{
+                Player player=findPlayer(screen.getWindow().getDecorView()).getPlayer();
+                player.seekTo(6000);
+                player.pause();
+            });
+            until=SystemClock.elapsedRealtime()+5000;
+            while(SystemClock.elapsedRealtime()<until&&!checkpointFor(received,42))SystemClock.sleep(80);
+            assertTrue("Old episode retains its own checkpoint",checkpointFor(received,41));
+            assertTrue("New episode checkpoints carry the new identity",checkpointFor(received,42));
+            assertNull("No unexpected API or checkpoint contract error",contract.get());
+        }finally{
+            if(activity!=null){final NativePlayerActivity screen=activity;instrumentation.runOnMainSync(screen::finish);instrumentation.waitForIdleSync();}
+            NativePlayerActivity.installTestMedia(false);NativeLiveSession.clear(NativeLiveSession.get());fixture.delete();
+        }
+    }
+
+}
