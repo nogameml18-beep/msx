@@ -14726,7 +14726,7 @@ MSX_KNOWN_PATHS=frozenset((MSX_START_PATH,MSX_LAUNCH_PATH,MSX_PLUGIN_PATH,
 # start/plugin são bytes estáticos (sem banco/catálogo): respondem mesmo
 # durante o boot, para a TV abrir em vez de receber 503 na entrada.
 MSX_BOOT_EXEMPT_PATHS=frozenset((MSX_START_PATH,MSX_LAUNCH_PATH,MSX_PLUGIN_PATH,
-    '/tv/manifest.webmanifest',
+    '/tv/manifest.webmanifest',*opening_animation.ASSET_PATHS,
     *brand_assets.ASSET_PATHS))
 MSX_CORS_HEADERS={'Access-Control-Allow-Origin':'*',
     'Access-Control-Allow-Methods':'GET, HEAD, OPTIONS'}
@@ -18498,6 +18498,7 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith(vod_remux_http.PREFIX):return self.serve_remux(path)
         if (path in admin_pwa.ASSET_PATHS or path == '/admin'
                 or path in brand_assets.ASSET_PATHS
+                or path in opening_animation.ASSET_PATHS
                 or path == '/tv/manifest.webmanifest'):
             return self.do_GET()
         if path in ('/media/hls.min.js','/media/mpegts.min.js','/media/hls.LICENSE','/media/mpegts.LICENSE'):
@@ -19140,6 +19141,12 @@ class Handler(BaseHTTPRequestHandler):
                 if http_delivery.matches_etag(self.headers.get('If-None-Match'),etag):
                     return self.send(304,b'',kind,headers=headers)
                 return self.send(200,data,kind,headers=headers)
+            if path in opening_animation.ASSET_PATHS:
+                ranges=self.headers.get_all('Range',[])
+                status,data,kind,headers=opening_animation.asset(
+                    path,ranges[0] if len(ranges)==1 else ('invalid' if ranges else None),
+                    self.headers.get('If-None-Match'))
+                return self.send(status,data,kind,headers=headers)
             if path=='/tv/manifest.webmanifest':
                 return self.send(200,{
                     'id':'/tv','name':'WhoVision','short_name':'WhoVision',
@@ -19269,7 +19276,7 @@ class Handler(BaseHTTPRequestHandler):
                 mode=parse_qs(urlsplit(self.path).query,keep_blank_values=True).get('mode')
                 if (not msx_cinema_shell.excluded(ua) and not tv_known_native_only(ua)
                         and mode not in (['json'],['plugin'])):
-                    start={'name':'WhoVision','version':'2.2.2',
+                    start={'name':'WhoVision','version':'2.2.3',
                            'parameter':'content:'+self.origin()+MSX_LAUNCH_PATH}
                     return self.send(200,start,'application/json; charset=utf-8',
                                      headers={'Cache-Control':'private, max-age=60, must-revalidate'})
