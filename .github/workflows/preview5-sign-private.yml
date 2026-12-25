@@ -114,9 +114,14 @@ jobs:
           openssl x509 -inform DER -in "$work/recipient.der" -out "$work/recipient.pem"
           openssl x509 -in "$work/recipient.pem" -checkend 0 -noout
           openssl x509 -in "$work/recipient.pem" -noout -fingerprint -sha256
-          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?Android SDK missing}}"
-          sdkmanager --install "build-tools;36.0.0"
-          tools="$sdk/build-tools/36.0.0"
+          # GitHub-hosted runner may not expose sdkmanager. Fetch the exact
+          # official Google package (verified against its published catalog
+          # and independently pinned SHA-256) before any signing secret is used.
+          curl --fail --silent --show-error --location \
+            https://dl.google.com/android/repository/build-tools_r36_linux.zip -o "$work/build-tools.zip"
+          echo "5d9ac77fb6ff43d9da518a337b4fcf8f9097113df531d99ccefe80ef7ce8250b  $work/build-tools.zip" | sha256sum -c -
+          unzip -q "$work/build-tools.zip" -d "$work/tools"
+          tools="$work/tools/android-16"
           "$tools/apksigner" verify "$work/tested.apk"
           "$tools/aapt" dump badging "$work/tested.apk" > "$work/badging.txt"
           python3 - "$work" <<'PY'
@@ -139,8 +144,7 @@ jobs:
           set -euo pipefail
           umask 077
           work="$RUNNER_TEMP/wv-preview-private"
-          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?Android SDK missing}}"
-          tools="$sdk/build-tools/36.0.0"
+          tools="$work/tools/android-16"
           trap 'rm -f "$work/key.p12" "$work/aligned.apk" "$work/signed.apk"' EXIT
           test -n "$WV_PREVIEW5_KEYSTORE_B64"
           test -n "$WV_PREVIEW5_STORE_PASSWORD"
