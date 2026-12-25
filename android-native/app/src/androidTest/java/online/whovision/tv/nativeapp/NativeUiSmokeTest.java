@@ -473,11 +473,11 @@ public final class NativeUiSmokeTest {
         assertEquals(2,macOpens.get());assertNull(failure.get());
     }
 
-    @Test public void startupIntroPlaysLocallySilentlyAndEntersWithoutClick() throws Exception {
+    @Test public void startupIntroPlaysLocallyWithAudioAndEntersWithoutClick() throws Exception {
         assertTrue(ui.wait(Until.hasObject(By.text("Quem está assistindo?")),35000));
         instrumentation.runOnMainSync(activity::finish);
         instrumentation.waitForIdleSync();
-        // Verify each of the four supplied, offline and silent layouts before
+        // Verify each of the four supplied, offline layouts with original audio before
         // launching the intro, so media probing cannot contend with playback.
         assertEquals(R.raw.wv_startup_intro_portrait,NativeStartupIntro.resourceForLayout(390,844,false));
         assertEquals(R.raw.wv_startup_intro_short_landscape,NativeStartupIntro.resourceForLayout(844,390,false));
@@ -491,7 +491,7 @@ public final class NativeUiSmokeTest {
             try(android.content.res.AssetFileDescriptor f=target.getResources().openRawResourceFd(layout[0])){
                 probe.setDataSource(f.getFileDescriptor(),f.getStartOffset(),f.getLength());
                 assertEquals("yes",probe.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO));
-                assertNotEquals("No audio track","yes",probe.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO));
+                assertEquals("Original audio track is required","yes",probe.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO));
                 long duration=Long.parseLong(probe.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION));
                 assertTrue("Short opening, complete sequence",duration>=5900&&duration<=6600);
                 assertEquals("Correct width",layout[1],Integer.parseInt(probe.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)));

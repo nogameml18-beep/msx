@@ -18,7 +18,7 @@ import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.VideoView;
 
-/** Local, silent opening from the supplied WhoVision animation. Never blocks authentication. */
+/** Local opening from the supplied WhoVision animation. Never blocks authentication. */
 final class NativeStartupIntro {
     private final Activity activity;
     private final Runnable completed;
@@ -70,7 +70,7 @@ final class NativeStartupIntro {
             video=new VideoView(activity);
             video.setFocusable(false);
             video.setImportantForAccessibility(android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            if(Build.VERSION.SDK_INT>=26)video.setAudioFocusRequest(AudioManager.AUDIOFOCUS_NONE);
+            if(Build.VERSION.SDK_INT>=26)video.setAudioFocusRequest(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT);
             box.addView(video,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
             // The new portrait source is framed vertically (540x1170) with the mark
             // entirely inside the safe center; fill tall screens without
@@ -97,7 +97,7 @@ final class NativeStartupIntro {
             Window window=dialog.getWindow();
             if(window!=null){window.setLayout(WindowManager.LayoutParams.MATCH_PARENT,WindowManager.LayoutParams.MATCH_PARENT);window.setFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN,WindowManager.LayoutParams.FLAG_FULLSCREEN);}
             box.requestFocus();
-            video.setOnPreparedListener(player->{if(!done){player.setVolume(0f,0f);player.setLooping(false);video.start();}});
+            video.setOnPreparedListener(player->{if(!done){player.setVolume(1f,1f);player.setLooping(false);video.start();}});
             video.setOnCompletionListener(player->finish());
             video.setOnErrorListener((player,what,extra)->{finish();return true;});
             main.postDelayed(deadline,9000L);
