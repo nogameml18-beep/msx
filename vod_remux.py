@@ -528,7 +528,7 @@ class RemuxEngine:
             if not self.compat_enabled:
                 raise RemuxError('compat_disabled')
             if (not device or not owner or info.width<1 or info.height<1 or
-                    (info.width<=1920 and info.height<=1080) or info.width*info.height>4096*2160):
+                    info.width*info.height>4096*2160):
                 raise RemuxError('compat_unsupported')
         if (type(offset) not in (int,float) or not math.isfinite(offset) or offset < 0 or
                 offset > 172800 or (offset and (info.duration is None or offset >= info.duration))):

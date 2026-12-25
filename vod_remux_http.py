@@ -603,7 +603,11 @@ class RemuxHttp:
                 with self.grant(h,tickets,ref,owner):
                     pass
                 if action=='compat':
-                    if not (info.width>1920 or info.height>1080 or
+                    # Falha real de reprodução (ex.: iPhone code 4 num
+                    # 1080p HEVC) também libera o H.264 compatível; sem
+                    # tentativa prévia, só o heurístico 4K/HEVC10.
+                    if not (row.vod_playback_attempted or
+                        info.width>1920 or info.height>1080 or
                         info.video_codec=='hevc' and '10' in info.pixel_format and row.vod_item and
                         re.search(r'\b(?:4k|uhd|2160p)\b',row.vod_item.get('name',''),re.I)):
                         raise PermissionError('Mídia fora do modo 4K')
