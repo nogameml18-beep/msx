@@ -38,10 +38,10 @@ class AberturaLogomarca(unittest.TestCase):
         for name in ("msx-tv.html", "msx-cinema.html", "msx-classic.html"):
             html = server.ASSETS[name]
             self.assertIn('id="wvOpeningAnimation"', html, name)
-            self.assertIn("wvOpeningCanvas", html, name)
-            self.assertIn("wvOpeningMark", html, name)
-            self.assertNotIn("abertura-whovision", html, name)
-            self.assertNotIn("wvOpeningVideo", html, name)
+            self.assertIn("wvOpeningVideo", html, name)
+            self.assertIn(opening_animation.VIDEO_PATH, html, name)
+            self.assertIn(opening_animation.VIDEO_VERTICAL_PATH, html, name)
+            self.assertIn("Toque para entrar", html, name)
             self.assertIn("prefers-reduced-motion", html, name)
             self.assertIn("/tv/manifest.webmanifest", html, name)
             self.assertIn(brand_assets.APPLE_ICON_PATH, html, name)
@@ -147,6 +147,9 @@ class AberturaLogomarca(unittest.TestCase):
                 elif path in brand_assets.ASSET_PATHS:
                     data, kind = brand_assets.asset(path)
                     route.fulfill(status=200, content_type=kind, body=data)
+                elif path in opening_animation.ASSET_PATHS:
+                    status, data, kind, _h = opening_animation.asset(path)
+                    route.fulfill(status=status, content_type=kind, body=data)
                 elif path.startswith("/api/"):
                     route.fulfill(status=200, content_type="application/json",
                                   body="{}")
@@ -169,19 +172,25 @@ class AberturaLogomarca(unittest.TestCase):
                     self.assertIsNotNone(box, name)
                     self.assertAlmostEqual(box["width"], viewport["width"], delta=1, msg=name)
                     self.assertAlmostEqual(box["height"], viewport["height"], delta=1, msg=name)
-                    self.assertEqual(page.locator("video.wvOpeningVideo").count(), 0, name)
+                    self.assertEqual(page.locator("video.wvOpeningVideo").count(), 1, name)
                     page.screenshot(path=str(shots / f"browser-{name}.png"))
                     if name == "tv":
                         page.keyboard.press("Enter")
                     else:
                         page.mouse.click(viewport["width"] // 2,
                                          viewport["height"] // 2)
+                    page.wait_for_timeout(700)
+                    if overlay.count():
+                        page.keyboard.press("Enter")
                     overlay.wait_for(state="detached", timeout=3000)
                     self.assertTrue(page.locator("body").is_visible())
                     page.reload(wait_until="domcontentloaded")
                     page.locator("#wvOpeningAnimation").wait_for(
                         state="visible", timeout=5000)
                     page.keyboard.press("Enter")
+                    page.wait_for_timeout(700)
+                    if page.locator("#wvOpeningAnimation").count():
+                        page.keyboard.press("Enter")
                     page.locator("#wvOpeningAnimation").wait_for(
                         state="detached", timeout=3000)
                     context.close()
