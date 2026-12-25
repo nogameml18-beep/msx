@@ -1920,10 +1920,10 @@ public final class NativePlayerActivity extends Activity {
         if(audioBox!=null)audioBox.setVisibility(audio>1?View.VISIBLE:View.GONE);
         if(subtitleBox!=null)subtitleBox.setVisibility(text>0?View.VISIBLE:View.GONE);
     }
-    private Button addTrackRow(LinearLayout rows,String title,boolean selected,boolean enabled,Runnable action){
+    private Button addTrackRow(LinearLayout rows,String title,boolean selected,boolean enabled,boolean audio,Runnable action){
         Button button=action(title+(selected?"  ✓":""),selected,action);
         button.setAllCaps(false);button.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
-        button.setContentDescription(title+(selected?" · selecionada":"")+(enabled?"":" · incompatível"));
+        button.setContentDescription((audio?"Áudio: ":"Legendas: ")+title+(selected?" · selecionada":"")+(enabled?"":" · incompatível"));
         button.setEnabled(enabled);button.setFocusable(enabled);
         if(!enabled)button.setAlpha(.55f);
         button.setId(View.generateViewId());
@@ -1982,9 +1982,9 @@ public final class NativePlayerActivity extends Activity {
         LinearLayout rows=new LinearLayout(this);rows.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(rows);panel.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         Button preferred=null;
-        if(audio&&anySupported)addTrackRow(rows,"Automático",false,true,()->{chooseTrack(source,selector,item,generation,type,null,false);dialog.dismiss();});
+        if(audio&&anySupported)addTrackRow(rows,"Automático",false,true,audio,()->{chooseTrack(source,selector,item,generation,type,null,false);dialog.dismiss();});
         if(!audio&&anySupported){
-            Button off=addTrackRow(rows,"Desligadas",!anySelected,true,()->{chooseTrack(source,selector,item,generation,type,null,true);dialog.dismiss();});
+            Button off=addTrackRow(rows,"Desligadas",!anySelected,true,audio,()->{chooseTrack(source,selector,item,generation,type,null,true);dialog.dismiss();});
             if(!anySelected)preferred=off;
         }
         Map<String,Integer> counts=new HashMap<>();
@@ -1992,7 +1992,7 @@ public final class NativePlayerActivity extends Activity {
         for(TrackChoice choice:choices){
             String title=NativeTrackLabels.disambiguate(choice.label,choice.ordinal,counts.get(choice.label)>1);
             if(!choice.supported)title+=" · Incompatível";
-            Button button=addTrackRow(rows,title,choice.selected,choice.supported,()->{
+            Button button=addTrackRow(rows,title,choice.selected,choice.supported,audio,()->{
                 chooseTrack(source,selector,item,generation,type,choice,false);dialog.dismiss();
             });
             if(choice.selected&&choice.supported)preferred=button;

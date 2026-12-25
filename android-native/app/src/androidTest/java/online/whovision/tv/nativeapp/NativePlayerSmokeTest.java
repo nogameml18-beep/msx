@@ -150,16 +150,28 @@ public final class NativePlayerSmokeTest {
                 player.get().pause();
                 View audio=findByDescription(decor,"Áudio");assertNotNull(audio);assertTrue(audio.performClick());
             });
-            choose(ui,"Inglês");
-            assertTrue("Actual English audio selected",waitPlayer(instrumentation,8000,()->
-                selectedLanguage(player.get(),androidx.media3.common.C.TRACK_TYPE_AUDIO,"en","eng")));
+            choose(ui,"Áudio: Português");
+            assertTrue("Actual Portuguese audio selected by explicit override",waitPlayer(instrumentation,8000,()->
+                selectedOverride(player.get(),androidx.media3.common.C.TRACK_TYPE_AUDIO,"pt","por")));
+            instrumentation.runOnMainSync(()->{
+                View audio=findByDescription(screen.getWindow().getDecorView(),"Áudio");assertNotNull(audio);assertTrue(audio.performClick());
+            });
+            choose(ui,"Áudio: Inglês");
+            assertTrue("Actual English audio selected by explicit override",waitPlayer(instrumentation,8000,()->
+                selectedOverride(player.get(),androidx.media3.common.C.TRACK_TYPE_AUDIO,"en","eng")));
             instrumentation.runOnMainSync(()->{
                 View subtitle=findByDescription(screen.getWindow().getDecorView(),"Legendas");
                 assertNotNull(subtitle);assertTrue(subtitle.performClick());
             });
-            choose(ui,"Português");
-            assertTrue("Actual Portuguese subtitle selected",waitPlayer(instrumentation,8000,()->
-                selectedLanguage(player.get(),androidx.media3.common.C.TRACK_TYPE_TEXT,"pt","por")));
+            choose(ui,"Legendas: Inglês");
+            assertTrue("Actual English subtitle selected by explicit override",waitPlayer(instrumentation,8000,()->
+                selectedOverride(player.get(),androidx.media3.common.C.TRACK_TYPE_TEXT,"en","eng")));
+            instrumentation.runOnMainSync(()->{
+                View subtitle=findByDescription(screen.getWindow().getDecorView(),"Legendas");assertNotNull(subtitle);assertTrue(subtitle.performClick());
+            });
+            choose(ui,"Legendas: Português");
+            assertTrue("Actual Portuguese subtitle selected by explicit override",waitPlayer(instrumentation,8000,()->
+                selectedOverride(player.get(),androidx.media3.common.C.TRACK_TYPE_TEXT,"pt","por")));
             instrumentation.runOnMainSync(()->{player.get().seekTo(2000);player.get().play();});
             assertTrue("Actual subtitle cue decoded",waitPlayer(instrumentation,8000,()->{
                 for(androidx.media3.common.text.Cue cue:player.get().getCurrentCues().cues)
@@ -170,8 +182,9 @@ public final class NativePlayerSmokeTest {
                 player.get().pause();View subtitle=findByDescription(screen.getWindow().getDecorView(),"Legendas");
                 assertNotNull(subtitle);assertTrue(subtitle.performClick());
             });
-            choose(ui,"Desligadas");
+            choose(ui,"Legendas: Desligadas");
             assertTrue("Off disables the actual text track and clears cues",waitPlayer(instrumentation,8000,()->{
+                if(!player.get().getTrackSelectionParameters().disabledTrackTypes.contains(androidx.media3.common.C.TRACK_TYPE_TEXT))return false;
                 for(androidx.media3.common.Tracks.Group g:player.get().getCurrentTracks().getGroups())
                     if(g.getType()==androidx.media3.common.C.TRACK_TYPE_TEXT&&g.isSelected())return false;
                 return player.get().getCurrentCues().cues.isEmpty();
@@ -184,14 +197,16 @@ public final class NativePlayerSmokeTest {
     }
     private static void choose(androidx.test.uiautomator.UiDevice ui,String startsWith){
         androidx.test.uiautomator.UiObject2 row=ui.wait(androidx.test.uiautomator.Until.findObject(
-            androidx.test.uiautomator.By.textContains(startsWith)),5000);
+            androidx.test.uiautomator.By.descStartsWith(startsWith)),5000);
         assertNotNull("Opção disponível: "+startsWith,row);row.click();
+        assertTrue("Diálogo da faixa fechado após o toque: "+startsWith,ui.wait(androidx.test.uiautomator.Until.gone(androidx.test.uiautomator.By.descStartsWith(startsWith)),5000));
     }
-    private static boolean selectedLanguage(Player player,int type,String shortCode,String longCode){
+    private static boolean selectedOverride(Player player,int type,String shortCode,String longCode){
         for(androidx.media3.common.Tracks.Group g:player.getCurrentTracks().getGroups())if(g.getType()==type)
             for(int i=0;i<g.length;i++)if(g.isTrackSelected(i)){
                 String language=g.getTrackFormat(i).language;
-                if(shortCode.equals(language)||longCode.equals(language))return true;
+                androidx.media3.common.TrackSelectionOverride override=player.getTrackSelectionParameters().overrides.get(g.getMediaTrackGroup());
+                if((shortCode.equals(language)||longCode.equals(language))&&override!=null&&override.trackIndices.contains(i))return true;
             }
         return false;
     }
