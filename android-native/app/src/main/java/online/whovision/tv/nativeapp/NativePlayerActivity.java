@@ -109,9 +109,14 @@ public final class NativePlayerActivity extends Activity {
     // In-process debug instrumentation only. No Intent or network input can
     // enable local fixture playback, and release always enforces HTTPS.
     private static volatile boolean previewFixture;
+    private static volatile String previewFixtureName="wv-player-fixture.mp4";
     static void installTestMedia(boolean enabled) {
         if(!BuildConfig.DEBUG)throw new SecurityException("Instrumentação restrita a debug");
-        previewFixture=enabled;
+        previewFixtureName="wv-player-fixture.mp4";previewFixture=enabled;
+    }
+    static void installTestMediaFile(String name){
+        if(!BuildConfig.DEBUG||name==null||!name.matches("wv-tracks-[A-Za-z0-9_.-]+"))throw new SecurityException("Instrumentação restrita a debug");
+        previewFixtureName=name;previewFixture=true;
     }
     private String fixtureMedia;
     private static volatile DataSource.Factory previewLiveTestSource;
@@ -124,8 +129,10 @@ public final class NativePlayerActivity extends Activity {
     private FrameLayout stage;private GestureDetector playerGestures;
     private PlayerView view;
     private LinearLayout playerHeader,errorCard,osdBar,guidePanel,loadingChip;
-    private View panelScrim,audioBox,subtitleBox,previousBox;
+    private View panelScrim,audioBox,subtitleBox,combinedTracksBox,previousBox;
+    private static final int TRACKS_COMBINED=-100;
     private FrameLayout trackPanel;
+    private int trackPanelType=TRACKS_COMBINED;
     private View trackReturnFocus;
     private final java.util.ArrayList<Button> trackFocusRows=new java.util.ArrayList<>();
     private final java.util.HashMap<View,Integer> trackAccessibility=new java.util.HashMap<>();
@@ -221,7 +228,7 @@ public final class NativePlayerActivity extends Activity {
         super.onCreate(state);
         String raw = getIntent().getStringExtra("url");
         if(BuildConfig.DEBUG&&previewFixture){
-            java.io.File file=new java.io.File(getCacheDir(),"wv-player-fixture.mp4");
+            java.io.File file=new java.io.File(getCacheDir(),previewFixtureName);
             if(file.isFile())fixtureMedia=Uri.fromFile(file).toString();
         }
         validSource = fixtureMedia!=null||NativeMediaPolicy.https(raw);
@@ -624,6 +631,14 @@ public final class NativePlayerActivity extends Activity {
                         :circularIcon("subtitle","Legendas",()->trackDialog(C.TRACK_TYPE_TEXT),null,false);
                     subtitleBox.setVisibility(live?View.GONE:View.VISIBLE);row.addView(subtitleBox);
                     break;
+                case "tracks":
+                    combinedTracksBox=circularIcon("subtitle","Áudios e legendas",()->trackDialog(TRACKS_COMBINED),null,false);
+                    if(combinedTracksBox instanceof LinearLayout){
+                        TextView tracksCaption=(TextView)((LinearLayout)combinedTracksBox).getChildAt(1);
+                        tracksCaption.setMaxLines(2);tracksCaption.setEllipsize(null);
+                        tracksCaption.setText("Áudios e\nlegendas");
+                    }
+                    row.addView(combinedTracksBox);break;
                 case "speed": {
                     Button[] speedOut=new Button[1];
                     row.addView(circular(
@@ -1399,7 +1414,7 @@ public final class NativePlayerActivity extends Activity {
             trackSelector.setParameters(trackSelector.buildUponParameters().clearOverridesOfType(C.TRACK_TYPE_AUDIO)
                 .setPreferredAudioLanguage(language.isEmpty()?null:language));
         }
-        player.setMediaItem(MediaItem.fromUri(Uri.parse(fixtureMedia==null?url:fixtureMedia)),0L);
+        player.setMediaItem(vodMediaItem(fixtureMedia==null?url:fixtureMedia,item,null),0L);
         player.setPlaybackSpeed(playbackSpeed);
         player.prepare();
         player.setPlayWhenReady(true);
@@ -1808,7 +1823,7 @@ public final class NativePlayerActivity extends Activity {
                     vodReloading=false;liveOutput=grant.output;if(grant.originalFallback)Toast.makeText(this,"Usando o formato original deste canal.",Toast.LENGTH_SHORT).show();
                     cacheAuthorized(index,url);
                     if(live)beginLiveSource(url,liveOutput,false);
-                    else{telemetry.reset(SystemClock.elapsedRealtime(),"ExoPlayer","VOD");player.setMediaItem(MediaItem.fromUri(Uri.parse(url)));if(position>0)player.seekTo(position);player.prepare();player.setPlayWhenReady(true);}
+                    else{telemetry.reset(SystemClock.elapsedRealtime(),"ExoPlayer","VOD");player.setMediaItem(vodMediaItem(url,source,null));if(position>0)player.seekTo(position);player.prepare();player.setPlayWhenReady(true);}
                     showOsd();refreshProgram();
                 });
             }catch(Exception e){
@@ -1913,12 +1928,9 @@ public final class NativePlayerActivity extends Activity {
     }
     private void refreshTrackButtons(){
         if(!live){
-            // One or zero supported audio tracks offers no switching action.
-            int supportedAudio=0;
-            if(player!=null&&alternate==null)for(Tracks.Group group:player.getCurrentTracks().getGroups())
-                if(group.getType()==C.TRACK_TYPE_AUDIO)for(int i=0;i<group.length;i++)if(group.isTrackSupported(i))supportedAudio++;
-            if(audioBox!=null)audioBox.setVisibility(NativeTrackLabels.showAudioSelector(supportedAudio)?View.VISIBLE:View.GONE);
-            if(subtitleBox!=null)subtitleBox.setVisibility(View.VISIBLE);
+            // Keep discovery available even for hard-coded subtitles or single
+            // audio streams. Only actual Media3 choices appear in the menu.
+            if(combinedTracksBox!=null)combinedTracksBox.setVisibility(View.VISIBLE);
             return;
         }
         // Preserve live controls and alternative engine behaviour.
@@ -1977,43 +1989,23 @@ public final class NativePlayerActivity extends Activity {
     }
     private void trackDialog(int type){
         if(stage==null||trackPanel!=null)return;
+        final boolean combined=type==TRACKS_COMBINED;
         final boolean audio=type==C.TRACK_TYPE_AUDIO;
-        trackReturnFocus=audio?audioBox:subtitleBox;
+        trackPanelType=type;
+        trackReturnFocus=combined?combinedTracksBox:audio?audioBox:subtitleBox;
         final ExoPlayer source=player;final DefaultTrackSelector selector=trackSelector;
         final MediaItem item=source==null?null:source.getCurrentMediaItem();
         final int generation=episodeGeneration;
-        final List<TrackChoice> choices=currentChoices(source,type);
         LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(dp(18),dp(16),dp(18),dp(14));panel.setBackground(shape(0xff181320,18,0xff503c69));
-        panel.addView(label(audio?"Áudio":"Legendas",tv?24:21,Color.WHITE,true));
-        boolean anySupported=false,anySelected=false;
-        for(TrackChoice choice:choices){anySupported|=choice.supported;anySelected|=choice.selected;}
-        String hint;
-        if(choices.isEmpty()){
-            boolean waiting=source==null||source.getPlaybackState()==Player.STATE_IDLE||source.getPlaybackState()==Player.STATE_BUFFERING;
-            hint=waiting?"Aguardando as faixas da fonte.":"Esta fonte não disponibiliza "+(audio?"faixas de áudio.":"legendas.");
-        }else if(!anySupported)hint="A fonte tem faixas, mas elas não são compatíveis com este aparelho.";
-        else hint=audio?"Escolha uma faixa de áudio da fonte.":"Escolha uma legenda da fonte ou deixe desligada.";
-        TextView status=label(hint,tv?15:13,0xffcfcae5,false);
-        status.setPadding(0,dp(6),0,dp(10));panel.addView(status);
+        panel.addView(label(combined?"Áudios e legendas":audio?"Áudio":"Legendas",tv?24:21,Color.WHITE,true));
         ScrollView scroll=hiddenScroll();scroll.setFillViewport(true);scroll.setVerticalScrollBarEnabled(true);scroll.setScrollbarFadingEnabled(false);scroll.setScrollBarStyle(View.SCROLLBARS_INSIDE_OVERLAY);
         LinearLayout rows=new LinearLayout(this);rows.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(rows);panel.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-        Button preferred=null;
-        if(audio&&anySupported)addTrackRow(rows,"Automático",false,true,audio,()->{chooseTrack(source,selector,item,generation,type,null,false);closeTrackPanel(true);});
-        if(!audio&&anySupported){
-            Button off=addTrackRow(rows,"Desligadas",!anySelected,true,audio,()->{chooseTrack(source,selector,item,generation,type,null,true);closeTrackPanel(true);});
-            if(!anySelected)preferred=off;
-        }
-        Map<String,Integer> counts=new HashMap<>();
-        for(TrackChoice choice:choices)counts.put(choice.label,counts.containsKey(choice.label)?counts.get(choice.label)+1:1);
-        for(TrackChoice choice:choices){
-            String title=NativeTrackLabels.disambiguate(choice.label,choice.ordinal,counts.get(choice.label)>1);
-            if(!choice.supported)title+=" · Incompatível";
-            Button button=addTrackRow(rows,title,choice.selected,choice.supported,audio,()->{
-                chooseTrack(source,selector,item,generation,type,choice,false);closeTrackPanel(true);
-            });
-            if(choice.selected&&choice.supported)preferred=button;
+        Button preferred=addTrackSection(rows,combined?C.TRACK_TYPE_AUDIO:type,source,selector,item,generation,combined);
+        if(combined){
+            Button preferredText=addTrackSection(rows,C.TRACK_TYPE_TEXT,source,selector,item,generation,true);
+            if(preferred==null)preferred=preferredText;
         }
         Button close=action("Voltar",false,()->closeTrackPanel(true));
         panel.addView(close,new LinearLayout.LayoutParams(-1,dp(48)));
@@ -2056,6 +2048,56 @@ public final class NativePlayerActivity extends Activity {
                 initial.requestFocus();
                 revealTrackRow(initial);
             }
+        });
+    }
+    private Button addTrackSection(LinearLayout rows,int type,ExoPlayer source,DefaultTrackSelector selector,MediaItem item,int generation,boolean heading){
+        final boolean audio=type==C.TRACK_TYPE_AUDIO;
+        final List<TrackChoice> choices=currentChoices(source,type);
+        if(heading){
+            TextView section=label(audio?"Áudios":"Legendas",tv?19:16,0xffe1c7ff,true);
+            section.setPadding(0,dp(10),0,dp(4));rows.addView(section);
+        }
+        boolean anySupported=false,anySelected=false;
+        for(TrackChoice choice:choices){anySupported|=choice.supported;anySelected|=choice.selected;}
+        boolean waiting=source==null||source.getPlaybackState()==Player.STATE_IDLE||
+            (source.getPlaybackState()==Player.STATE_BUFFERING&&source.getCurrentTracks().isEmpty());
+        String hint;
+        if(choices.isEmpty()){
+            if(waiting)hint="Verificando as faixas da fonte…";
+            else if(audio)hint="Nenhuma faixa de áudio separada detectada nesta fonte.";
+            else hint="Nenhuma faixa de legenda detectada nesta fonte. Textos incorporados à imagem não podem ser desligados.";
+        }else if(!anySupported)hint="A fonte tem faixas, mas elas não são compatíveis com este aparelho.";
+        else if(audio)hint=choices.size()==1?"Uma faixa de áudio disponível.":"Escolha uma faixa de áudio da fonte.";
+        else hint="Escolha uma legenda da fonte ou deixe desligada.";
+        TextView status=label(hint,tv?15:13,0xffcfcae5,false);
+        status.setPadding(0,dp(2),0,dp(8));rows.addView(status);
+        Button preferred=null;
+        if(audio&&anySupported)addTrackRow(rows,"Automático",false,true,true,()->{chooseTrack(source,selector,item,generation,type,null,false);closeTrackPanel(true);});
+        if(!audio&&anySupported){
+            Button off=addTrackRow(rows,"Desligadas",!anySelected,true,false,()->{chooseTrack(source,selector,item,generation,type,null,true);closeTrackPanel(true);});
+            if(!anySelected)preferred=off;
+        }
+        Map<String,Integer> counts=new HashMap<>();
+        for(TrackChoice choice:choices)counts.put(choice.label,counts.containsKey(choice.label)?counts.get(choice.label)+1:1);
+        for(TrackChoice choice:choices){
+            String title=NativeTrackLabels.disambiguate(choice.label,choice.ordinal,counts.get(choice.label)>1);
+            if(!choice.supported)title+=" · Incompatível";
+            Button button=addTrackRow(rows,title,choice.selected,choice.supported,audio,()->{
+                chooseTrack(source,selector,item,generation,type,choice,false);closeTrackPanel(true);
+            });
+            if(choice.selected&&choice.supported)preferred=button;
+        }
+        return preferred;
+    }
+    private void refreshOpenTrackPanel(){
+        final FrameLayout open=trackPanel;
+        if(open==null)return;
+        final int type=trackPanelType;
+        handler.post(()->{
+            // Selection and dismissal may already have completed. Never reopen
+            // a panel the user closed, and never reload the playing media.
+            if(trackPanel!=open||isFinishing())return;
+            closeTrackPanel(false);trackDialog(type);
         });
     }
     private void closeTrackPanel(boolean restoreFocus){
@@ -2117,6 +2159,13 @@ public final class NativePlayerActivity extends Activity {
         if(alternate!=null&&alternateState!=null)return alternateState.state==NativeAlternateLiveEngine.State.PLAYING?"Reproduzindo":alternateState.state==NativeAlternateLiveEngine.State.PAUSED?"Pausado":alternateState.state==NativeAlternateLiveEngine.State.ERROR?"Indisponível":"Carregando";
         return player==null?"Iniciando":player.getPlaybackState()==Player.STATE_READY?(player.isPlaying()?"Reproduzindo":"Pausado"):player.getPlaybackState()==Player.STATE_BUFFERING?"Carregando":player.getPlaybackState()==Player.STATE_ENDED?"Terminado":"Iniciando";
     }
+    private String diagnosticTracks(int type){
+        if(player==null||alternate!=null)return "—";
+        int total=0,supported=0,selected=0;
+        for(Tracks.Group group:player.getCurrentTracks().getGroups())if(group.getType()==type)
+            for(int i=0;i<group.length;i++){total++;if(group.isTrackSupported(i))supported++;if(group.isTrackSelected(i))selected++;}
+        return total+" detectadas · "+supported+" compatíveis · "+selected+" selecionadas";
+    }
     private void diagnosticDialog(){
         android.app.Dialog dialog=new android.app.Dialog(this);dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
         LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);panel.setPadding(dp(14),dp(12),dp(14),dp(12));panel.setBackground(shape(0xf2181320,18,0xff604582));
@@ -2124,7 +2173,7 @@ public final class NativePlayerActivity extends Activity {
         // Keep engine metadata truthful. The app uses Media3 by default, alternate surface only when selected.
         panel.addView(label("Informações reais da transmissão · WhoVision Media3 / alternativas",11,0xffbfb3d1,false));
         ScrollView scroll=hiddenScroll();LinearLayout rows=new LinearLayout(this);rows.setOrientation(LinearLayout.VERTICAL);rows.setPadding(0,dp(9),0,dp(4));scroll.addView(rows);panel.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-        String[] keys={"Player","Estado","Vídeo","Áudio","Taxa do vídeo","Download agora","Buffer à frente","Travamentos","Quadros perdidos","Reconexões","Tentativas","Servidor lembrado","Tempo de abertura","Tocando há","Buffer","Tela","Aspecto"};
+        String[] keys={"Player","Estado","Vídeo","Áudio","Faixas de áudio","Faixas de legenda","Taxa do vídeo","Download agora","Buffer à frente","Travamentos","Quadros perdidos","Reconexões","Tentativas","Servidor lembrado","Tempo de abertura","Tocando há","Buffer","Tela","Aspecto"};
         java.util.LinkedHashMap<String,TextView> fields=new java.util.LinkedHashMap<>();for(String key:keys)fields.put(key,diagnosticFact(rows,key));
         Runnable update=new Runnable(){public void run(){if(!dialog.isShowing()||isFinishing())return;long now=SystemClock.elapsedRealtime();
             fields.get("Player").setText(engineName()+" · "+(live?formatName():"VOD"));fields.get("Estado").setText(measuredState());
@@ -2136,7 +2185,7 @@ public final class NativePlayerActivity extends Activity {
                 if(a!=null)audioLabel=safeDiagnostic(a.language)+(a.codecs==null?"":" · "+a.codecs);
                 if(player.getPlaybackState()!=Player.STATE_IDLE)ahead=Math.max(0,player.getTotalBufferedDuration()/1000)+" s";
             }
-            fields.get("Vídeo").setText(videoLabel);fields.get("Áudio").setText(audioLabel);fields.get("Taxa do vídeo").setText(videoRate);
+            fields.get("Vídeo").setText(videoLabel);fields.get("Áudio").setText(audioLabel);fields.get("Faixas de áudio").setText(diagnosticTracks(C.TRACK_TYPE_AUDIO));fields.get("Faixas de legenda").setText(diagnosticTracks(C.TRACK_TYPE_TEXT));fields.get("Taxa do vídeo").setText(videoRate);
             fields.get("Download agora").setText(rateLabel(measuredDownloadBps(now)));fields.get("Buffer à frente").setText(ahead);
             fields.get("Travamentos").setText(String.valueOf(telemetry.stalls()));fields.get("Quadros perdidos").setText(alternate==null?String.valueOf(telemetry.droppedFrames()):alternateState!=null&&alternateState.lostFrames>=0?String.valueOf(alternateState.lostFrames):"—");
             fields.get("Reconexões").setText(telemetry.reconnects()+" · vigia "+telemetry.watchdogs());fields.get("Tentativas").setText(telemetry.attemptLog());
@@ -2203,6 +2252,13 @@ public final class NativePlayerActivity extends Activity {
         long now=SystemClock.elapsedRealtime();if(!telemetry.frame(now))return;
         openingShown=true;telemetry.state(now,false,actuallyPlaying());
         if(preferences.timing())Toast.makeText(this,String.format(Locale.forLanguageTag("pt-BR"),"Aberto em %.1f s",telemetry.openingMs()/1000d),Toast.LENGTH_SHORT).show();
+    }
+    private MediaItem vodMediaItem(String url,JSONObject source,String explicitMime){
+        String mime=NativeMediaPolicy.vodMime(url,explicitMime,source==null?null:source.optString("mime"),
+            source==null?null:source.optString("container_extension"));
+        MediaItem.Builder item=new MediaItem.Builder().setUri(Uri.parse(url));
+        if(mime!=null)item.setMimeType(mime);
+        return item.build();
     }
     private MediaItem mediaItem(String url,String format){
         MediaItem.Builder b=new MediaItem.Builder().setUri(Uri.parse(url));if("m3u8".equals(format))b.setMimeType(MimeTypes.APPLICATION_M3U8);else if("ts".equals(format))b.setMimeType("video/mp2t");return b.build();
@@ -2405,6 +2461,7 @@ public final class NativePlayerActivity extends Activity {
                 }
             }
             @Override public void onPlaybackStateChanged(int state) {
+                if(state==Player.STATE_READY)refreshOpenTrackPanel();
                 // Badge stays AO VIVO/CINEMA; buffering only drives the
                 // hysteresis loading chip (no CARREGANDO/AO VIVO flicker).
                 if(state==Player.STATE_READY){
@@ -2421,7 +2478,7 @@ public final class NativePlayerActivity extends Activity {
             }
             @Override public void onIsPlayingChanged(boolean isPlaying){if(alternate==null)telemetry.state(SystemClock.elapsedRealtime(),player.getPlaybackState()==Player.STATE_BUFFERING&&player.getPlayWhenReady(),isPlaying);observePlayerPresence();}
             @Override public void onTracksChanged(Tracks tracks) {
-                refreshTrackButtons();
+                refreshTrackButtons();refreshOpenTrackPanel();
             }
             @Override public void onVideoSizeChanged(VideoSize size) {
                 if(Build.VERSION.SDK_INT>=26&&isInPictureInPictureMode()){
@@ -2456,10 +2513,7 @@ public final class NativePlayerActivity extends Activity {
         if(live){beginLiveSource(startUrl,requestedOutput(),true);}
         else{
             activeEngine="exo";activeLiveFormat="auto";telemetry.reset(SystemClock.elapsedRealtime(),"ExoPlayer","VOD");
-            MediaItem.Builder item = new MediaItem.Builder().setUri(Uri.parse(startUrl));
-            String mime = NativeMediaPolicy.mime(getIntent().getStringExtra("mime"));
-            if (mime != null) item.setMimeType(mime);
-            player.setMediaItem(item.build());player.setPlaybackSpeed(playbackSpeed);
+            player.setMediaItem(vodMediaItem(startUrl,liveHolder==null?null:liveHolder.current(),getIntent().getStringExtra("mime")));player.setPlaybackSpeed(playbackSpeed);
             if(saved>0)player.seekTo(saved);player.setPlayWhenReady(false);player.prepare();
         }
         // Returning after Stop with an expired authorized URL: re-authorize

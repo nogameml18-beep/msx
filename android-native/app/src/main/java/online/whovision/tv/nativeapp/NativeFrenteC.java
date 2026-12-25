@@ -179,10 +179,8 @@ final class NativeFrenteC {
             actions.add("subtitle");
         }
         if (!live) {
-            // Always show the two track selectors in VOD, including truthful
-            // no-track/unsupported states; place them before optional rails.
-            actions.add("audio");
-            actions.add("subtitle");
+            // One combined VOD menu, with independently discovered real tracks.
+            actions.add("tracks");
             actions.add("speed");
             actions.add("episodes");
             actions.add("next");

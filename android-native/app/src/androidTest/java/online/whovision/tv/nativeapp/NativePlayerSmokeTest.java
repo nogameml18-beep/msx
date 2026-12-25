@@ -92,10 +92,12 @@ public final class NativePlayerSmokeTest {
             // control, but must report absence rather than invent a language.
             androidx.test.uiautomator.UiDevice ui=androidx.test.uiautomator.UiDevice.getInstance(instrumentation);
             instrumentation.runOnMainSync(()->{
-                View subtitle=findByDescription(screen.getWindow().getDecorView(),"Legendas");
+                View subtitle=findByDescription(screen.getWindow().getDecorView(),"Áudios e legendas");
                 assertNotNull(subtitle);assertTrue(subtitle.isShown());assertTrue(subtitle.performClick());
+                assertNull(findByDescription(screen.getWindow().getDecorView(),"Áudio"));
+                assertNull(findByDescription(screen.getWindow().getDecorView(),"Legendas"));
             });
-            assertTrue(ui.wait(androidx.test.uiautomator.Until.hasObject(androidx.test.uiautomator.By.textContains("não disponibiliza legendas")),5000));
+            assertTrue(ui.wait(androidx.test.uiautomator.Until.hasObject(androidx.test.uiautomator.By.textContains("Nenhuma faixa de legenda detectada")),5000));
             ui.pressBack();
             // Capture only the synthetic geometric fixture and native controls.
             try(InputStream shell=new android.os.ParcelFileDescriptor.AutoCloseInputStream(instrumentation.getUiAutomation().executeShellCommand("screencap -p /data/local/tmp/wv-native-ui-player.png"))){
@@ -150,7 +152,7 @@ public final class NativePlayerSmokeTest {
                 View decor=screen.getWindow().getDecorView();
                 assertNull("A holder nao deve gerar favoritos no player VOD",findByDescription(decor,"Favoritar"));
                 player.get().pause();
-                View audio=findByDescription(decor,"Áudio");assertNotNull(audio);assertTrue(audio.performClick());
+                View audio=findByDescription(decor,"Áudios e legendas");assertNotNull(audio);assertTrue(audio.performClick());
             });
             assertTrue("Seletor recebe foco local",waitPlayer(instrumentation,5000,()->{
                 View overlay=screen.trackDialogDecorForTest();
@@ -172,7 +174,7 @@ public final class NativePlayerSmokeTest {
             instrumentation.runOnMainSync(screen::onBackPressed);
             assertTrue("Voltar fecha só o seletor",waitPlayer(instrumentation,5000,()->screen.trackDialogDecorForTest()==null&&!screen.isFinishing()));
             instrumentation.runOnMainSync(()->{
-                View audio=findByDescription(screen.getWindow().getDecorView(),"Áudio");assertNotNull(audio);assertTrue(audio.performClick());
+                View audio=findByDescription(screen.getWindow().getDecorView(),"Áudios e legendas");assertNotNull(audio);assertTrue(audio.performClick());
             });
             choose(instrumentation,screen,"Áudio: Português",true);
             assertTrue("Actual Portuguese audio selected by explicit override",waitPlayer(instrumentation,8000,()->
@@ -184,7 +186,7 @@ public final class NativePlayerSmokeTest {
             assertTrue("Fixture avançando antes de trocar áudio",waitPlayer(instrumentation,8000,()->player.get().isPlaying()&&player.get().getCurrentPosition()>=2500));
             instrumentation.runOnMainSync(()->{
                 playingItem.set(player.get().getCurrentMediaItem());beforeTrackChange[0]=player.get().getCurrentPosition();
-                View audio=findByDescription(screen.getWindow().getDecorView(),"Áudio");assertNotNull(audio);assertTrue(audio.performClick());
+                View audio=findByDescription(screen.getWindow().getDecorView(),"Áudios e legendas");assertNotNull(audio);assertTrue(audio.performClick());
             });
             choose(instrumentation,screen,"Áudio: Inglês",false);
             assertTrue("Actual English audio selected by explicit override",waitPlayer(instrumentation,8000,()->
@@ -195,14 +197,14 @@ public final class NativePlayerSmokeTest {
                 &&player.get().getCurrentPosition()>=beforeTrackChange[0]-500&&player.get().getCurrentPosition()<20000));
             instrumentation.runOnMainSync(()->player.get().pause());
             instrumentation.runOnMainSync(()->{
-                View subtitle=findByDescription(screen.getWindow().getDecorView(),"Legendas");
+                View subtitle=findByDescription(screen.getWindow().getDecorView(),"Áudios e legendas");
                 assertNotNull(subtitle);assertTrue(subtitle.performClick());
             });
             choose(instrumentation,screen,"Legendas: Inglês",false);
             assertTrue("Actual English subtitle selected by explicit override",waitPlayer(instrumentation,8000,()->
                 selectedOverride(player.get(),androidx.media3.common.C.TRACK_TYPE_TEXT,"en","eng")));
             instrumentation.runOnMainSync(()->{
-                View subtitle=findByDescription(screen.getWindow().getDecorView(),"Legendas");assertNotNull(subtitle);assertTrue(subtitle.performClick());
+                View subtitle=findByDescription(screen.getWindow().getDecorView(),"Áudios e legendas");assertNotNull(subtitle);assertTrue(subtitle.performClick());
             });
             choose(instrumentation,screen,"Legendas: Português",false);
             assertTrue("Actual Portuguese subtitle selected by explicit override",waitPlayer(instrumentation,8000,()->
@@ -214,7 +216,7 @@ public final class NativePlayerSmokeTest {
                 return false;
             }));
             instrumentation.runOnMainSync(()->{
-                player.get().pause();View subtitle=findByDescription(screen.getWindow().getDecorView(),"Legendas");
+                player.get().pause();View subtitle=findByDescription(screen.getWindow().getDecorView(),"Áudios e legendas");
                 assertNotNull(subtitle);assertTrue(subtitle.performClick());
             });
             choose(instrumentation,screen,"Legendas: Desligadas",false);
@@ -225,7 +227,7 @@ public final class NativePlayerSmokeTest {
                 return player.get().getCurrentCues().cues.isEmpty();
             }));
             instrumentation.runOnMainSync(()->{
-                View audio=findByDescription(screen.getWindow().getDecorView(),"Áudio");assertNotNull(audio);assertTrue(audio.performClick());
+                View audio=findByDescription(screen.getWindow().getDecorView(),"Áudios e legendas");assertNotNull(audio);assertTrue(audio.performClick());
             });
             choose(instrumentation,screen,"Áudio: Automático",false);
             assertEquals("",prefs.vodAudioLanguage());
@@ -239,6 +241,69 @@ public final class NativePlayerSmokeTest {
             if(activity!=null){final NativePlayerActivity closing=activity;instrumentation.runOnMainSync(closing::finish);instrumentation.waitForIdleSync();}
             NativeLiveSession.clear(holder);
             NativePlayerActivity.installTestMedia(false);fixture.delete();
+        }
+    }
+    /** Real containers and HLS sidecar playlists, generated locally from the
+     * synthetic MP4. No protected content, remote server, or mocked player. */
+    @Test public void vodFormatsExposeTracksFromActualSource() throws Exception {
+        Instrumentation instrumentation=InstrumentationRegistry.getInstrumentation();
+        Context target=instrumentation.getTargetContext();
+        String[] assets=instrumentation.getContext().getAssets().list("wv-vod-formats");
+        assertNotNull(assets);
+        for(String asset:assets)try(InputStream in=instrumentation.getContext().getAssets().open("wv-vod-formats/"+asset);
+                                  OutputStream out=new FileOutputStream(new File(target.getCacheDir(),asset))){
+            byte[] bytes=new byte[4096];int n;while((n=in.read(bytes))!=-1)out.write(bytes,0,n);
+        }
+        NativePlaybackPrefs prefs=new NativePlaybackPrefs(target,"preview","principal");
+        try{
+            for(String file:new String[]{"wv-tracks-multi.mkv","wv-tracks-multi.ts","wv-tracks-master.m3u8"}){
+                boolean hasText=!file.endsWith(".ts");prefs.rememberVodAudioLanguage(null);
+                NativePlayerActivity.installTestMediaFile(file);
+                NativePlayerActivity activity=null;
+                try{
+                    activity=(NativePlayerActivity)instrumentation.startActivitySync(new Intent(target,NativePlayerActivity.class)
+                        .putExtra("title","Fixture "+file).putExtra("live",false).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                    final NativePlayerActivity screen=activity;
+                    AtomicReference<Player> player=new AtomicReference<>();
+                    assertTrue("Faixas reais da fonte "+file,waitPlayer(instrumentation,15000,()->{
+                        PlayerView pv=findPlayer(screen.getWindow().getDecorView());Player x=pv==null?null:pv.getPlayer();
+                        player.set(x);if(x==null||x.getPlaybackState()!=Player.STATE_READY)return false;
+                        int audio=0,text=0;
+                        for(androidx.media3.common.Tracks.Group g:x.getCurrentTracks().getGroups())for(int i=0;i<g.length;i++)
+                            if(g.isTrackSupported(i)){if(g.getType()==androidx.media3.common.C.TRACK_TYPE_AUDIO)audio++;if(g.getType()==androidx.media3.common.C.TRACK_TYPE_TEXT)text++;}
+                        return audio>=2&&(hasText?text>=1:text==0);
+                    }));
+                    instrumentation.runOnMainSync(()->{
+                        player.get().pause();player.get().seekTo(0);
+                        View menu=findByDescription(screen.getWindow().getDecorView(),"Áudios e legendas");
+                        assertNotNull(menu);assertTrue(menu.performClick());
+                    });
+                    // Both languages come from the actual stream or manifest.
+                    choose(instrumentation,screen,"Áudio: Português",true);
+                    assertTrue("Áudio PT da fonte "+file,waitPlayer(instrumentation,8000,()->selectedOverride(player.get(),androidx.media3.common.C.TRACK_TYPE_AUDIO,"pt","por")));
+                    instrumentation.runOnMainSync(()->findByDescription(screen.getWindow().getDecorView(),"Áudios e legendas").performClick());
+                    choose(instrumentation,screen,"Áudio: Inglês",false);
+                    assertTrue("Áudio EN da fonte "+file,waitPlayer(instrumentation,8000,()->selectedOverride(player.get(),androidx.media3.common.C.TRACK_TYPE_AUDIO,"en","eng")));
+                    if(hasText){
+                        instrumentation.runOnMainSync(()->findByDescription(screen.getWindow().getDecorView(),"Áudios e legendas").performClick());
+                        choose(instrumentation,screen,"Legendas: Português",false);
+                        assertTrue("Legenda real da fonte "+file,waitPlayer(instrumentation,8000,()->selectedOverride(player.get(),androidx.media3.common.C.TRACK_TYPE_TEXT,"pt","por")));
+                        instrumentation.runOnMainSync(()->{player.get().seekTo(2000);player.get().play();});
+                        assertTrue("Legenda decodificada da fonte "+file,waitPlayer(instrumentation,8000,()->{
+                            for(androidx.media3.common.text.Cue cue:player.get().getCurrentCues().cues)
+                                if(cue.text!=null&&cue.text.toString().contains("Legenda"))return true;
+                            return false;
+                        }));
+                    }
+                }finally{
+                    if(activity!=null){final NativePlayerActivity closing=activity;instrumentation.runOnMainSync(closing::finish);instrumentation.waitForIdleSync();}
+                    NativePlayerActivity.installTestMedia(false);
+                }
+            }
+        }finally{
+            prefs.rememberVodAudioLanguage(null);
+            NativePlayerActivity.installTestMedia(false);
+            for(String asset:assets)new File(target.getCacheDir(),asset).delete();
         }
     }
     private static View trackRow(View v,String prefix){
