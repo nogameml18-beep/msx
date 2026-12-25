@@ -186,10 +186,12 @@ class HomeCache:
             with file.open('rb') as handle:data=handle.read(_MAX_BYTES+1)
             if len(data)>_MAX_BYTES:return None
             value=json.loads(data)
+            # Previous policy snapshots can contain already-quarantined art.
+            if value.get('home_policy')!=4:return None
             elapsed=self.clock()-value['at']
             if not 0<=elapsed<=self.stale:return None
             rows=snapshot(value['rows'],key[-1],disk=True)
-            return (value['at'],rows,self.fresh if value.get('home_policy')==3 and not value.get('private_art') and all(r.get('logo') for r in rows) else 0) if rows else None
+            return (value['at'],rows,self.fresh if value.get('home_policy')==4 and not value.get('private_art') and all(r.get('logo') for r in rows) else 0) if rows else None
         except (OSError,ValueError,TypeError,KeyError,OverflowError):return None
 
     def _save(self,key,row,job=None):
@@ -202,7 +204,7 @@ class HomeCache:
         private_art=any(r.get('_relay_backdrop') or r.get('_provider_posters') or
                         r.get('_relay_logo') and not public_art(r['_relay_logo'])
                         for r in row[1])
-        payload=json.dumps({'purge_tag':tag,'home_policy':3,'private_art':private_art,'at':row[0],'rows':snapshot(row[1],key[-1],disk=True)},
+        payload=json.dumps({'purge_tag':tag,'home_policy':4,'private_art':private_art,'at':row[0],'rows':snapshot(row[1],key[-1],disk=True)},
                            ensure_ascii=False,separators=(',',':')).encode()
         if len(payload)>_MAX_BYTES:return
         temp=None
@@ -252,6 +254,9 @@ class HomeCache:
                             self._remember(key,(self.clock(),initial,0))
                     job.set()
             raw,ttl=calculate()
+            # Temporary art suppression during legacy repair must never
+            # persist or become a long-lived empty-art Home cache.
+            if any(r.get('_artwork_guard_pending') for r in raw):ttl=min(self.retry,ttl) if ttl is not None else self.retry
             rows=snapshot(raw,key[-1])
             with self.lock:
                 if self.flights.get(key) is not job:return
