@@ -1996,7 +1996,7 @@ public final class NativePlayerActivity extends Activity {
         else hint=audio?"Escolha uma faixa de áudio da fonte.":"Escolha uma legenda da fonte ou deixe desligada.";
         TextView status=label(hint,tv?15:13,0xffcfcae5,false);
         status.setPadding(0,dp(6),0,dp(10));panel.addView(status);
-        ScrollView scroll=hiddenScroll();scroll.setFillViewport(true);
+        ScrollView scroll=hiddenScroll();scroll.setFillViewport(true);scroll.setVerticalScrollBarEnabled(true);scroll.setScrollbarFadingEnabled(false);scroll.setScrollBarStyle(View.SCROLLBARS_INSIDE_OVERLAY);
         LinearLayout rows=new LinearLayout(this);rows.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(rows);panel.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         Button preferred=null;
@@ -2022,6 +2022,7 @@ public final class NativePlayerActivity extends Activity {
             View child=rows.getChildAt(i);
             if(child instanceof Button&&child.isEnabled()){
                 Button button=(Button)child;button.setFocusableInTouchMode(true);trackFocusRows.add(button);
+                button.setOnFocusChangeListener((v,focused)->{if(focused)v.post(()->{if(trackPanel!=null&&v.hasFocus())revealTrackRow(v);});});
             }
         }
         close.setFocusableInTouchMode(true);trackFocusRows.add(close);
@@ -2053,7 +2054,7 @@ public final class NativePlayerActivity extends Activity {
         overlay.post(()->{
             if(trackPanel==overlay){
                 initial.requestFocus();
-                initial.requestRectangleOnScreen(new android.graphics.Rect(0,0,initial.getWidth(),initial.getHeight()),true);
+                revealTrackRow(initial);
             }
         });
     }
@@ -2069,6 +2070,21 @@ public final class NativePlayerActivity extends Activity {
         showOsd();
         if(tv&&control instanceof LinearLayout&&((LinearLayout)control).getChildCount()>0)
             ((LinearLayout)control).getChildAt(0).requestFocus();
+    }
+    void revealTrackRow(View target){
+        if(target==null||target.getWidth()<=0||target.getHeight()<=0)return;
+        target.requestRectangleOnScreen(new android.graphics.Rect(0,0,target.getWidth(),target.getHeight()),true);
+        for(android.view.ViewParent parent=target.getParent();parent instanceof View;parent=parent.getParent()){
+            if(parent instanceof ScrollView){
+                ScrollView scroll=(ScrollView)parent;
+                android.graphics.Rect r=new android.graphics.Rect(0,0,target.getWidth(),target.getHeight());
+                scroll.offsetDescendantRectToMyCoords(target,r);
+                int y=scroll.getScrollY(),top=y+scroll.getPaddingTop(),bottom=y+scroll.getHeight()-scroll.getPaddingBottom();
+                if(r.bottom>bottom)scroll.scrollTo(0,y+r.bottom-bottom);
+                else if(r.top<top)scroll.scrollTo(0,y+r.top-top);
+                break;
+            }
+        }
     }
     private TextView diagnosticFact(LinearLayout parent,String key){
         LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);row.setGravity(Gravity.CENTER_VERTICAL);row.setPadding(dp(10),dp(7),dp(10),dp(7));row.setBackground(shape(0xcc211a30,8,0xff3e3150));
@@ -2600,7 +2616,7 @@ public final class NativePlayerActivity extends Activity {
                 if(down){
                     int delta=(code==KeyEvent.KEYCODE_DPAD_UP||(code==KeyEvent.KEYCODE_TAB&&key.isShiftPressed()))?-1:1;
                     Button target=trackFocusRows.get(current<0?0:(current+delta+count)%count);
-                    target.requestFocus();target.requestRectangleOnScreen(new android.graphics.Rect(0,0,target.getWidth(),target.getHeight()),true);
+                    target.requestFocus();revealTrackRow(target);
                 }
                 return true;
             }
