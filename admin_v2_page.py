@@ -294,6 +294,16 @@ small{font-size:.86rem;line-height:1.45}.sectionLabel{font-size:.72rem;letter-sp
 @media(max-width:700px){#helpBtn{width:44px;height:44px;min-height:44px}.appHead{gap:8px}.accountRole{max-width:34vw;overflow:hidden;text-overflow:ellipsis}
 #nav button{font-size:.72rem}.metric{min-height:98px;padding:14px}.metric strong{font-size:1.8rem}.clientPremium,.resellerPremium{padding:15px!important}}
 @media(max-width:355px){.accountRole{display:none}.mobileBrand{font-size:1.08rem}}
+
+/* Cliente fixado: pin discreto no topo do card, preferência do usuário. */
+.clientHeadActions{display:flex;align-items:center;gap:7px;flex-shrink:0}
+.pinClient{display:grid;place-items:center;width:44px;height:44px;min-height:44px;padding:0;border-radius:50%;background:#1d1930;border-color:#4a3c66;color:#b9a9d2}
+.pinClient svg{width:20px;height:20px}
+.pinClient[aria-pressed="true"]{background:linear-gradient(140deg,#7c4dff,#9d6bff);border-color:#c6acff;color:#fff;box-shadow:0 4px 16px #7c4dff55}
+.pinClient[aria-pressed="true"] svg{fill:currentColor}
+.pinClient:disabled{opacity:.55}
+.clientPremium[data-pinned="true"]{border-color:#8f6fe8;box-shadow:0 10px 30px #7c4dff33}
+@media(max-width:355px){.clientHead{gap:7px}.clientStatus{padding:4px 7px}}
 """
 
 BODY = """
@@ -368,7 +378,7 @@ const monthlyCreditText=days=>(days/30).toLocaleString('pt-BR',{maximumFractionD
 const seen=d=>Math.max(Number(d.last_seen_at||0),Number(d.seen||0));
 let page='home',account=null,devices=[],archivedDevices=[],trashPage=1,groups=[],wallet=null,network=[],summary=null,selectedClientCode=null;
 let filter='all',query='',groupFilter='',clientPage=1,historyPage=1,resellerView='network',historyFilter='',operationFilter='all',period='30d';
-let version=0,toastTimer=0,searchFrame=0,activationDraft=null,renewals=new Map();
+let version=0,toastTimer=0,searchFrame=0,activationDraft=null,renewals=new Map(),pinBusy=new Set();
 let settingsData=null,settingsOwner='',detailFromList=false,pendingFocusClient=null;
 let appNotice=null,appNoticeError='';
 let detailDraft=null,settingsDraft=null,sessionExpired=false;
@@ -799,13 +809,24 @@ function drawHome(){
  $('quickActivate').onclick=()=>{activationDraft=null;show('activate')};
  startMonitoring();
 }
+function sortPinned(rows){
+ // Fixados do próprio usuário primeiro, na ordem em que foram fixados;
+ // os demais mantêm a ordem existente (último acesso). Ordenar aqui,
+ // antes de paginar, impede fixado preso numa página posterior.
+ return rows.map((d,i)=>[d,i]).sort((a,b)=>{
+  const pa=a[0].pinned?0:1,pb=b[0].pinned?0:1;
+  if(pa!==pb)return pa-pb;
+  if(pa===0)return (Number(a[0].pin_order)||0)-(Number(b[0].pin_order)||0)||a[1]-b[1];
+  return seen(b[0])-seen(a[0])||a[1]-b[1];
+ }).map(x=>x[0]);
+}
 function visibleClients(){
  const q=mark(query).trim(),compact=/^[a-f0-9:\s-]+$/i.test(q)?q.replace(/[:\s-]/g,''):'';
- return devices.filter(d=>
+ return sortPinned(devices.filter(d=>
   (filter==='all'||filter==='soon'&&soon(d)||status(d)===filter)&&
   (!groupFilter||(groupFilter==='owner'?d.group_id==null:String(d.group_id)===groupFilter))&&
   (!q||[d.name,mac(d),d.mac,d.code,group(d)].map(mark).some(m=>m.includes(q))||
-   compact&&[d.mac,d.native_mac].filter(Boolean).some(m=>mark(m).replace(/[:-]/g,'').includes(compact))))
+   compact&&[d.mac,d.native_mac].filter(Boolean).some(m=>mark(m).replace(/[:-]/g,'').includes(compact)))))
 }
 function drawClients(){
  $('page').innerHTML='<div class="stack">'+heading('Clientes','',btn('Lixeira ('+num(archivedDevices.length)+')','id="clientTrash" class="trashTop"'))+
@@ -819,12 +840,15 @@ function drawClients(){
  drawRows()
 }
 const trashIcon='<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M9 6V4h6v2m-9 0 1 14h10l1-14M10 10v6m4-6v6"/></svg>';
+const pinIcon='<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6l-1 7 3.5 3.5a1 1 0 0 1-.7 1.5H7.2a1 1 0 0 1-.7-1.5L10 10z"/><path d="M12 15v6"/></svg>';
 const editIcon='<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m15 5 4 4M4 20l4-.8L20 7l-4-4L4 15z"/></svg>';
 function clientCard(d){
  const state=status(d),count=Number.isSafeInteger(d.lists_count)&&d.lists_count>=0?num(d.lists_count):'—';
- return '<article class="card client clientPremium" data-client="'+esc(d.code)+'"><div class="clientHead">'+
+ const pinned=!!d.pinned,pinLabel=pinned?'Desafixar cliente':'Fixar cliente';
+ return '<article class="card client clientPremium" data-client="'+esc(d.code)+'" data-pinned="'+pinned+'"><div class="clientHead">'+
   '<div class="clientName"><span class="clientAvatar" aria-hidden="true">'+esc(String(d.name||'?').trim().slice(0,1).toUpperCase()||'?')+'</span><div class="clientOpenText"><b>'+esc(d.name||'Sem nome')+'</b><small>'+esc(group(d))+'</small></div></div>'+
-  '<span class="badge clientStatus" data-status="'+state+'"><i aria-hidden="true"></i>'+esc(labels[state])+'</span></div>'+
+  '<div class="clientHeadActions"><span class="badge clientStatus" data-status="'+state+'"><i aria-hidden="true"></i>'+esc(labels[state])+'</span>'+
+  '<button type="button" class="pinClient" data-client-action="pin" aria-pressed="'+pinned+'" aria-label="'+pinLabel+'" title="'+pinLabel+'"'+(pinBusy.has(d.code)?' disabled aria-busy="true"':'')+'>'+pinIcon+'</button></div></div>'+
   '<div class="clientFacts"><div class="clientMacFact"><small>MAC</small><div><b class="mono">'+esc(mac(d))+'</b>'+btn('Copiar','data-client-action="copy-mac" class="copyMac" aria-label="Copiar MAC"')+'</div></div>'+
   '<div><small>LISTAS</small><b class="clientListNumber" data-client-lists>'+esc(count)+'</b></div>'+
   '<div><small>APARELHO</small><b>'+esc(detailPlatform(d))+'</b>'+(d.platform_observed_at?'<small title="Versão informada em sessão autenticada">'+esc(d.app_version||date(d.platform_observed_at))+'</small>':'')+'</div></div>'+
@@ -832,6 +856,31 @@ function clientCard(d){
   '<div class="clientPrimaryActions"><button type="button" class="primary premiumEdit" data-client-action="detail" aria-label="Editar cliente">'+editIcon+' Editar cliente</button>'+
   '<button type="button" class="clientTrashAction" data-client-action="archive" aria-label="Excluir cliente" title="Mover para lixeira">'+trashIcon+'</button></div>'+
   '<div class="clientQuickActions">'+btn('Renovar','data-client-action="renew"')+btn('Listas','data-client-action="m3u"')+btn('Mensagem','data-client-action="whatsapp"')+'</div></article>';
+}
+function redrawRowsKeepingPlace(code){
+ const y=window.scrollY;drawRows();window.scrollTo(0,y);
+ Array.from($('page').querySelectorAll('[data-client]')).find(n=>n.dataset.client===code)
+  ?.querySelector('[data-client-action=pin]')?.focus({preventScroll:true});
+}
+async function togglePin(d){
+ if(pinBusy.has(d.code))return;
+ const target=!d.pinned,before={pinned:!!d.pinned,order:d.pin_order??null};
+ pinBusy.add(d.code);
+ // Otimista: move já, sem recarregar nem perder busca/filtro/foco.
+ d.pinned=target;
+ d.pin_order=target?Math.max(0,...devices.map(x=>Number(x.pin_order)||0))+1:null;
+ if(target)clientPage=1;
+ redrawRowsKeepingPlace(d.code);
+ try{
+  const result=await api('clients',{action:'pin',code:d.code,pinned:target});
+  d.pinned=!!result.pinned;d.pin_order=result.pin_order??null;
+  pinBusy.delete(d.code);redrawRowsKeepingPlace(d.code);
+  tell(target?'Cliente fixado no topo.':'Cliente desafixado.');
+ }catch(err){
+  d.pinned=before.pinned;d.pin_order=before.order;
+  pinBusy.delete(d.code);redrawRowsKeepingPlace(d.code);
+  tell(err.message||'Não foi possível fixar o cliente.');
+ }
 }
 function archiveClient(d){
  modal('Excluir cliente','<p>Você deseja mover <strong>'+esc(d.name||'Sem nome')+'</strong> para a lixeira?</p>'+
@@ -2003,7 +2052,7 @@ document.addEventListener('click',e=>{
   if(status(d)==='pending')openActivation(d);else openClients('all',mac(d));return}
  if(b.dataset.clientAction){
   const d=devices.find(x=>x.code===b.closest('[data-client]')?.dataset.client);if(!d)return;
-  const handlers={detail:()=>openClientDetail(d),expiry:()=>editExpiry(d),archive:()=>archiveClient(d),'copy-mac':()=>clipboard(mac(d)),renew:()=>renew(d),m3u:()=>managePlaylists(d),whatsapp:()=>whatsapp(d),'mac-password':()=>setPassword(d),cloud:()=>cloudAccount(d),'reset-pin':()=>resetParentalPin(d),reconnect:()=>reconnectClient(d),block:()=>blockClient(d)};
+  const handlers={pin:()=>togglePin(d),detail:()=>openClientDetail(d),expiry:()=>editExpiry(d),archive:()=>archiveClient(d),'copy-mac':()=>clipboard(mac(d)),renew:()=>renew(d),m3u:()=>managePlaylists(d),whatsapp:()=>whatsapp(d),'mac-password':()=>setPassword(d),cloud:()=>cloudAccount(d),'reset-pin':()=>resetParentalPin(d),reconnect:()=>reconnectClient(d),block:()=>blockClient(d)};
   handlers[b.dataset.clientAction]?.();return
  }
  if(b.dataset.settingsAction){settingsButton(b);return}
@@ -2038,7 +2087,7 @@ async function refreshVisibleClients(){
  try{
   const rows=await api('devices');
   if(account!==priorAccount||page!=='clients'||selectedClientCode!==priorSelected||$('operation').open||version!==priorVersion)return;
-  const signature=xs=>JSON.stringify(xs.map(d=>[d.code,d.name,d.expires,d.blocked,d.archived,d.category,d.group_id,d.lists_count,d.platform,d.app_version,d.platform_observed_at,d.financial_blocked]));
+  const signature=xs=>JSON.stringify(xs.map(d=>[d.code,d.name,d.expires,d.blocked,d.archived,d.category,d.group_id,d.lists_count,d.platform,d.app_version,d.platform_observed_at,d.financial_blocked,d.pinned,d.pin_order]));
   const next=rows.filter(d=>!d.archived);
   const changed=signature(devices)!==signature(next);
   devices=next;archivedDevices=rows.filter(d=>d.archived);
