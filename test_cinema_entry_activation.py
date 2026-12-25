@@ -1,4 +1,4 @@
-"""Browser coverage for shared activation artwork, MAC help, and existing controls."""
+"""Browser coverage for shared activation artwork and existing controls."""
 import base64
 import re
 import unittest
@@ -21,24 +21,6 @@ def assert_portal_artwork(test, page, root):
     expect(root.locator('.wvCinemaEntryClock').first).to_have_text(re.compile(r'^\d{2}:\d{2}$'))
 
 
-def assert_mac_help(test, page, root, remote):
-    action = root.get_by_role('button', name='Senha do MAC', exact=True)
-    if remote:
-        action.focus()
-        page.keyboard.press('Enter')
-    else:
-        action.tap()
-    dialog = page.get_by_role('dialog', name='Senha do MAC')
-    expect(dialog.get_by_text('A senha atual não pode ser exibida.', exact=False)).to_be_visible()
-    expect(dialog.locator('input')).to_have_count(0)
-    expect(dialog.get_by_role('button', name='Fechar')).to_be_focused()
-    if remote:
-        page.keyboard.press('Escape')
-        expect(action).to_be_focused()
-    else:
-        dialog.get_by_role('button', name='Fechar').tap()
-    expect(dialog).to_have_count(0)
-
 
 class CinemaAndroidActivationTests(unittest.TestCase):
     setUp=android.AndroidCloudUiTests.setUp
@@ -57,7 +39,7 @@ class CinemaAndroidActivationTests(unittest.TestCase):
                 expect(root.locator('form input')).to_have_count(3)
                 expect(root.locator('#pairing')).to_have_count(0)
                 expect(root.get_by_role('button',name='Tentar novamente')).to_be_visible()
-                assert_mac_help(self,page,root,width>600)
+                expect(root.get_by_role('button',name='Senha do MAC')).to_have_count(0)
                 self.assertEqual(page.evaluate('document.documentElement.scrollWidth'),width)
                 page.close()
 
@@ -77,11 +59,8 @@ class CinemaMsxActivationTests(unittest.TestCase):
         expect(root.locator('.entrySteps li')).to_have_count(3)
         verify=root.locator('#check')
         verify.focus()
-        page.keyboard.press('ArrowRight')
-        expect(root.get_by_role('button',name='Senha do MAC')).to_be_focused()
-        page.keyboard.press('ArrowLeft')
         expect(verify).to_be_focused()
-        assert_mac_help(self,page,root,True)
+        expect(root.get_by_role('button',name='Senha do MAC')).to_have_count(0)
         self.assertEqual(page.evaluate('document.documentElement.scrollTop'),0)
         page.close()
 
