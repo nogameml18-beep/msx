@@ -46,8 +46,8 @@ final class NativeEntryCache {
     }
     private static JSONObject meta(JSONObject data)throws Exception{
         JSONObject out=new JSONObject();
-        for(String k:new String[]{"title","name","overview","plot","synopsis","year","genre","genres","rating","vote_average","duration","runtime","release_date","certification","classification","director","actors","tmdb_id","poster","backdrop","poster_url","backdrop_url","poster_source","backdrop_source","category_name"}){
-            Object v=data.opt(k);if(k.equals("poster")||k.equals("backdrop")||k.endsWith("_url")){String safe=NativeImages.allowed(String.valueOf(v));if(!safe.isEmpty())out.put(k,safe);}else if(v instanceof String||v instanceof Number||v instanceof Boolean)out.put(k,v);
+        for(String k:new String[]{"title","name","overview","plot","synopsis","year","genre","genres","rating","vote_average","duration","runtime","release_date","certification","classification","director","actors","tmdb_id","poster","backdrop","poster_url","backdrop_url","thumb","poster_thumb","backdrop_thumb","logo","cover","poster_source","backdrop_source","category_name"}){
+            Object v=data.opt(k);if(k.equals("poster")||k.equals("backdrop")||k.equals("logo")||k.equals("cover")||k.endsWith("_url")||k.endsWith("thumb")){String safe=NativeImages.allowed(String.valueOf(v));if(!safe.isEmpty())out.put(k,safe);}else if(v instanceof String||v instanceof Number||v instanceof Boolean)out.put(k,v);
         }
         Object cast=data.opt("cast");if(cast instanceof String)out.put("cast",cast);
         else if(cast instanceof JSONArray){JSONArray safe=new JSONArray(),rows=(JSONArray)cast;for(int i=0;i<Math.min(rows.length(),30);i++){JSONObject p=rows.optJSONObject(i);if(p!=null)safe.put(NativeApi.json("name",p.optString("name"),"character",p.optString("character"),"photo",NativeImages.allowed(p.optString("photo"))));else if(rows.opt(i) instanceof String)safe.put(rows.optString(i));}out.put("cast",safe);}

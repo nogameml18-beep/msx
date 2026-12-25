@@ -6,6 +6,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.util.LruCache;
 import android.widget.ImageView;
+import android.view.View;
 
 import java.io.*;
 import java.lang.ref.WeakReference;
@@ -40,6 +41,7 @@ final class NativeImages {
     private final ThreadPoolExecutor io,visibleIo;
     private final java.util.concurrent.ConcurrentHashMap<String,java.util.concurrent.FutureTask<Bitmap>> flights=new java.util.concurrent.ConcurrentHashMap<>();
     private final LruCache<String, Bitmap> ram;
+    private final java.util.Set<String> warmQueued=java.util.Collections.newSetFromMap(new ConcurrentHashMap<String,Boolean>());
     private final NativeArtwork.FailureMemo failures=new NativeArtwork.FailureMemo();
     private final int decodeWidth, decodeHeight;
     private volatile Scope active;
@@ -55,12 +57,12 @@ final class NativeImages {
         decodeHeight = lowRam ? 750 : 1170;
         int workers = lowRam ? 2 : 3;diskLimit=(lowRam?96L:256L)*1024*1024;
         int visibleWorkers=lowRam?2:6;
-        visibleIo=new ThreadPoolExecutor(visibleWorkers,visibleWorkers,0,TimeUnit.MILLISECONDS,new ArrayBlockingQueue<>(256),new ThreadPoolExecutor.DiscardOldestPolicy());
+        visibleIo=new ThreadPoolExecutor(visibleWorkers,visibleWorkers,0,TimeUnit.MILLISECONDS,new ArrayBlockingQueue<>(256),new ThreadPoolExecutor.AbortPolicy());
         // Warm-up must queue every cover of the page/home, not silently
         // discard past a tiny queue: deep bounded queue, oldest scope
         // jobs are dropped on scope switch instead.
         io = new ThreadPoolExecutor(workers, workers, 0, TimeUnit.MILLISECONDS,
-            new ArrayBlockingQueue<>(192), new ThreadPoolExecutor.DiscardOldestPolicy());
+            new ArrayBlockingQueue<>(192), new ThreadPoolExecutor.AbortPolicy());
         ram = new LruCache<String, Bitmap>((lowRam ? 12 : 36) * 1024 * 1024) {
             @Override protected int sizeOf(String key, Bitmap bitmap) { return bitmap.getByteCount(); }
         };
@@ -75,7 +77,7 @@ final class NativeImages {
         // a stale in-flight request cannot paint or repopulate the new cache.
         active = new Scope(marker);
         ram.evictAll();failures.clear();
-        io.getQueue().clear();visibleIo.getQueue().clear();
+        io.getQueue().clear();visibleIo.getQueue().clear();warmQueued.clear();
         synchronized (FILE_LOCK) {
             if (!marker.equals(readMarker())) {
                 eraseDisk();
@@ -90,7 +92,7 @@ final class NativeImages {
     synchronized void clear() {
         active = null;
         ram.evictAll();
-        io.getQueue().clear();visibleIo.getQueue().clear();
+        io.getQueue().clear();visibleIo.getQueue().clear();warmQueued.clear();
         synchronized (FILE_LOCK) { eraseDisk(); }
     }
 
@@ -101,7 +103,7 @@ final class NativeImages {
         closed = true;
         active = null;
         ram.evictAll();
-        io.getQueue().clear();visibleIo.getQueue().clear();
+        io.getQueue().clear();visibleIo.getQueue().clear();warmQueued.clear();
         io.shutdownNow();visibleIo.shutdownNow();
     }
 
@@ -156,11 +158,12 @@ final class NativeImages {
             }
         }
         WeakReference<ImageView> target=new WeakReference<>(image);
-        visibleIo.execute(()->{
+        Runnable job=()->{
+            if(!validTarget(target,request,scope))return;
             Bitmap cached=stable.isEmpty()?null:readStable(stable,scope);
             if(cached!=null&&(role==null||NativeArtwork.acceptable(role,cached.getWidth(),cached.getHeight()))){ram.put(stable,cached);deliver(target,request,scope,cached,loaded);return;}
             for(String src:urls){
-                if(scope!=active||target.get()==null)return;
+                if(!validTarget(target,request,scope))return;
                 String key=hash(scope.hash+"|"+src),failureKey=key+"|"+String.valueOf(role);
                 if(failures.isFailed(failureKey,System.currentTimeMillis()))continue;
                 Bitmap bitmap=ram.get(key);if(bitmap==null)bitmap=loadShared(key,src,scope);
@@ -168,10 +171,32 @@ final class NativeImages {
                     if(scope==active)failures.markFailed(failureKey,System.currentTimeMillis());continue;}
                 synchronized(this){if(scope!=active)return;ram.put(key,bitmap);if(!stable.isEmpty())ram.put(stable,bitmap);}
                 deliver(target,request,scope,bitmap,loaded);
-                if(!stable.isEmpty())saveStable(stable,bitmap,scope,role==NativeArtwork.Role.LOGO);return;
+                return; // Source bytes already persisted under the scoped URL.
             }
             if(failed!=null)deliver(target,request,scope,null,failed);
+        };
+        // GridView may bind a new child before attachment; only cancel on an
+        // actual detach/rebind, not while constructing its first frame.
+        image.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener(){
+            public void onViewAttachedToWindow(View v){}
+            public void onViewDetachedFromWindow(View v){
+                v.removeOnAttachStateChangeListener(this);
+                visibleIo.remove(job);
+                if(request.equals(v.getTag()))v.setTag(null);
+            }
         });
+        enqueueVisible(job,target,request,scope,failed,0);
+    }
+    private boolean validTarget(WeakReference<ImageView> ref,String request,Scope scope){
+        ImageView view=ref.get();return view!=null&&scope==active&&request.equals(view.getTag());
+    }
+    private void enqueueVisible(Runnable job,WeakReference<ImageView> target,String request,Scope scope,Runnable failed,int retry){
+        if(!validTarget(target,request,scope)||closed)return;
+        try{visibleIo.execute(job);}catch(RejectedExecutionException saturated){
+            ImageView view=target.get();
+            if(view!=null&&retry<2)view.postDelayed(()->enqueueVisible(job,target,request,scope,failed,retry+1),200L*(retry+1));
+            else if(failed!=null)deliver(target,request,scope,null,failed);
+        }
     }
     private void deliver(WeakReference<ImageView> ref,String request,Scope scope,Bitmap bitmap,Runnable action){
         ImageView current=ref.get();if(current!=null)current.post(()->{ImageView v=ref.get();if(v!=null&&scope==active&&request.equals(v.getTag())){if(bitmap!=null)v.setImageBitmap(bitmap);if(action!=null)action.run();}});
@@ -189,14 +214,19 @@ final class NativeImages {
             if (src.isEmpty()) continue;
             if(BuildConfig.DEBUG&&testArtwork!=null&&src.contains("/wv_fixture_"))continue;
             String key = hash(scope.hash + "|" + src);
-            if (ram.get(key) != null) continue;
-            io.execute(() -> {
-                if (scope != active) return;
-                Bitmap bitmap = loadShared(key, src, scope);
-                synchronized (this) {
-                    if (bitmap != null && scope == active) ram.put(key, bitmap);
-                }
-            });
+            if (ram.get(key) != null || failures.isFailed(key+"|warm",System.currentTimeMillis()) || !warmQueued.add(key)) continue;
+            try{io.execute(() -> {
+                try{
+                    if (scope != active) return;
+                    Bitmap bitmap = loadShared(key, src, scope);
+                    synchronized (this) {
+                        if (scope == active) {
+                            if(bitmap != null)ram.put(key,bitmap);
+                            else failures.markFailed(key+"|warm",System.currentTimeMillis());
+                        }
+                    }
+                }finally{warmQueued.remove(key);}
+            });}catch(RejectedExecutionException saturated){warmQueued.remove(key);}
         }
     }
 
