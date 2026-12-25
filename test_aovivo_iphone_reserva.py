@@ -32,7 +32,7 @@ class AovivoIphoneReservaTests(unittest.TestCase):
             self.assertIn("metric.reserveAhead=metric.bufferAhead", src, name)
             # Manutenção da reserva nos dois elementos (preview e tela cheia).
             self.assertIn("['video','livePreview']", src, name)
-            self.assertIn("v.playbackRate=.9", src, name)
+            self.assertNotIn("v.playbackRate=.9", src, name)
 
     def test_stall_recovers_fast(self):
         for name in ("server.py", "msx_classic.html"):

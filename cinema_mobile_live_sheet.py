@@ -109,6 +109,37 @@ body.wvUnifiedLive #content .wvLiveTouchPremium .wvLiveCategoryRows button[aria-
  body.wvUnifiedLive #content .wvLiveTouchPremium .wvLiveSheetPanel{max-height:94vh;max-height:94dvh}
  body.wvUnifiedLive #content .wvLiveTouchPremium.wvLiveSearching .liveCinema{grid-template:"categories" auto "channels" minmax(0,1fr) / minmax(0,1fr)}
 }
+
+/* ===== Ao Vivo iPhone compacto real pos-#288: escala proporcional,
+   mais canais visiveis, nenhum texto cortado ===== */
+@media(max-width:480px) and (orientation:portrait){
+ body.wvUnifiedLive #content .wvLiveTouchPremium .liveCinema{grid-gap:6px!important;padding:6px 8px 0!important}
+ body.wvUnifiedLive #content .wvLiveTouchPremium .livePreview .wvPreviewStage{
+  width:min(100%,min(320px,calc(30dvh*16/9)))!important;height:auto!important;aspect-ratio:16/9!important;
+  padding:0!important;margin:0 auto 6px!important}
+ body.wvUnifiedLive #content .wvLiveTouchPremium .wvMobileCurrentCard{padding:6px 9px!important;border-radius:11px!important}
+ body.wvUnifiedLive #content .wvLiveTouchPremium .wvPreviewLogo{width:36px!important;min-width:36px!important;height:28px!important;margin-right:7px!important}
+ body.wvUnifiedLive #content .wvLiveTouchPremium .wvPreviewIdentity{min-width:0!important;flex:1 1 0!important}
+ body.wvUnifiedLive #content .wvLiveTouchPremium .wvPreviewIdentity h2{font-size:14px!important;white-space:nowrap!important;overflow:hidden!important;text-overflow:ellipsis!important}
+ body.wvUnifiedLive #content .wvLiveTouchPremium .wvLiveCurrentFavorite{min-height:36px!important;font-size:11px!important;padding:4px 7px!important;white-space:nowrap!important}
+ body.wvUnifiedLive #content .wvLiveTouchPremium .wvGradeNowHeader{display:flex!important;align-items:baseline!important;justify-content:space-between!important;gap:8px!important;min-width:0!important}
+ body.wvUnifiedLive #content .wvLiveTouchPremium .wvGradeRemaining{flex:0 0 auto!important;white-space:nowrap!important;font-size:10px!important}
+ body.wvUnifiedLive #content .wvLiveTouchPremium .wvGradeNowTitle{font-size:13px!important}
+ body.wvUnifiedLive #content .wvLiveTouchPremium .wvGradeNext h3{white-space:nowrap!important;padding-left:1px!important}
+ body.wvUnifiedLive #content .wvLiveTouchPremium .wvGradeNext li{white-space:nowrap!important;overflow:hidden!important;text-overflow:ellipsis!important}
+ body.wvUnifiedLive #content .wvLiveTouchPremium .wvLivePhoneFilters button:first-child{min-height:42px!important;padding:5px 8px!important}
+ body.wvUnifiedLive #content .wvLiveTouchPremium .wvLivePhoneFilters button:last-child{flex-basis:42px!important;width:42px!important;height:42px!important;min-height:42px!important}
+ body.wvUnifiedLive #content .wvLiveTouchPremium .liveChannels .channelButton{
+  height:54px!important;min-height:54px!important;margin-bottom:4px!important;padding:5px 6px!important;border-radius:9px!important}
+ body.wvUnifiedLive #content .wvLiveTouchPremium .wvChannelCountIndex{flex-basis:19px!important;font-size:9px!important}
+ body.wvUnifiedLive #content .wvLiveTouchPremium .channelArt{flex-basis:38px!important;width:38px!important;height:32px!important}
+ body.wvUnifiedLive #content .wvLiveTouchPremium .channelName{font-size:12.5px!important;line-height:1.15!important}
+ body.wvUnifiedLive #content .wvLiveTouchPremium .wvChannelProgram{font-size:10.5px!important;margin-top:2px!important}
+ body.wvUnifiedLive #content .wvLiveTouchPremium .wvLiveRowProgress{margin-top:2px!important}
+ body.wvUnifiedLive #content .wvLiveTouchPremium .wvChannelStar{width:34px!important;min-width:34px!important;flex-basis:34px!important;height:38px!important;font-size:18px!important}
+ body.wvUnifiedLive .mobileNav,body.wvUnifiedLive #mobileNav{padding:3px 3px calc(3px + env(safe-area-inset-bottom,0px))!important}
+ body.wvUnifiedLive .mobileNav .nav,body.wvUnifiedLive #mobileNav .nav{padding:3px 2px!important;font-size:10px!important;min-height:44px!important}
+}
 </style>"""
 
 def apply(html):

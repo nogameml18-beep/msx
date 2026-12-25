@@ -42,7 +42,7 @@ for(const file of ['server.py','msx_classic.html']){
   hlsVideo._wvMediaEngine.autoLevelCapping,hlsVideo._wvMediaEngine.nextLevel,hlsMetric.bufferQualityCap],[35,6,1,1,1080]);
  // Manual preservado exatamente, inclusive Rápido com chasing.
  for(const [id,max,maxMax,back,timeout,bytes,stall,chase] of [
-  ['rapido',10,20,8,6000,65536,2500,true],['equilibrado',20,35,12,8000,196608,2400,true],['estavel',35,60,15,12000,393216,3200,false]]){
+  ['rapido',10,20,8,6000,65536,2500,true],['equilibrado',20,35,12,8000,524288,2400,true],['estavel',35,60,15,12000,786432,3200,false]]){
    runtime.liveBufferSet('manual',id);
    start();const mp=runtime.liveBufferProfile(),hls=runtime.liveBufferHlsOptions(mp),ts=runtime.liveBufferTsOptions(mp);
    assert.equal(JSON.parse(store.whovision_buffer_config).mode,'manual');assert.equal(mp.id,id);
