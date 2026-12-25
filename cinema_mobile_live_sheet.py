@@ -163,6 +163,9 @@ body.wvUnifiedLive #content .wvLiveTouchPremium .liveChannels .liveScroll{backgr
 body.wvUnifiedLive #content .wvLiveTouchPremium .channelButton{background:#181321!important}
 body.wvUnifiedLive #content .wvLiveTouchPremium .channelButton.selected{background:#322147!important}
 #play #wvLiveOpenTime{top:auto!important;bottom:calc(10px + env(safe-area-inset-bottom,0px))!important;left:10px!important;right:auto!important;font-size:11px!important;padding:5px 9px!important;opacity:.94}
+.wvUnifiedDialog{background:#0b0714!important;transition:none!important;animation:none!important;contain:layout paint!important;isolation:isolate!important}
+body.wvUnifiedLive #content .wvLiveTouchPremium .liveChannels .liveScroll,body.wvUnifiedLive #content .wvLiveTouchPremium .wvLiveCategoryRows{overscroll-behavior:contain!important;-webkit-overflow-scrolling:auto!important}
+.tile,.poster{contain:layout paint!important;-webkit-backface-visibility:hidden!important;backface-visibility:hidden!important;transition:none!important}
 </style>"""
 
 def apply(html):

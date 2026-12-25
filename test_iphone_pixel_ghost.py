@@ -5,9 +5,9 @@ class PixelGhostTests(unittest.TestCase):
  def test_rajadas_stash_worker_rebuffer(self):
   for name in ("server.py","msx_classic.html"):
    src=(ROOT/name).read_text()
-   self.assertIn("stashInitialSize:2048*1024",src,name)
-   self.assertIn("stashInitialSize:4096*1024",src,name)
-   self.assertIn("enableWorker:typeof Worker==='function'",src,name)
+   self.assertIn("stashInitialSize:512*1024",src,name)
+   self.assertIn("stashInitialSize:768*1024",src,name)
+   self.assertIn("enableWorker:wvTsWorkerAllowed()",src,name)
    self.assertIn("lazyLoad:false,deferLoadAfterSourceOpen:false",src,name)
    self.assertIn("metric._wvRebuffer",src,name)
    self.assertIn("ahead>=2.5||Date.now()-metric._wvRebuffer>6000",src,name)
