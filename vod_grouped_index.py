@@ -167,6 +167,7 @@ def request_retrofit(store,owner,revision):
     threading.Thread(target=worker,daemon=True,name='vod-group-retrofit').start()
 
 def scope(store,db,owner,revision):
+    store._reindex_if_needed(db,owner)
     current=store._active(db,owner)
     if not current or current['id']!=revision:raise ValueError('Lista alterada; atualize o catálogo')
     key=current['storage_id']
@@ -197,6 +198,9 @@ def browse(store,owner,revision,kind,category,*,order='az',query='',offset=0,lim
     limit=max(1,min(100,int(limit)));offset=max(0,min(2**31-1,int(offset)))
     from catalog_store import catalog_category_key,playlist_revision_hash,normalize
     with store.connect() as db:
+        if kind=='series':store._ensure_series_cards(db,owner)
+        else:store._ensure_artwork_guard(db,owner)
+        db.commit()
         key=scope(store,db,owner,revision)
         category=store._category_key(db,owner,revision,key,kind,category,cat_key)
         base=[key,kind];family=' AND adult=0' if parental_filter else ''

@@ -21782,7 +21782,7 @@ class Handler(BaseHTTPRequestHandler):
                         return self.send(400,{'error':'Referência inválida'})
                     if not self.rate(('vod-variants',device['code']),60,60):
                         return self.send(429,{'error':'Aguarde antes de consultar variantes'})
-                    with store.connect() as db:current=store._active(db,owner)
+                    with store.connect() as db:current=CATALOG_V3._active(db,owner)
                     if not current or current['id']!=revision:return self.send(409,{'error':'Lista alterada; atualize o catálogo'})
                     offset=max(0,min(2**31-1,int(d.get('offset',0))))
                     limit=max(1,min(100,int(d.get('limit',36))))
@@ -21811,7 +21811,7 @@ class Handler(BaseHTTPRequestHandler):
                     except Pending:return self.send(503,{'state':'vod_groups_pending','vod_groups':False,'error':'Preparando versões do catálogo'},headers={'Retry-After':'2','Cache-Control':'no-store'})
                     if result is None:return self.send(404,{'error':'Título indisponível nesta lista'})
                     protected_adult=protected_adult or any(row.get('adult') for row in result['items'])
-                    with store.connect() as db:current=store._active(db,owner)
+                    with store.connect() as db:current=CATALOG_V3._active(db,owner)
                     if not current or current['id']!=revision or CATALOG_V3.selected_owner(device['code'])!=owner:
                         return self.send(409,{'error':'Lista alterada; atualize o catálogo'})
                     if source and CATALOG_V3.direct_source(owner)!=source:
