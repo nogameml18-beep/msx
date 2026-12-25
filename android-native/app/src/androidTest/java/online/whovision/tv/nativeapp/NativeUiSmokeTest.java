@@ -542,11 +542,30 @@ public final class NativeUiSmokeTest {
         UiObject2 logo=ui.findObject(By.text("WhoVision"));assertNotNull(logo);
         assertTrue("Logo must be horizontally centered",
             Math.abs(logo.getVisibleBounds().centerX()-ui.getDisplayWidth()/2)<ui.getDisplayWidth()/12);
+        instrumentation.runOnMainSync(()->{
+            View decor=activity.getWindow().getDecorView();
+            TextView toggle=(TextView)findDescription(decor,"Mostrar ou ocultar senha");
+            View password=findDescription(decor,"Senha da lista");
+            assertNotNull(toggle);assertNotNull(password);
+            assertEquals("Password and visibility button share the same top",password.getTop(),toggle.getTop());
+            assertEquals("Password and visibility button share the same height",password.getHeight(),toggle.getHeight());
+            assertEquals("Visibility label stays on one line",1,toggle.getLayout().getLineCount());
+            float available=toggle.getWidth()-toggle.getCompoundPaddingLeft()-toggle.getCompoundPaddingRight();
+            assertTrue("Mostrar fits without clipping",toggle.getPaint().measureText("Mostrar")<=available);
+            assertTrue("Ocultar fits without clipping",toggle.getPaint().measureText("Ocultar")<=available);
+        });
         screenshot("premiumlogin");
         UiObject2 mac=ui.findObject(By.descStartsWith("MAC fixo deste aparelho:"));assertNotNull(mac);
         mac.longClick();
         assertTrue("Recovery remains available without a permanent button",ui.wait(Until.hasObject(By.text("Recuperar acesso")),5000));
         ui.pressBack();
+    }
+    private View findDescription(View v,String description){
+        if(description.contentEquals(v.getContentDescription()==null?"":v.getContentDescription()))return v;
+        if(v instanceof ViewGroup)for(int i=0;i<((ViewGroup)v).getChildCount();i++){
+            View found=findDescription(((ViewGroup)v).getChildAt(i),description);if(found!=null)return found;
+        }
+        return null;
     }
     private android.widget.EditText findEdit(View v){
         if(v instanceof android.widget.EditText)return (android.widget.EditText)v;

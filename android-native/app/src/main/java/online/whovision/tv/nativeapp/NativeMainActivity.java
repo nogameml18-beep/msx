@@ -320,6 +320,7 @@ public final class NativeMainActivity extends Activity {
         form.addView(provider,new LinearLayout.LayoutParams(-1,fieldHeight));gap(form,compact?7:12);
         form.addView(username,new LinearLayout.LayoutParams(-1,fieldHeight));gap(form,compact?7:12);
         LinearLayout secret=linear(LinearLayout.HORIZONTAL);
+        secret.setBaselineAligned(false);secret.setGravity(Gravity.CENTER_VERTICAL);
         secret.addView(password,new LinearLayout.LayoutParams(0,fieldHeight,1));
         final Button[] eyeRef=new Button[1];
         Button eye=button("Mostrar",false,()->{
@@ -327,7 +328,9 @@ public final class NativeMainActivity extends Activity {
             password.setInputType(android.text.InputType.TYPE_CLASS_TEXT|(hidden?android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD:android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD));
             eyeRef[0].setText(hidden?"Ocultar":"Mostrar");password.setSelection(password.getText().length());});
         eyeRef[0]=eye;eye.setContentDescription("Mostrar ou ocultar senha");
-        LinearLayout.LayoutParams ep=new LinearLayout.LayoutParams(dp(76),fieldHeight);ep.leftMargin=dp(6);secret.addView(eye,ep);form.addView(secret);gap(form,compact?9:18);
+        eye.setSingleLine(true);eye.setGravity(Gravity.CENTER);
+        int eyeWidth=Math.max(dp(76),(int)Math.ceil(Math.max(eye.getPaint().measureText("Mostrar"),eye.getPaint().measureText("Ocultar")))+eye.getCompoundPaddingLeft()+eye.getCompoundPaddingRight()+dp(4));
+        LinearLayout.LayoutParams ep=new LinearLayout.LayoutParams(eyeWidth,fieldHeight);ep.leftMargin=dp(6);secret.addView(eye,ep);form.addView(secret);gap(form,compact?9:18);
         Button[] submitRef=new Button[1];Button submit=button("Entrar",true,()->providerLogin(provider,username,password,submitRef[0]));submitRef[0]=submit;
         StateListDrawable actionBg=new StateListDrawable();
         GradientDrawable focused=bg(0xff8955db,WHITE,14);focused.setStroke(dp(3),WHITE);
