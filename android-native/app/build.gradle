@@ -1,0 +1,97 @@
+plugins {
+    id 'com.android.application'
+}
+
+// Branding (icon + TV banner) lives inside android-native so this project
+// builds from any branch, including bases without the legacy android-tv
+// tree. Never package Capacitor assets, activity classes or an updater.
+
+android {
+    namespace 'online.whovision.tv.nativeapp'
+    compileSdk 36
+    buildToolsVersion '36.0.0'
+    defaultConfig {
+        applicationId 'online.whovision.tv'
+        minSdk 22
+        targetSdk 36
+        // Preview only. Confirm store versions and migration before release.
+        // Bump versionCode on every preview handed to a device: same/lower
+        // versionCode + a different debug key = "App não instalado".
+        versionCode 35
+        versionName '2.0.22-native-preview'
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+    }
+
+    // Compressed native libraries keep this universal preview inside the current 100 MiB OTA limit.
+    packaging { jniLibs { useLegacyPackaging = true } }
+
+    buildFeatures {
+        buildConfig true
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+    // Public CI deliberately builds only a disposable test signature. The
+    // permanent preview key belongs to an isolated, protected signing process.
+    // No fallback path/password and never use the previous preview's key.
+    def previewKey = System.getenv('WV_PREVIEW5_KEYSTORE')
+    def previewStorePassword = System.getenv('WV_PREVIEW5_STORE_PASSWORD')
+    def previewKeyPassword = System.getenv('WV_PREVIEW5_KEY_PASSWORD')
+    if (previewKey && (!file(previewKey).isFile() || !previewStorePassword || !previewKeyPassword)) {
+        throw new GradleException("Incomplete permanent preview5 signing configuration")
+    }
+    signingConfigs {
+        preview5 {
+            if (previewKey) {
+                storeFile file(previewKey)
+                storePassword previewStorePassword
+                keyAlias 'whovision-preview5'
+                keyPassword previewKeyPassword
+            }
+        }
+    }
+    buildTypes {
+        debug {
+            // Distinct from both stable and the existing nativepreview4.
+            // It installs alongside 2.0.18 without sharing or removing its data.
+            applicationIdSuffix '.nativepreview5'
+            versionNameSuffix '-debug'
+            resValue 'string', 'app_name', 'WhoVision Native (prévia 5)'
+            if (previewKey) {
+                signingConfig signingConfigs.preview5
+            }
+        }
+        release {
+            // Intentionally unsigned; no release secrets consumed.
+            minifyEnabled false
+        }
+    }
+}
+dependencies {
+    implementation 'androidx.core:core:1.15.0'
+    // Official pinned VLC SDK; used only for an authorized, secure live source.
+    implementation 'org.videolan.android:libvlc-all:3.7.0'
+    def media3Version = '1.8.0'
+    implementation "androidx.media3:media3-exoplayer:${media3Version}"
+    implementation "androidx.media3:media3-exoplayer-hls:${media3Version}"
+    implementation "androidx.media3:media3-datasource:${media3Version}"
+    implementation "androidx.media3:media3-ui:${media3Version}"
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20240303'
+    androidTestImplementation 'androidx.test:runner:1.6.2'
+    androidTestImplementation 'androidx.test.ext:junit:1.2.1'
+    androidTestImplementation 'androidx.test.uiautomator:uiautomator:2.3.0'
+}
+
+// Build and package pinned local media libraries; nothing is fetched from a CDN at runtime.
+// Same source/versions as the existing multiplatform Web player.
+def webLiveAssets = layout.buildDirectory.dir("generated/wvLiveAssets")
+tasks.register("prepareWebLiveAssets", Exec) {
+    inputs.file(rootProject.file("../build_media_assets.sh"))
+    outputs.dir(webLiveAssets)
+    commandLine "sh", rootProject.file("../build_media_assets.sh").absolutePath,
+        webLiveAssets.get().dir("wv-live").asFile.absolutePath
+}
+android.sourceSets.main.assets.srcDir(webLiveAssets)
+tasks.named("preBuild").configure { dependsOn("prepareWebLiveAssets") }
