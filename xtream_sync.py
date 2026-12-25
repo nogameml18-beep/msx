@@ -954,6 +954,8 @@ class XtreamPreparer:
             first=partial_errors[0]
             first.counts=dict(counts)
             raise first
+        from vod_grouped_index import xt_build_stage
+        xt_build_stage(stage,pages)
         return PreparedXtream(counts,category_counts,pages,stage,tuple(partial_errors))
 
 

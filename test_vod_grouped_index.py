@@ -1,0 +1,117 @@
+import io,json,tempfile,time,unittest
+from catalog_store import CatalogStore
+from vod_grouped_index import browse,variants,episodes,Pending
+class GroupedVodTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.store=CatalogStore(self.tmp.name+'/catalog.db')
+        with self.store.connect() as db:db.execute("INSERT INTO catalog_vod_group_optin VALUES ('owner')")
+    def tearDown(self):self.tmp.cleanup()
+    def load(self,rows,owner='owner'):
+        data=['#EXTM3U']
+        for i,(kind,cat,name,attrs) in enumerate(rows,1):
+            data.extend((f'#EXTINF:-1 group-title="{cat}" {attrs},{name}',f'https://provider.invalid/{kind}/user/password/{i}.mp4'))
+        return self.store.import_stream(owner,io.BytesIO(('\n'.join(data)+'\n').encode()))['version']
+    def test_group_before_pagination_and_real_refs(self):
+        rows=[('movie','Cinema','+ Velozes + Furiosos (2003) [HD]',''),('movie','Cinema','Amanhã (2022)',''),
+              ('movie','Cinema','+ Velozes + Furiosos (2003) [FHD]',''),('movie','Legendados','+ Velozes + Furiosos (2003) [L] [4K]',''),
+              ('movie','Cinema','+ Velozes + Furiosos (2010) [HD]',''),('movie','Cinema','#Natal [HD]',''),
+              ('movie','Cinema','#Natal [L]',''),('movie','Cinema','+ Velozes + Furiosos (2003) Director Cut [4K]','')]
+        rev=self.load(rows);whole=browse(self.store,'owner',rev,'movie',None,limit=100)
+        self.assertEqual(whole['total'],6)
+        pages=[browse(self.store,'owner',rev,'movie',None,limit=1,offset=i)['items'][0]['work_key'] for i in range(6)]
+        self.assertEqual(pages,[row['work_key'] for row in whole['items']])
+        picked=next(row for row in whole['items'] if row.get('year')=='2003' and row['name']=='+ Velozes + Furiosos')
+        self.assertEqual(picked['variants_count'],3)
+        self.assertEqual(browse(self.store,'owner',rev,'movie','Legendados')['total'],1)
+        self.assertEqual(browse(self.store,'owner',rev,'movie',None,query='Velozes FHD')['total'],1)
+        data=variants(self.store,'owner',rev,'movie',picked['seq']);sources=data['items']
+        self.assertEqual([row['seq'] for row in sources],[1,3,4])
+        self.assertEqual(sources[2]['variant_subtitles'],'legendado')
+        self.assertEqual(data['anchor']['seq'],picked['seq'])
+        self.assertEqual({row['alignment'] for row in sources},{'unknown'})
+        self.assertNotIn('provider.invalid',json.dumps(data));self.assertNotIn('token',json.dumps(data))
+        self.assertEqual(self.store.vod_browse('owner',rev,'movie')['total'],8)
+    def test_distinct_ids_parental_and_episode_coordinates(self):
+        rows=[('movie','Cinema','#Natal (2020) [FHD]','tmdb-id="123"'),('movie','Cinema','#Natal (2020) [L]','tmdb-id="456"'),
+              ('movie','Cinema','#Natal (2020) [HD]',''),('movie','Adultos XXX','#Natal (2020) [4K]','tmdb-id="123"'),
+              ('series','Anime','One Piece (1999) [HD] S01E01',''),('series','Anime','One Piece (1999) [L] S01E01',''),
+              ('series','Anime','One Piece (1999) [L] S01E02',''),('series','Anime','One Piece (1999) [HD] S02E01',''),
+              ('series','Séries','One Piece: A Série (2023) S01E01',''),('series','Séries','One Piece: A Série (2023) [L] S01E01','')]
+        rev=self.load(rows)
+        self.assertEqual(browse(self.store,'owner',rev,'movie',None,parental_filter=True)['total'],3)
+        self.assertIsNone(variants(self.store,'owner',rev,'movie',4,parental_filter=True))
+        self.assertEqual(len(variants(self.store,'owner',rev,'movie',1)['items']),1)
+        self.assertEqual(browse(self.store,'owner',rev,'series',None)['total'],2)
+        eps=episodes(self.store,'owner',rev,5)
+        self.assertEqual([(e['season'],e['episode'],e['variants_count']) for e in eps],[('1','1',2),('1','2',1),('2','1',1)])
+        same=variants(self.store,'owner',rev,'episode',6)
+        self.assertEqual([r['seq'] for r in same['items']],[5,6]);self.assertEqual(same['episode_key'],eps[0]['episode_key'])
+        with self.assertRaises(ValueError):variants(self.store,'foreign',rev,'episode',5)
+        new=self.load(rows)
+        with self.assertRaises(ValueError):variants(self.store,'owner',rev,'episode',5)
+        self.assertEqual(episodes(self.store,'owner',new,5)[0]['work_key'],eps[0]['work_key'])
+    def test_legacy_revision_retrofit_pending_then_ready(self):
+        rev=self.load([('movie','Cinema','Filme (2020) [HD]',''),('movie','Cinema','Filme (2020) [4K]','')],owner='legacy')
+        with self.assertRaises(Pending):browse(self.store,'legacy',rev,'movie',None)
+        self.assertEqual(self.store.vod_browse('legacy',rev,'movie')['total'],2)
+        for attempt in range(100):
+            try:
+                self.assertEqual(browse(self.store,'legacy',rev,'movie',None)['total'],1);break
+            except Pending:time.sleep(.02)
+        else:self.fail('background index did not publish')
+        with self.store.connect() as db:self.assertTrue(db.execute("SELECT 1 FROM catalog_vod_group_optin WHERE owner='legacy'").fetchone())
+
+    def test_xtream_staged_index_and_bounded_episode_sources(self):
+        import contextlib,sqlite3
+        from test_xtream_sync import Fixture
+        from xtream_sync import lookup_snapshot,lookup_summary,migrate_snapshot,save_snapshot
+        from vod_grouped_index import xtream_indexed,xtream_work_sources,xtream_grouped_episodes,xtream_episode_variants
+        f=Fixture()
+        for action in ('get_vod_streams','get_series'):
+            for row,label in zip(f.answers[(action,'')],('HD','FHD','L')):
+                row['name']='Filme (2003) ['+label+']' if action=='get_vod_streams' else 'Série (2020) ['+label+']'
+        with sqlite3.connect(':memory:') as db:
+            db.execute('CREATE TABLE direct_playlists(owner,revision,source)')
+            db.execute('CREATE TABLE catalog_vod_group_optin(owner PRIMARY KEY)')
+            db.execute("INSERT INTO catalog_vod_group_optin VALUES ('owner')")
+            migrate_snapshot(db);db.commit()
+            @contextlib.contextmanager
+            def connect():
+                with db:yield db
+            staged=f.run(db=db,owner='owner',revision='r1')
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM xtream_vod_group_ready').fetchone()[0],2)
+            save_snapshot(db,'owner','r1',staged)
+            db.execute("INSERT INTO direct_playlists VALUES ('owner','r1','protected')");db.commit()
+            direct=f.adapter
+            direct.snapshot_lookup=lambda owner,rev,action,params:lookup_snapshot(connect,owner,rev,action,params)
+            direct.snapshot_summary=lambda owner,rev:lookup_summary(connect,owner,rev)
+            before=list(f.calls)
+            response=direct.vod_browse('owner','r1',f.source,'movie',vod_groups=True)
+            self.assertEqual((response['total'],response['catalog_total'],response['vod_groups']),(1,1,True))
+            self.assertEqual([c['count'] for c in response['categories']],[1,1])
+            self.assertEqual(direct.vod_browse('owner','r1',f.source,'movie',vod_groups=True,query='FHD')['total'],1)
+            self.assertEqual(direct.vod_browse('owner','r1',f.source,'movie')['total'],3)
+            index=xtream_indexed(direct,'owner','r1','movie');names={'1':'One','2':'Two'}
+            page=xtream_work_sources(index,names,'1','1',limit=1)
+            self.assertEqual(page['anchor']['id'],'1');self.assertEqual(page['next'],1)
+            self.assertEqual({r['id'] for r in xtream_work_sources(index,names,'2','3')['items']},{'1','2','3'})
+            self.assertEqual(f.calls,before)
+            real_cached=direct._cached;calls=[]
+            def cached(owner,revision,source,action,**params):
+                if action=='get_series_info':
+                    ident=int(params['series_id']);calls.append(ident)
+                    return {'info':{'name':'Série'},'episodes':{'1':[{'id':str(ident*10+1),'episode_num':1,'title':'Piloto [HD]'},{'id':str(ident*10+2),'episode_num':2,'title':'Segundo'}],
+                        '2':[{'id':str(ident*10+3),'episode_num':1,'title':'Continuação'}]}}
+                return real_cached(owner,revision,source,action,**params)
+            direct._cached=cached
+            eps=xtream_grouped_episodes(direct,'owner','r1',f.source,'1','1')
+            self.assertEqual([(e['season'],e['episode'],e['variants_count']) for e in eps],[('1','1',3),('1','2',3),('2','1',3)])
+            ep=xtream_episode_variants(direct,'owner','r1',f.source,'2','3','31')
+            self.assertEqual(ep['anchor']['series_id'],'3');self.assertEqual({r['id'] for r in ep['items']},{'11','21','31'})
+            self.assertEqual(ep['episode_key'],eps[0]['episode_key'])
+            self.assertNotIn('token',json.dumps(ep));self.assertNotIn('http',json.dumps(ep));self.assertEqual(set(calls),{1,2,3})
+            db.execute("DELETE FROM direct_playlists WHERE owner='owner'")
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM xtream_vod_group_members').fetchone()[0],0)
+
+if __name__=='__main__':unittest.main()

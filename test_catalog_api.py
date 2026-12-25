@@ -180,6 +180,82 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.post('/api/admin/update',{'action':'block','code':device['code']},cookie)[0],200)
         self.assertEqual(self.post(path,request)[0],403)
 
+    def test_grouped_vod_native_opt_in_and_variant_route_authorization(self):
+        _,_,cookie=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
+        _,device,_=self.post('/api/device/register',{})
+        self.legacy_playlist(device)
+        self.assertEqual(self.post('/api/admin/update',{'action':'activate','code':device['code'],'name':'VOD','days':30},cookie)[0],200)
+        with server.CATALOG_V3.store.connect() as db:db.execute('INSERT OR IGNORE INTO catalog_vod_group_optin VALUES (?)',(device['code'],))
+        rows=['#EXTM3U']
+        for i,(kind,name) in enumerate((('movie','Filme (2003) [HD]'),('movie','Filme (2003) [L]'),
+                ('series','Série (2021) [HD] S01E01'),('series','Série (2021) [L] S01E01')),1):
+            rows.extend((f'#EXTINF:-1 group-title="Cinema",{name}',f'https://example.invalid/{kind}/user/password/{i}.mp4'))
+        revision=server.CATALOG_V3.store.import_stream(device['code'],io.BytesIO(('\n'.join(rows)+'\n').encode()))['version']
+        request={'token':device['token'],'version':revision,'kind':'movie'}
+        browse='/api/device/catalog/vod-browse';variant='/api/device/catalog/vod-variants'
+        self.assertEqual(self.post(browse,request)[1]['total'],2)
+        status,data,_=self.post(browse,dict(request,vod_groups=True))
+        self.assertEqual((status,data['total'],data['vod_groups']),(200,1,True))
+        status,sources,_=self.post(variant,dict(request,seq=data['items'][0]['seq']))
+        self.assertEqual(status,200)
+        self.assertEqual([r['seq'] for r in sources['items']],[1,2]);self.assertEqual(sources['anchor']['seq'],1)
+        self.assertNotIn('https://example.invalid',json.dumps(sources))
+        self.assertEqual(self.post(variant,dict(request,seq=1,version='0'*32))[0],409)
+        self.assertEqual(self.post(variant,dict(request,seq=1,token='bad'))[0],401)
+        path='/api/device/catalog/episodes'
+        status,data,_=self.post(path,dict(request,seq=3,vod_groups=True))
+        self.assertEqual((status,data['vod_groups'],len(data['items']),data['items'][0]['variants_count']),(200,True,1,2))
+        from unittest.mock import patch
+        with patch.object(server,'EPISODE_RESPONSE_LIMIT',100):
+            self.assertEqual(self.post(path,dict(request,seq=3,vod_groups=True))[0],413)
+        self.assertEqual(self.post('/api/admin/update',{'action':'block','code':device['code']},cookie)[0],200)
+        self.assertEqual(self.post(variant,dict(request,seq=1))[0],403)
+
+    def test_grouped_xtream_native_route_managed_retrofit(self):
+        import time
+        _,device,_=self.post('/api/device/register',{})
+        _,_,cookie=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
+        self.legacy_playlist(device);jobs=server.CATALOG_V3
+        self.assertEqual(self.post('/api/admin/update',{'action':'activate','code':device['code'],'name':'Test','days':30},cookie)[0],200)
+        status,job,_=self.post('/api/admin/playlists',{'action':'add','code':device['code'],'name':'Direct','url':'http://example.invalid/get.php?username=alice&password=fake&type=m3u_plus&output=mpegts'},cookie)
+        self.assertEqual(status,202);jobs.process_one()
+        owner=jobs.selected_owner(device['code']);revision=jobs.direct_source(owner)[0]
+        from test_xtream_sync import Fixture
+        from xtream_sync import save_snapshot
+        fixture=Fixture()
+        with jobs.store.connect() as db:save_snapshot(db,owner,revision,fixture.run())
+        jobs.direct.invalidate(owner)
+        base={'token':device['token'],'version':revision,'vod_groups':True}
+        def pending(path,request):
+            for _ in range(80):
+                status,result,_=self.post(path,request)
+                if status!=503:return status,result
+                self.assertEqual(result.get('state'),'vod_groups_pending')
+                time.sleep(.025)
+            self.fail('group index remained pending')
+        path='/api/device/catalog/vod-browse'
+        status,page=pending(path,dict(base,kind='movie'))
+        self.assertEqual(status,200);self.assertTrue(page['vod_groups'])
+        self.assertEqual(page['catalog_total'],3)
+        item=page['items'][0]
+        status,variants=pending('/api/device/catalog/vod-variants',dict(base,kind='movie',category=item['category'],id=item['id']))
+        self.assertEqual(status,200)
+        self.assertEqual(variants['anchor']['id'],item['id']);self.assertNotIn('token',json.dumps(variants))
+        self.assertEqual(self.post('/api/device/catalog/vod-variants',dict(base,kind='movie',category='999',id=item['id']))[0],404)
+        status,page=pending(path,dict(base,kind='series'))
+        self.assertEqual(status,200);self.assertTrue(page['vod_groups'])
+        show=page['items'][0]
+        status,resolved,_=self.post('/api/device/xtream/resolve',dict(base,kind='series',category=show['category'],id=show['id']))
+        self.assertEqual(status,200)
+        status,episodes=pending('/api/device/xtream/episodes',dict(base,item_token=resolved['token'],category=show['category']))
+        self.assertEqual(status,200);self.assertTrue(episodes['vod_groups'])
+        episode=episodes['items'][0]
+        status,variants=pending('/api/device/catalog/vod-variants',dict(base,kind='episode',category=episode['category'],id=episode['id'],series_id=episode['series_id']))
+        self.assertEqual(status,200);self.assertEqual(variants['anchor']['episode_key'],episode['episode_key'])
+        self.assertNotIn('token',json.dumps(variants))
+        status,granted,_=self.post('/api/device/xtream/episodes',dict(base,item_token=resolved['token'],category=show['category'],episode_id=episode['id']))
+        self.assertEqual(status,200);self.assertTrue(granted[0]['token'])
+
     def test_concurrent_device_catalog_isolation_and_license(self):
         from concurrent.futures import ThreadPoolExecutor
         import time
