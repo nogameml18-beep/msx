@@ -40,6 +40,12 @@ public final class NativeUiSmokeTest {
     private NativeMainActivity activity;
     @Rule public final org.junit.rules.TestName testName=new org.junit.rules.TestName();
     private final AtomicReference<Throwable> failure=new AtomicReference<>();
+    // A real entitlement has a fixed expiry timestamp. Returning now+2 days
+    // on every status refresh simulated a new expiry every second and reopened
+    // the legitimate notice on return from PiP, despite acknowledging it.
+    private final long fixtureClock=System.currentTimeMillis()/1000L;
+    private final long fixtureLicenseExpiry=fixtureClock+2*86400L;
+    private final long fixtureListExpiry=fixtureClock+3*86400L;
     private volatile String chosenCategory="";
     private volatile String activeRevision=REV;
     private volatile boolean staleRejected=false;
@@ -66,6 +72,8 @@ public final class NativeUiSmokeTest {
         target=instrumentation.getTargetContext();
         ui=UiDevice.getInstance(instrumentation);
         new NativeTokenStore(target).clear();
+        // Reset notice history once between independent synthetic tests.
+        target.getSharedPreferences("wv_expiry_notice",Context.MODE_PRIVATE).edit().clear().commit();
         NativeImages.installTestArtwork(url->{
             boolean wide=url.contains("wide");int w=wide?960:480,h=wide?540:720;
             android.graphics.Bitmap bitmap=android.graphics.Bitmap.createBitmap(w,h,android.graphics.Bitmap.Config.ARGB_8888);
@@ -255,8 +263,8 @@ public final class NativeUiSmokeTest {
             }
             boolean first=statusChecks.incrementAndGet()==1;
             if(first||stalePresenceRejected&&!temporaryProfileWaitSent){if(!first)temporaryProfileWaitSent=true;
-                return NativeApi.json("status","active","catalog_v3",false,"catalog_state","loading","playlist_linked",true,"playlist_status","importing","code","ABCDEF1234","expires",System.currentTimeMillis()/1000+2*86400L);}
-            return NativeApi.json("status","active","catalog_v3",true,"revision",activeRevision,"catalog_mode","m3u","code","ABCDEF1234","expires",System.currentTimeMillis()/1000+2*86400L,"playlist_status",holdPartialIndex?"ready_partial":"ready_complete","items_count",holdPartialIndex?330477:14,"playlist_exp_date",String.valueOf(System.currentTimeMillis()/1000+3*86400L));
+                return NativeApi.json("status","active","catalog_v3",false,"catalog_state","loading","playlist_linked",true,"playlist_status","importing","code","ABCDEF1234","expires",fixtureLicenseExpiry);}
+            return NativeApi.json("status","active","catalog_v3",true,"revision",activeRevision,"catalog_mode","m3u","code","ABCDEF1234","expires",fixtureLicenseExpiry,"playlist_status",holdPartialIndex?"ready_partial":"ready_complete","items_count",holdPartialIndex?330477:14,"playlist_exp_date",String.valueOf(fixtureListExpiry));
         }
         if(path.equals("/api/device/player-presence")){assertEquals(TOKEN,bearer);assertFalse(b.has("token"));return NativeApi.json("ok",true);}
         if(path.startsWith("/api/device/profile-cloud")){
@@ -715,6 +723,7 @@ public final class NativeUiSmokeTest {
             boolean focusRestored=awaitPresentation(10000,()->activity.hasWindowFocus()&&!activity.isFinishing()&&activity.getWindow().getDecorView().isShown());
             screenshot("livereturn");
             assertTrue("Catalogue window regained focus; active package="+ui.getCurrentPackageName(),focusRestored);
+            assertFalse("Acknowledged unchanged expiry must not reopen on PiP return",ui.hasObject(By.text("Validade da assinatura")));
             ui.waitForIdle(2000);
         }finally{instrumentation.removeMonitor(monitor);if(fullscreen!=null){final NativePlayerActivity closing=fullscreen;instrumentation.runOnMainSync(()->{if(!closing.isFinishing())closing.finish();});}}
     }
