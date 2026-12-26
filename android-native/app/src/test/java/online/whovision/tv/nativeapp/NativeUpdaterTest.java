@@ -9,13 +9,13 @@ public final class NativeUpdaterTest {
     private static final String PKG=NativeUpdatePolicy.PACKAGE;
     private static final String SHA="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     private static final String SIGNER="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-    private JSONObject offer(){return new JSONObject()
+    private JSONObject offer()throws org.json.JSONException{return new JSONObject()
         .put("channel",NativeUpdatePolicy.CHANNEL).put("packageName",PKG)
         .put("versionCode",37).put("versionName","2.0.24-native-preview-debug")
         .put("apkUrl",NativeUpdatePolicy.APK).put("sha256",SHA).put("signerSha256",SIGNER)
         .put("sizeBytes",45000000).put("available",true).put("updateAvailable",true).put("mandatory",false);}
     private boolean valid(JSONObject o){return NativeUpdatePolicy.validOffer(o,PKG,36,SIGNER);}
-    @Test public void onlyNewerOfferForExactPrivatePreviewAndCertificate(){
+    @Test public void onlyNewerOfferForExactPrivatePreviewAndCertificate()throws org.json.JSONException{
         assertTrue(valid(offer()));
         assertFalse(valid(offer().put("channel","native-preview")));
         assertFalse(valid(offer().put("packageName","online.whovision.tv.nativepreview4")));
@@ -27,7 +27,7 @@ public final class NativeUpdaterTest {
         assertFalse(valid(offer().put("signerSha256",SHA)));
         assertFalse(NativeUpdatePolicy.validOffer(offer(),PKG,36,""));
     }
-    @Test public void rejectsUnapprovedHostsPathsCredentialsAndRedirectStyleUrls(){
+    @Test public void rejectsUnapprovedHostsPathsCredentialsAndRedirectStyleUrls()throws org.json.JSONException{
         for(String url:new String[]{"http://tv.whovision.online/api/device/android/native-preview5/download",
           "https://evil.example/app.apk","https://github.com/nogameml18-beep/msx/releases/download/x.apk",
           "https://tv.whovision.online/downloads/native/app.apk",
@@ -35,7 +35,7 @@ public final class NativeUpdaterTest {
           "https://user@tv.whovision.online/api/device/android/native-preview5/download"})
             assertFalse(valid(offer().put("apkUrl",url)));
     }
-    @Test public void requiresExplicitOptionalOfferAndBoundedBytes(){
+    @Test public void requiresExplicitOptionalOfferAndBoundedBytes()throws org.json.JSONException{
         assertFalse(valid(offer().put("available",false)));
         assertFalse(valid(offer().put("updateAvailable",false)));
         assertFalse(valid(offer().put("mandatory",true)));
