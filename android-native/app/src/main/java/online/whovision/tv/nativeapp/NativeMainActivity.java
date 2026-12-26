@@ -175,7 +175,7 @@ public final class NativeMainActivity extends Activity {
     private final java.util.Map<String,JSONObject> collectionEnriched=new java.util.HashMap<>();
     private final java.util.Set<String> collectionTried=new java.util.HashSet<>();
     interface Work<T>{T run()throws Exception;}interface Done<T>{void done(T value);}interface IntAction{void run(int value);}
-    @Override public void onCreate(Bundle state){super.onCreate(state);tv=isTv();if(tv)setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);store=new NativeTokenStore(this);images=new NativeImages(this);entryCache=new NativeEntryCache(this);nativeUpdater=new NativeUpdater(this);localCollections=new NativeLocalCollections(this);mac=DeviceMac.resolve(this);
+    @Override public void onCreate(Bundle state){super.onCreate(state);tv=isTv();if(tv)setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);store=new NativeTokenStore(this);images=new NativeImages(this);entryCache=new NativeEntryCache(this);nativeUpdater=new NativeUpdater(this,()->session==null||store.paused()?"":session.token,()->startupIntro==null&&!"live".equals(tab)&&!"sport".equals(tab));localCollections=new NativeLocalCollections(this);mac=DeviceMac.resolve(this);
         // A cold start is not an authentication failure. Never inflate the
         // credential form until the proof/status request actually needs it.
         startupIntro=new NativeStartupIntro(this,this::finishStartupIntro);
@@ -215,7 +215,7 @@ public final class NativeMainActivity extends Activity {
     private void afterStartupIntro(Runnable task){
         if(startupIntro!=null)afterIntro.add(task);else task.run();
     }
-    private void checkStartupUpdate(){if(!startupUpdateChecked&&foreground&&startupIntro==null&&!isFinishing()&&previewTestTransport==null&&nativeUpdater!=null){startupUpdateChecked=true;nativeUpdater.check(false);}}
+    private void checkStartupUpdate(){if(!startupUpdateChecked&&session!=null&&foreground&&startupIntro==null&&!isFinishing()&&previewTestTransport==null&&nativeUpdater!=null){startupUpdateChecked=true;nativeUpdater.check(false);}}
     private boolean isTv(){UiModeManager u=(UiModeManager)getSystemService(Context.UI_MODE_SERVICE);return (u!=null&&u.getCurrentModeType()==Configuration.UI_MODE_TYPE_TELEVISION)||NativeDisplay.fire(Build.MANUFACTURER,Build.MODEL)||getPackageManager().hasSystemFeature("android.software.leanback");}
     private int dp(float n){return Math.round(n*getResources().getDisplayMetrics().density);}
     private int widthDp(){return getResources().getConfiguration().screenWidthDp;}
@@ -535,6 +535,7 @@ public final class NativeMainActivity extends Activity {
     /** First startup waits for the server's complete revision, then prepares real initial pages.
      * Subsequent opens reuse the same authorized revision; never download the entire multi-million item catalog on a TV. */
     private void beginEntrySync(NativeApi.Session s){
+        checkStartupUpdate();
         stopEntrySync();final int epoch=entryEpoch;
         if(entrySeen(s)){
             markEntrySeen(s);cachedHome=readHome();cachedHomeAt=0;prefetchReturningEntry(s,epoch);refreshProfiles(true);
@@ -826,7 +827,7 @@ public final class NativeMainActivity extends Activity {
             bar.leftMargin=-dp(contentPad());bar.rightMargin=-dp(contentPad());root.addView(nav,bar);}
         if(tv&&activeNav>=0)nav.getChildAt(activeNav).requestFocus();
     }
-    private void switchTab(String next){if(session==null)return;stopLivePages();collectionOpen=false;generation++;busy=false;if(!"home".equals(next))main.removeCallbacks(heroTick);if(!tab.equals(next)){tab=next;category="";categoryKey="";categoryName="Todos";query="";after=0;pageStack.clear();categories=new JSONArray();}showShell();load();}
+    private void switchTab(String next){if(session==null)return;stopLivePages();collectionOpen=false;generation++;busy=false;if(!"home".equals(next))main.removeCallbacks(heroTick);if(!tab.equals(next)){tab=next;category="";categoryKey="";categoryName="Todos";query="";after=0;pageStack.clear();categories=new JSONArray();}showShell();load();if(nativeUpdater!=null)nativeUpdater.showWhenReady();}
     // ---- "Quem vai assistir?" (tela cheia pos-login, modelo da referencia) ----
     private String lastProfile(){try{return getSharedPreferences("wv_profiles",MODE_PRIVATE).getString("last","principal");}catch(Exception e){return "principal";}}
     private void saveLastProfile(String id){try{getSharedPreferences("wv_profiles",MODE_PRIVATE).edit().putString("last",id).apply();}catch(Exception ignored){}}
@@ -4192,6 +4193,6 @@ public final class NativeMainActivity extends Activity {
         if(startupIntro!=null&&!startupIntroShown){main.removeCallbacks(startStartupIntro);main.postDelayed(startStartupIntro,tv?220L:0L);}
         if(session==null&&activationVisible)scheduleActivationPoll(busy?ACTIVATION_POLL_MS:0);
         if(session!=null&&(tab.equals("live")||tab.equals("sport"))&&liveMiniPlayer!=null&&livePreviewItem!=null)startEmbeddedPreview(livePreviewItem);if(session!=null&&profileChosen&&!profilePickerVisible&&!entryVisible)maybeShowExpiry(session);flushResumeUi();}
-    @Override protected void onPause(){foreground=false;main.removeCallbacks(startStartupIntro);if(startupIntroShown&&startupIntro!=null)startupIntro.finish();main.removeCallbacks(activationPoll);main.removeCallbacks(clockTick);releaseEmbeddedPreview();super.onPause();}
+    @Override protected void onPause(){foreground=false;if(nativeUpdater!=null)nativeUpdater.pause();main.removeCallbacks(startStartupIntro);if(startupIntroShown&&startupIntro!=null)startupIntro.finish();main.removeCallbacks(activationPoll);main.removeCallbacks(clockTick);releaseEmbeddedPreview();super.onPause();}
     @Override protected void onDestroy(){cancelGroupedRetry();main.removeCallbacks(startStartupIntro);startupDestroyed=true;resumeHistory.clear();pendingStartupScreen=null;if(startupIntro!=null)startupIntro.finish();closeSearch();searchIo.shutdownNow();if(nativeUpdater!=null)nativeUpdater.close();stopEntrySync();entryIo.shutdownNow();stopLivePages();releaseEmbeddedPreview();previewIo.shutdownNow();generation++;session=null;refreshingPlaylist=false;main.removeCallbacks(presenceTick);main.removeCallbacks(revalidateTick);main.removeCallbacks(activationPoll);main.removeCallbacks(clockTick);main.removeCallbacks(heroTick);if(homeRetry!=null)main.removeCallbacks(homeRetry);io.shutdownNow();guideIo.shutdownNow();detailsIo.shutdownNow();visibleDetailsIo.shutdownNow();artworkIo.shutdownNow();homeIo.shutdownNow();profileChoiceEpoch++;profileIo.shutdownNow();profileFetchIo.shutdownNow();catalogIo.shutdownNow();vodPageIo.shutdownNow();if(images!=null)images.close();super.onDestroy();}
 }

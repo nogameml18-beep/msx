@@ -131,6 +131,56 @@ public final class NativeUiSmokeTest {
         new NativeTokenStore(target).clear();
     }
 
+    @Test public void privateOtaPromptIsOptionalAndDeclineIsPerVersion()throws Exception{
+        android.content.SharedPreferences prefs=target.getSharedPreferences("wv_native_update",Context.MODE_PRIVATE);
+        prefs.edit().clear().commit();
+        int flags=android.os.Build.VERSION.SDK_INT>=28?android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES:android.content.pm.PackageManager.GET_SIGNATURES;
+        android.content.pm.PackageInfo installed=target.getPackageManager().getPackageInfo(target.getPackageName(),flags);
+        android.content.pm.Signature[] signatures=android.os.Build.VERSION.SDK_INT>=28?installed.signingInfo.getApkContentsSigners():installed.signatures;
+        byte[][] certs=new byte[signatures.length][];
+        for(int n=0;n<certs.length;n++)certs[n]=signatures[n].toByteArray();
+        String signer=NativeUpdatePolicy.signerSha(certs);
+        int next=BuildConfig.VERSION_CODE+1;
+        JSONObject offer=NativeApi.json("channel",NativeUpdatePolicy.CHANNEL,"packageName",target.getPackageName(),
+            "versionCode",next,"versionName","2.0.99-fixture","apkUrl",NativeUpdatePolicy.APK,
+            "sha256","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "signerSha256",signer,"sizeBytes",1024,"available",true,"updateAvailable",true,"mandatory",false);
+        AtomicReference<NativeUpdater> ref=new AtomicReference<>();
+        java.util.concurrent.atomic.AtomicBoolean safeScreen=new java.util.concurrent.atomic.AtomicBoolean(false);
+        try{
+            instrumentation.runOnMainSync(()->{
+                NativeUpdater updater=new NativeUpdater(activity,()->TOKEN,safeScreen::get);ref.set(updater);
+                updater.pause();
+                try{updater.offerFixture(offer);}catch(Exception e){throw new AssertionError(e);}
+            });
+            assertFalse("Never pop a dialog in background",ui.hasObject(By.text("Nova versão do WhoVision")));
+            instrumentation.runOnMainSync(()->ref.get().resume());
+            assertFalse("No modal while embedded video is active",ui.hasObject(By.text("Nova versão do WhoVision")));
+            instrumentation.runOnMainSync(()->{safeScreen.set(true);ref.get().showWhenReady();});
+            assertTrue(ui.wait(Until.hasObject(By.text("Nova versão do WhoVision")),5000));
+            instrumentation.runOnMainSync(()->{safeScreen.set(false);ref.get().showWhenReady();});
+            assertTrue(ui.wait(Until.gone(By.text("Nova versão do WhoVision")),5000));
+            assertEquals(0,prefs.getInt("declined",0));
+            instrumentation.runOnMainSync(()->{safeScreen.set(true);ref.get().showWhenReady();});
+            assertTrue(ui.wait(Until.hasObject(By.text("Nova versão do WhoVision")),5000));
+            assertTrue(ui.hasObject(By.textContains("2.0.99-fixture")));
+            UiObject2 positive=ui.findObject(By.res("android","button1")),negative=ui.findObject(By.res("android","button2"));
+            assertNotNull(positive);assertNotNull(negative);
+            assertTrue("Atualizar agora".equalsIgnoreCase(positive.getText()));
+            assertTrue("Continuar".equalsIgnoreCase(negative.getText()));negative.click();
+            assertTrue(ui.wait(Until.gone(By.text("Nova versão do WhoVision")),5000));
+            assertEquals(next,prefs.getInt("declined",-1));
+            instrumentation.runOnMainSync(()->{try{ref.get().offerFixture(offer);}catch(Exception e){throw new AssertionError(e);}});
+            assertFalse("Same declined version must not pop up",ui.hasObject(By.text("Nova versão do WhoVision")));
+            JSONObject newer=new JSONObject(offer.toString()).put("versionCode",next+1);
+            instrumentation.runOnMainSync(()->{try{ref.get().offerFixture(newer);}catch(Exception e){throw new AssertionError(e);}});
+            assertTrue("Different version is offered",ui.wait(Until.hasObject(By.text("Nova versão do WhoVision")),5000));
+        }finally{
+            if(ref.get()!=null)instrumentation.runOnMainSync(()->ref.get().close());
+            prefs.edit().clear().commit();
+        }
+    }
+
     private JSONObject row(String kind,int seq,String name) {
         return NativeApi.json("kind",kind,"seq",seq,"id",String.valueOf(seq),"name",name,"category","ação|test","year","2026","adult",false,
             "thumb","https://image.tmdb.org/t/p/w342/wv_fixture_"+kind+"_"+seq+".jpg",
