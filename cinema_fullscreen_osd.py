@@ -118,6 +118,25 @@ body.wvPhoneDevice #play.wvFsLandscape #wvLiveChannelDrawer{
  padding-top:calc(10px + env(safe-area-inset-right,0px));
  padding-bottom:calc(10px + env(safe-area-inset-left,0px));
  padding-right:calc(12px + env(safe-area-inset-bottom,0px))}
+/* iOS congelamento/safe-area girado (pos-295): esquerda local =
+   Dynamic Island (inset-top), direita local = barra inferior
+   (inset-bottom). Regras finais vencem o padding do layout-alvo. */
+body.wvPhoneDevice #play.wvFsTarget.wvFsLandscape .wvLiveFullHead{
+ padding-left:max(54px,calc(20px + env(safe-area-inset-top,0px)));
+ padding-right:max(34px,calc(20px + env(safe-area-inset-bottom,0px)))}
+body.wvPhoneDevice #play.wvFsTarget.wvFsLandscape .premiumTransport,
+body.wvPhoneDevice #play.wvFsTarget.wvFsLandscape .wvLiveInfo{
+ padding-left:max(54px,calc(20px + env(safe-area-inset-top,0px)));
+ padding-right:max(34px,calc(20px + env(safe-area-inset-bottom,0px)));
+ box-sizing:border-box}
+body.wvPhoneDevice #play.wvFsLandscape .wvManagedReconnecting,
+body.wvPhoneDevice #play.wvFsLandscape .wvLiveReconnect{
+ left:max(54px,calc(4% + env(safe-area-inset-top,0px)));right:auto;
+ max-width:calc(100% - 88px - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px));
+ box-sizing:border-box;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#play:has(.player.wvOpening) #playMsg.wvManagedReconnecting,
+#play:has(.player.wvOpening) .wvLiveReconnect{visibility:hidden!important}
+
 /* ===== Layout-alvo paisagem (wvFsTarget: girado ou paisagem real) =====
    Geometria em %/px do elemento paisagem (904x407 no aparelho):
    nenhuma unidade vw/vh aqui dentro, pois no retrato elas sao os
