@@ -9,30 +9,37 @@ on:
         description: "Successful Android native preview workflow run ID"
         required: true
         type: string
+        default: "51883297974"
       ui_run:
         description: "Successful Android native emulator UI workflow run ID"
         required: true
         type: string
+        default: "51883297856"
       artifact_id:
         description: "Android native preview artifact ID"
         required: true
         type: string
+        default: "17886467122"
       tested_commit:
         description: "Exact tested commit SHA (40 lowercase hex characters)"
         required: true
         type: string
+        default: "438eebaecbd984e42cc67e7443ffd96671924c95"
       apk_sha256:
         description: "SHA-256 of the original CI debug APK, before signing"
         required: true
         type: string
+        default: "1cafe362379c2df5b27f8857b064abc48aa97e1b7d5ad9582e7483d8354b3dd5"
       version_code:
         description: "Expected preview5 versionCode (greater than 32)"
         required: true
         type: string
+        default: "37"
       recipient_cert_b64:
         description: "One-time public X.509 encryption certificate, base64 DER"
         required: true
         type: string
+        default: "MIIEOzCCAqOgAwIBAgIUVzJmNULEX/1Fv141IgnDgIS1DjkwDQYJKoZIhvcNAQELBQAwLTErMCkGA1UEAwwiV2hvVmlzaW9uIDIuMC4yNCBwcml2YXRlIHJlY2lwaWVudDAeFw0yNjEyMjYwMjUyMzFaFw0yNjEyMjgwMjUyMzFaMC0xKzApBgNVBAMMIldob1Zpc2lvbiAyLjAuMjQgcHJpdmF0ZSByZWNpcGllbnQwggGiMA0GCSqGSIb3DQEBAQUAA4IBjwAwggGKAoIBgQDJFIPrK0OP2mPqaWG4hbOFUf+0neMT4zZJj17tGbGu664oSYdeeGhb4oJWvY08Xq8EJe0j937z6mQOqoxOdxljdNO4hN0VekTaMrY1ZMwk0FCui5ojUkr7pq0TylY8y7JkPH8lrPgCoXM8nShGC/O3sEmhTNjQrL3dMm5DqwRbRVtPgX8cnc2jqzhCTqEdRIn7nHBscOlN0amJWA+GyFdFYz82VDOA+cRrhwvGceb2Jek6BS2WHmBvnG7JvR3Qtp0KmTWM40PzeoX0PLzWIzOl+FqBvnSDDg12AOhdT5t+csH/TD5+k5zYpcKCxFxnGA7hf5Jr50d7klKeaq6+bYrAWMlaZqeFBSRZq1knm+CRgQLdnNQTQ3GfJRmN1VaHriJJA+y3CYEKsKOrBmyb2ZFfELTB92fun6w3wjP9noofBDvAnmv3tdeDPpOX9uMCxZkjpolzEbNoMKD8eIU17gumE01hN8A5LFwncq7Uw4Xi7rGXNbsDmByjzufGpHY7gG8CAwEAAaNTMFEwHQYDVR0OBBYEFMBU7HQpT3XnfgFCrim5w4L2rsB2MB8GA1UdIwQYMBaAFMBU7HQpT3XnfgFCrim5w4L2rsB2MA8GA1UdEwEB/wQFMAMBAf8wDQYJKoZIhvcNAQELBQADggGBAIG/ua10vQdrXN8Hnf5slMyYXLArMkZTO/EPdGvM6haq6p3bz4mIfFicBiQowULk0Iu6wxkRocxVnrQ58smNVEC09Sh662/fzau3tdTnAl8UGTupr0HzzF9oph7r0V5y5iO73LfuuYwh4Df592hVMHRPl/BveeRAeTqbrfgnLtvR1XFR/niExM9p+UI6fuTReJZf/o8GS1oiMEI5zI3AS/ctL7xiSiTDZB1o+cgC6e5C0gLTgJLPN3RXwunPogD5u3LHKJEzm09agb8Vwcov/VBdQ4s+e3uSTC5stXVTC1jk+49py4rF081CkTE/wCkgL87brq2MuNfEk12gQWBxlfwPVWB4eutBz6jDCu4H29WuXzAIbESR6do8trXL/VjgdK0vwJDhDx8QmgOnF4ScjRtgW2OTph1SbXNVdkfjZhNmEttsW3iW80o6FlEeu5feZ5RH9Nyx6xg5N/q/xe0ebtoi0XmGRtR+iU+R6VUYbPNoMeMpyFh7p7lk7gtxrF393A=="
 
 permissions:
   contents: read
