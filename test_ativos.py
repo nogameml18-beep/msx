@@ -42,3 +42,10 @@ assert "dashboard" in ov and ov["dashboard"]["tvs_status"]["cadastradas"]>=4
 # init idempotent (boot tolerante)
 credits.init(d);credits.init(d)
 print("test_ativos OK")
+# home snapshot (padrao Inicio ativos)
+home=credits.home_snapshot(d,1,now)
+assert home["tvs"]["cadastradas"]>=4 and "fatura" in home and "precisa" in home
+assert len(home["ativacoes_6m"])==6 and home["plano"]["creditos_anuais"] is not None
+ov2=credits.billing_overview(d,None,time.strftime('%Y-%m',time.gmtime(now)),now)
+assert ov2["dashboard"]["home"]["tvs"]["cadastradas"]>=4
+print("test_home OK")
