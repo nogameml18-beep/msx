@@ -258,6 +258,7 @@ class HomeHeroWarmup:
         self.poster_workers=ThreadPoolExecutor(max_workers=2,thread_name_prefix='home-poster-warm')
         self.poster_active=set()
         self.poster_recent=OrderedDict()
+        self.attempted=OrderedDict()
 
     def request_posters(self,cache,scope,kind,rows,*,credentials=(),valid=lambda:True):
         from artwork_thumbs import playlist_candidates, select_playlist_art, playlist_art_available
@@ -284,7 +285,7 @@ class HomeHeroWarmup:
                     if not valid() or not EGRESS.allows(1):break
                     sources=playlist_candidates(row)
                     if sources and not playlist_art_available(cache,sources,scope,credentials=credentials,series_poster=kind=='series',movie_poster=kind=='movie'):
-                        select_playlist_art(cache,sources,scope,credentials=credentials,verify=True,series_poster=kind=='series',movie_poster=kind=='movie')
+                        select_playlist_art(cache,sources,scope,credentials=credentials,verify=True,series_poster=kind=='series',movie_poster=kind=='movie',priority='warm')
             finally:
                 with self.lock:
                     self.poster_active.discard(key)
@@ -296,7 +297,7 @@ class HomeHeroWarmup:
 
     @staticmethod
     def fallback_key(scope,kind,row):
-        return (*scope,kind,item_identity(row),home_title_key(row),str(row.get('year') or ''))
+        return (*scope,kind,str(row.get('category') or row.get('category_name') or ''),item_identity(row),home_title_key(row),str(row.get('year') or ''))
 
     def remembered(self,scope,kind,row):
         key=self.fallback_key(scope,kind,row)
@@ -317,12 +318,14 @@ class HomeHeroWarmup:
 
     def apply_fallback(self,cache,scope,kind,row,*,credentials=()):
         from artwork_thumbs import select_playlist_art, playlist_art_available
-        # Never replace a list image, including one that is merely pending.
-        if (row.get('poster_source')!='none' or row.get('backdrop_source')!='none'
-                or row.get('artwork_pending')):return
+        # Fill only the missing field. A confirmed provider backdrop is not a
+        # substitute for a portrait poster on Top 10. Pending provider art
+        # never authorizes replacement. Legacy global pending fails closed.
+        if row.get('artwork_pending') and not (row.get('poster_pending') or row.get('backdrop_pending')):return
         remembered=self.remembered(scope,kind,row)
         if not remembered:return
         for label,wide,field in (('poster',False,'logo'),('backdrop',True,'backdrop')):
+            if row.get(label+'_source')!='none' or row.get(label+'_pending'):continue
             source=remembered.get(label)
             if not source or not playlist_art_available(cache,[source],scope,credentials=credentials,backdrop=wide,series_poster=kind=='series' and not wide,movie_poster=kind=='movie' and not wide):continue
             ref,status=select_playlist_art(cache,[source],scope,credentials=credentials,backdrop=wide,series_poster=kind=='series' and not wide,movie_poster=kind=='movie' and not wide)
@@ -331,77 +334,123 @@ class HomeHeroWarmup:
             row[label+'_source']='tmdb_fallback'
             row[label+'_available']=True
 
-    def request(self,cache,scope,kind,rows,*,credentials=(),metadata=None):
+    def _recent_attempt(self,scope,kind,row,label):
+        with self.lock:return self.attempted.get((*self.fallback_key(scope,kind,row),label),-1)>self.clock()
+
+    def _remember_attempt(self,scope,kind,row,label):
+        with self.lock:
+            key=(*self.fallback_key(scope,kind,row),label)
+            self.attempted[key]=self.clock()+30
+            self.attempted.move_to_end(key)
+            while len(self.attempted)>256:self.attempted.popitem(last=False)
+
+    def request(self,cache,scope,kind,rows,*,credentials=(),metadata=None,valid=lambda:True):
         from artwork_thumbs import playlist_candidates, select_playlist_art, playlist_art_available
         from media_delivery import thumbnail_enabled, EGRESS
         from movie_details import public_tmdb_art
-        if not thumbnail_enabled() or not EGRESS.allows(1):return False
+        from parental_categories import adult_category,adult_metadata
+        if not thumbnail_enabled() or not EGRESS.allows(1) or not valid():return False
         key=(*scope,kind)
-        # Only up to three candidates per scope per round. No client session
-        # or Home response is blocked on the origin or optional TMDB lookup.
+        with self.lock:
+            if key in self.active:return True
+        def permitted(r):
+            return r.get('kind')==kind and not (r.get('adult') or adult_category(r.get('category_name') or r.get('category','')) or adult_metadata(r) or adult_metadata(r.get('_provider_metadata')))
+        family=[r for r in rows if permitted(r)]
+        ordered=[];seen=set()
+        # First actual Top 10 posters, then bounded Hero candidates. A good
+        # Hero no longer stops missing covers farther down the visible rail.
+        hero_rows=hero_pool(family)[:6]
+        hero_keys={self.fallback_key(scope,kind,r) for r in hero_rows}
+        for row in top10(family,kind)+hero_pool(family)[:12]:
+            if not permitted(row):continue
+            ident=self.fallback_key(scope,kind,row)
+            if ident not in seen:seen.add(ident);ordered.append(row)
+        def options(wide=False):
+            return dict(credentials=credentials,backdrop=wide,series_poster=kind=='series' and not wide,movie_poster=kind=='movie' and not wide)
         candidates=[]
-        available=0
-        for row in hero_pool(rows):
-            wide=playlist_candidates(row,backdrop=True)
+        for row in ordered:
             poster=playlist_candidates(row)
-            if ((wide and playlist_art_available(cache,wide,scope,credentials=credentials,backdrop=True)) or
-                    (poster and playlist_art_available(cache,poster,scope,credentials=credentials,series_poster=kind=='series',movie_poster=kind=='movie'))):
-                available+=1
-                if available>=6:return False
-                continue
-            # Skip definitive cached failure; a broken backdrop must not
-            # block a good poster, nor starve the next distinct title.
-            choices=[]
-            for source,is_wide in ((wide,True),(poster,False)):
-                if not source:continue
-                _,status=select_playlist_art(cache,source,scope,credentials=credentials,backdrop=is_wide,verify=False,series_poster=kind=='series' and not is_wide,movie_poster=kind=='movie' and not is_wide)
-                if status!='none':choices.append((source,is_wide))
-            if choices:
-                candidates.append((row,choices))
-            elif metadata and self.remembered(scope,kind,row) is None:
-                # Both absent, placeholder, invalid or definitively failed.
-                # A timeout, 429, zero-proxy or queue limit is pending, not
-                # evidence that TMDB should replace original artwork.
-                candidates.append((row,[]))
+            wide=playlist_candidates(row,backdrop=True)
+            poster_good=playlist_art_available(cache,poster,scope,**options())
+            # Existing provider poster wins. Only warm a real backdrop; no
+            # optional TMDB request just to decorate an already-covered card.
+            if poster_good:
+                if wide and not playlist_art_available(cache,wide,scope,**options(True)) and not self._recent_attempt(scope,kind,row,'backdrop'):
+                    _,state=select_playlist_art(cache,wide,scope,**options(True))
+                    if state!='none':candidates.append((row,wide,True))
+            else:
+                _,state=select_playlist_art(cache,poster,scope,**options())
+                if state!='none':
+                    # Keep the existing Hero-wide-first priority when the
+                    # list supplies both real choices. The same worker then
+                    # checks its portrait; no competing background flight.
+                    if (wide and self.fallback_key(scope,kind,row) in hero_keys
+                            and not playlist_art_available(cache,wide,scope,**options(True))
+                            and not self._recent_attempt(scope,kind,row,'backdrop')):
+                        _,wide_state=select_playlist_art(cache,wide,scope,**options(True))
+                        if wide_state!='none':candidates.append((row,wide,True))
+                        elif not self._recent_attempt(scope,kind,row,'poster'):candidates.append((row,poster,False))
+                    elif not self._recent_attempt(scope,kind,row,'poster'):candidates.append((row,poster,False))
+                elif metadata and self.remembered(scope,kind,row) is None:
+                    candidates.append((row,[],False))
             if len(candidates)>=3:break
         if not candidates:return False
         with self.lock:
             if key in self.active:return True
-            if len(self.active)>=4 or self.clock()<self.recent.get(key,-1):return False
+            # A native poll during this short cooldown must keep polling while
+            # another visible card is still eligible. Negative/cache pending
+            # candidates have their own bounded cooldown and cannot starve it.
+            if len(self.active)>=4 or self.clock()<self.recent.get(key,-1):return True
             self.active.add(key)
             self.recent[key]=self.clock()+30
             while len(self.recent)>128:self.recent.popitem(last=False)
         def work():
             try:
-                for row,choices in candidates:
-                    if choices:
-                        source,is_wide=choices[0]
-                        select_playlist_art(cache,source,scope,credentials=credentials,backdrop=is_wide,verify=True,series_poster=kind=='series' and not is_wide,movie_poster=kind=='movie' and not is_wide)
-                        # Another active list image must take priority. Check
-                        # its cache status on a subsequent bounded poll.
-                        continue
-                    # Real fallback is accepted only after a successful
-                    # decode of a public exact-title TMDB image. This never
-                    # affects playlist playback identity.
+                for row,sources,is_wide in candidates:
+                    if not valid() or not EGRESS.allows(1):break
+                    if sources:
+                        _,status=select_playlist_art(cache,sources,scope,verify=True,priority='warm',**options(is_wide))
+                        if is_wide:
+                            self._remember_attempt(scope,kind,row,'backdrop')
+                            if not valid():break
+                            poster=playlist_candidates(row)
+                            if playlist_art_available(cache,poster,scope,**options()):continue
+                            if self._recent_attempt(scope,kind,row,'poster'):continue
+                            _,state=select_playlist_art(cache,poster,scope,**options())
+                            if state!='none':
+                                _,status=select_playlist_art(cache,poster,scope,verify=True,priority='warm',**options())
+                            else:status='none'
+                        if status!='none':
+                            self._remember_attempt(scope,kind,row,'poster')
+                            continue
+                        # Definitive failure of all authorized poster choices
+                        # is sufficient; pending/429/timeouts never reach this.
+                    if not metadata or not valid():continue
                     found=metadata.hero_art(str(row.get('series_title') or row.get('name') or ''),
                                             str(row.get('year') or ''),series=kind=='series')
                     verified={}
                     if isinstance(found,dict):
-                        for label,wide in (('backdrop',True),('poster',False)):
+                        for label,wide in (('poster',False),('backdrop',True)):
+                            if not valid():break
+                            # A good or pending original backdrop is preserved
+                            # independently of the missing poster.
+                            original=playlist_candidates(row,backdrop=wide)
+                            _,state=select_playlist_art(cache,original,scope,**options(wide))
+                            if state!='none':continue
                             source=public_tmdb_art(found.get(label),backdrop=wide)
                             if not source:continue
-                            _,status=select_playlist_art(cache,[source],scope,credentials=credentials,backdrop=wide,verify=True,series_poster=kind=='series' and not wide,movie_poster=kind=='movie' and not wide)
-                            if status=='playlist' and playlist_art_available(cache,[source],scope,credentials=credentials,backdrop=wide,series_poster=kind=='series' and not wide,movie_poster=kind=='movie' and not wide):
+                            _,status=select_playlist_art(cache,[source],scope,verify=True,priority='warm',**options(wide))
+                            if status=='playlist' and playlist_art_available(cache,[source],scope,**options(wide)):
                                 verified[label]=source
-                    self.remember(scope,kind,row,verified)
+                    if valid():self.remember(scope,kind,row,verified)
             finally:
                 with self.lock:
                     self.active.discard(key)
-                    # Completed work can advance to the next unverified
-                    # titles on the next normal poll. Avoid a tight retry
-                    # loop for temporary upstream failures.
                     self.recent[key]=self.clock()+3
-        self.workers.submit(work)
+        try:self.workers.submit(work)
+        except RuntimeError:
+            with self.lock:self.active.discard(key)
+            return False
         return True
 
 

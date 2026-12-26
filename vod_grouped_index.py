@@ -294,6 +294,27 @@ def reference(owner,row,episode=False):
         out.update(season=str(season),episode=str(row['episode']),series_title=row['title'],episode_key=h(out['work_key'],season,row['episode']))
     return out
 
+def series_work_art(db,key,row):
+    # A grouped query may select a later edition/episode seq, while the
+    # legacy show-level card is stored at the first member seq. Reuse only
+    # an actual show card of this same derived work and adult class. Cross
+    # category art requires the identical explicit provider/TMDB identity;
+    # never promote the selected episode's still or guess by title.
+    own=db.execute('SELECT poster,backdrop FROM catalog_series_cards WHERE version=? AND seq=?',(key,row['seq'])).fetchone()
+    values=dict(own) if own else {'poster':'','backdrop':''}
+    for field in ('poster','backdrop'):
+        if values[field]:continue
+        statement="SELECT c."+field+""" FROM catalog_vod_group_members g
+           JOIN catalog_series_cards c ON c.version=g.version AND c.seq=g.seq
+           WHERE g.version=? AND g.kind='series' AND g.work=? AND g.adult=?
+             AND c."""+field+"<>''"
+        args=(key,row['work'],row['adult'])
+        found=db.execute(statement+" AND g.category=? ORDER BY g.seq LIMIT 1",(*args,row['category'])).fetchone()
+        if found is None and row['strong']:
+            found=db.execute(statement+" AND g.strong=? ORDER BY g.category,g.seq LIMIT 1",(*args,row['strong'])).fetchone()
+        if found:values[field]=found[0]
+    return values
+
 def browse(store,owner,revision,kind,category,*,order='az',query='',offset=0,limit=60,recent_only=False,parental_filter=False,adult_category_open=False,relay_art=False,cat_key=None,category_keys=False):
     if kind not in ('movie','series') or order not in ('az','za','recent','year','rating'):raise ValueError('Tipo ou ordenação inválida')
     limit=max(1,min(100,int(limit)));offset=max(0,min(2**31-1,int(offset)))
@@ -330,9 +351,9 @@ def browse(store,owner,revision,kind,category,*,order='az',query='',offset=0,lim
                 item['logo']=row['logo'] if not row['private_logo'] else ''
                 if relay_art:item['_relay_logo']=row['private_logo'] or row['logo'];item['_art_metadata']=row['info']
             else:
-                art=db.execute('SELECT poster,backdrop FROM catalog_series_cards WHERE version=? AND seq=?',(key,row['seq'])).fetchone()
                 item['logo']=''
-                if art and relay_art:item.update(_relay_logo=art['poster'],_relay_backdrop=art['backdrop'])
+                if relay_art:
+                    art=series_work_art(db,key,row);item.update(_relay_logo=art['poster'],_relay_backdrop=art['backdrop'])
             items.append(item)
         if relay_art:store._relay_backdrops(items)
         store._scrub_artwork_rows(db,key,items)
@@ -374,7 +395,7 @@ def episodes(store,owner,revision,seq,*,parental_filter=True):
            ORDER BY COALESCE(m.season,1),m.episode""",(key,anchor['work'],key))
         return [dict(reference(owner,row,True),variants_count=row['variants']) for row in rows]
 
-def annotate_home(store,owner,revision,items):
+def annotate_home(store,owner,revision,items,*,relay_art=False):
     with store.connect() as db:
         key=scope(store,db,owner,revision);seen=set();out=[]
         for source in items:
@@ -388,7 +409,12 @@ def annotate_home(store,owner,revision,items):
             for field in ('year','variant_quality','variant_audio','variant_subtitles'):
                 if ref.get(field):item[field]=ref[field]
             if row['kind']=='movie':item['variants_count']=db.execute("SELECT COUNT(*) FROM catalog_vod_group_members WHERE version=? AND kind='movie' AND work=? AND adult=0",(key,row['work'])).fetchone()[0]
+            elif relay_art and (not (item.get('logo') or item.get('_relay_logo')) or not (item.get('backdrop') or item.get('_relay_backdrop'))):
+                art=series_work_art(db,key,row)
+                if not (item.get('logo') or item.get('_relay_logo')) and art['poster']:item['_relay_logo']=art['poster']
+                if not (item.get('backdrop') or item.get('_relay_backdrop')) and art['backdrop']:item['_relay_backdrop']=art['backdrop']
             out.append(item)
+        if relay_art:store._scrub_artwork_rows(db,key,out)
         return out
 
 

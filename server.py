@@ -16121,19 +16121,26 @@ def home_candidates(catalog, owner, revision, mode, kind, *, tokenize=True, pare
     return result
 
 
-def warm_home_posters(catalog,device,owner,revision,kind,rows):
-    from home_curator import HOME_HERO_WARMUP
+def home_artwork_valid(catalog,device,owner,revision):
     scope=(device,owner,revision)
     stamp=artwork_session_stamp(scope)
     def current():
-        if not stamp or artwork_session_stamp(scope)!=stamp or catalog.selected_owner(device)!=owner:return False
-        with catalog.store.connect() as media:
-            active=catalog._active(media,owner)
-            if not active or active['id']!=revision:return False
-        with connect() as db:
-            row=db.execute('SELECT expires,blocked FROM devices WHERE code=?',(device,)).fetchone()
-            return bool(row and not row['blocked'] and row['expires']>int(time.time())
-                        and not credits.device_financial_blocked(db,device,int(time.time())))
+        try:
+            if not stamp or artwork_session_stamp(scope)!=stamp or catalog.selected_owner(device)!=owner:return False
+            with catalog.store.connect() as media:
+                active=catalog._active(media,owner)
+                if not active or active['id']!=revision:return False
+            with connect() as db:
+                row=db.execute('SELECT expires,blocked FROM devices WHERE code=?',(device,)).fetchone()
+                return bool(row and not row['blocked'] and row['expires']>int(time.time())
+                            and not credits.device_financial_blocked(db,device,int(time.time())))
+        except Exception:return False
+    return current
+
+def warm_home_posters(catalog,device,owner,revision,kind,rows):
+    from home_curator import HOME_HERO_WARMUP
+    scope=(device,owner,revision)
+    current=home_artwork_valid(catalog,device,owner,revision)
     direct=catalog.direct_source(owner)
     credentials=tuple(direct[1].get('auth',{}).values()) if direct and direct[0]==revision else ()
     return HOME_HERO_WARMUP.request_posters(ARTWORK_THUMBS,scope,kind,rows,credentials=credentials,valid=current)
@@ -21759,7 +21766,7 @@ class Handler(BaseHTTPRequestHandler):
                             label='backdrop' if wide else 'poster'
                             item[label+'_source']='playlist' if ref else 'none'
                             item[label+'_available']=playlist_art_available(ARTWORK_THUMBS,candidates,scope,credentials=secrets,backdrop=wide,series_poster=item.get('kind')=='series' and not wide,movie_poster=item.get('kind')=='movie' and not wide)
-                            if state=='pending':item['artwork_pending']=True
+                            if state=='pending':item['artwork_pending']=True;item[label+'_pending']=True
                         for alias in ('_provider_posters','_provider_metadata','poster','cover','stream_icon','cover_big','movie_image','tvg-logo','backdrop_path','backdrops','fanart'):
                             item.pop(alias,None)
                         snapshot_logo=media_delivery.direct_artwork(item.pop('snapshot_logo',None),secrets)
@@ -21810,7 +21817,7 @@ class Handler(BaseHTTPRequestHandler):
                     grouped_home=False;grouped_pending=False
                     if mode=='m3u' and d.get('vod_groups') is True:
                         from vod_grouped_index import annotate_home,Pending
-                        try:result=annotate_home(store,owner,revision,result);grouped_home=True
+                        try:result=annotate_home(store,owner,revision,result,relay_art=d.get('artwork_thumbs') is True);grouped_home=True
                         except Pending:grouped_pending=True
                     if mode=='xtream' and d.get('vod_groups') is True:
                         from vod_grouped_index import annotate_xtream_home,Pending
@@ -21837,9 +21844,14 @@ class Handler(BaseHTTPRequestHandler):
                             if poster:item['poster_url']=poster
                             if backdrop:item['backdrop_url']=backdrop
                         if fast:
-                            with suppress(Exception):warm_home_posters(CATALOG_V3,device['code'],owner,revision,kind,originals)
-                            hero_refreshing=HOME_HERO_WARMUP.request(ARTWORK_THUMBS,hero_scope,kind,originals,
-                                    credentials=home_private_credentials,metadata=MOVIE_METADATA)
+                            with suppress(Exception):
+                                hero_refreshing=HOME_HERO_WARMUP.request(ARTWORK_THUMBS,hero_scope,kind,originals,
+                                    credentials=home_private_credentials,metadata=MOVIE_METADATA,valid=home_artwork_valid(CATALOG_V3,device['code'],owner,revision))
+                            # The opening path can still prewarm provider-only
+                            # posters. Do not start a duplicate Home worker
+                            # while the prioritized visible queue is active.
+                            if not hero_refreshing:
+                                with suppress(Exception):warm_home_posters(CATALOG_V3,device['code'],owner,revision,kind,originals)
                     elif fast:
                         # The RAM snapshot also serves the opaque-thumb variant.
                         # Never return proxy-only artwork to old fast clients.

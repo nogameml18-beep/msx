@@ -569,6 +569,7 @@ class ArtworkThumbs:
         self._waiting={'visible':[],'warm':[]}
         self._seq=0
         self.host_cooldown={}
+        self.source_cooldown=OrderedDict()
         self.tickets=OrderedDict()
         self.by_content={}
         self.cache=OrderedDict()
@@ -934,7 +935,11 @@ class ArtworkThumbs:
         # Public sources (no credentials, e.g. TMDB) keep one shared scope.
         cooldown_key=(target.hostname,
                       hashlib.sha256(repr(tuple(credentials)).encode()).hexdigest())
+        source_key=(cooldown_key,hashlib.sha256(url.encode()).hexdigest())
         with self.lock:
+            source_until=self.source_cooldown.get(source_key,0)
+            if source_until>self.clock():return 429,None
+            if source_until:self.source_cooldown.pop(source_key,None)
             row=self.host_cooldown.get(cooldown_key)
             if row and row[0]>self.clock():return 429,None
             if row and row[0] and row[0]<=self.clock():
@@ -945,6 +950,9 @@ class ArtworkThumbs:
             if error.status==429:
                 wait=error.retry_after if isinstance(error.retry_after,(int,float)) and error.retry_after>0 else 15
                 with self.lock:
+                    self.source_cooldown[source_key]=self.clock()+wait
+                    self.source_cooldown.move_to_end(source_key)
+                    while len(self.source_cooldown)>256:self.source_cooldown.popitem(last=False)
                     if len(self.host_cooldown)>=256:self.host_cooldown.clear()
                     until,strikes,last=self.host_cooldown.get(cooldown_key,(0,0,0))
                     strikes=strikes+1 if self.clock()-last<60 else 1
@@ -1009,7 +1017,7 @@ def playlist_art_available(cache,candidates,scope,*,credentials=(),backdrop=Fals
     return False
 
 
-def select_playlist_art(cache,candidates,scope,*,credentials=(),backdrop=False,verify=False,series_poster=False,movie_poster=False):
+def select_playlist_art(cache,candidates,scope,*,credentials=(),backdrop=False,verify=False,series_poster=False,movie_poster=False,priority='visible'):
     """Prefer list images; distinguish definitive absence from pending transport.
 
     A regular catalog page only creates an opaque grant. On an explicit artwork
@@ -1058,7 +1066,7 @@ def select_playlist_art(cache,candidates,scope,*,credentials=(),backdrop=False,v
             pending=pending or ref
             continue
         grant=cache.grant(ticket.removeprefix(PREFIX))
-        status=cache.render_status(grant)[0] if grant else 503
+        status=cache.render_status(grant,priority=priority)[0] if grant else 503
         if status==200:
             return ((direct if direct and not modern and not durable else ticket) or ticket),'playlist'
         if status not in (404,502):
