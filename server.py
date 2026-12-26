@@ -19,6 +19,7 @@ import parental_control as parental
 import admin_multiplatform as multi
 import android_device_cloud as android_cloud
 import android_ota
+import preview5_ota
 import host_routing
 import help_page
 import legal_pages
@@ -16202,7 +16203,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status);self.send_header('Content-Type',kind)
         if status!=304:self.send_header('Content-Length',str(len(body)))
         private_entry=(entry_path.startswith(('/api/device/catalog/','/api/device/xtream/','/api/device/sync/')) or entry_path=='/tv' or entry_path.startswith('/api/device/msx/') or entry_path.startswith('/api/msx/') or entry_path.startswith('/msx/') or entry_path.startswith('/api/device/profiles')
-            or entry_path.startswith('/api/android/device/') or entry_path in (profile_cloud.PATH,profile_cloud.PRESENCE_PATH,monitoring.PRESENCE_PATH,monitoring.WATCHING_PATH) or entry_path in (
+            or entry_path.startswith('/api/device/android/native-preview5/') or entry_path.startswith('/api/android/device/') or entry_path in (profile_cloud.PATH,profile_cloud.PRESENCE_PATH,monitoring.PRESENCE_PATH,monitoring.WATCHING_PATH) or entry_path in (
                 '/api/device/register','/api/device/status','/api/device/bootstrap',
                 '/api/device/catalog/summary','/api/device/provider/connect','/api/device/provider/status',
                 '/api/device/playlists','/api/device/playlists/select','/api/device/playlists/detach'))
@@ -18648,6 +18649,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_HEAD(self):
         path=urlsplit(self.path).path
+        if path in (preview5_ota.VERSION_PATH,preview5_ota.DOWNLOAD_PATH):
+            return preview5_ota.routes(self,path,connect,digest,local=not RAILWAY and not PUBLIC and not PUBLIC_ORIGINS)
         if path.startswith('/msx/'):return self.do_GET()
         gate=boot_gate(path)
         if gate:return self.send(gate[0],gate[1],headers={'Retry-After':'2'})
@@ -19283,6 +19286,8 @@ class Handler(BaseHTTPRequestHandler):
             path=urlsplit(self.path).path
             gate=boot_gate(path)
             if gate:return self.send(gate[0],gate[1],headers={'Retry-After':'2'})
+            if path in (preview5_ota.VERSION_PATH,preview5_ota.DOWNLOAD_PATH):
+                return preview5_ota.routes(self,path,connect,digest,local=not RAILWAY and not PUBLIC and not PUBLIC_ORIGINS)
             if self.host_gate(path):return
             _surface=host_routing.surface(self.headers.get('Host',''))
             if path in admin_pwa.ASSET_PATHS:
@@ -20169,6 +20174,9 @@ class Handler(BaseHTTPRequestHandler):
     def _dispatch_post(self):
         gate=boot_gate(urlsplit(self.path).path)
         if gate:return self.send(gate[0],gate[1],headers={'Retry-After':'2'})
+        path=urlsplit(self.path).path
+        if path in (preview5_ota.VERSION_PATH,preview5_ota.DOWNLOAD_PATH):
+            return preview5_ota.routes(self,path,connect,digest,local=not RAILWAY and not PUBLIC and not PUBLIC_ORIGINS)
         if self.host_gate(urlsplit(self.path).path):return
         if PUBLIC_ORIGINS:
             try:self.origin()
