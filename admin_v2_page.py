@@ -1009,9 +1009,9 @@ function resetParentalPin(d){
 function reconnectClient(d){
  if(!d.native_mac||status(d)!=='active'||!d.has_catalog)return;
  modal('Reconectar aplicativo',
-  '<p>Use somente se este aparelho estiver com uma sessão antiga presa. A sessão anterior de <strong>'+esc(d.name||mac(d))+'</strong> será encerrada, permitindo que o aparelho cadastrado volte a entrar pelo MAC.</p><p>O cadastro, a validade, a lista vinculada e os perfis serão mantidos. Feche e reabra o aplicativo neste aparelho. Confirme apenas se estiver com ele em mãos.</p>',
+  '<p>Use somente se este aparelho estiver com uma sessão antiga presa. A sessão anterior de <strong>'+esc(d.name||mac(d))+'</strong> será encerrada, permitindo que o aparelho cadastrado volte a entrar pelo MAC.</p><p>O cadastro, a validade, o catálogo e os perfis serão mantidos. Se a única lista concluída estiver desvinculada, ela será selecionada novamente sem reimportar. Se houver várias, selecione a desejada no gerenciamento de listas. Feche e reabra o aplicativo neste aparelho. Confirme apenas se estiver com ele em mãos.</p>',
   'Confirmar reconexão',async()=>{
-   await api(actionPath(d,'force_logout'),{action:'force_logout'});
+   await api(actionPath(d,'force_logout'),{action:'force_logout',restore_playlist:true});
    tell('Reconexão autorizada. Reabra o aplicativo no aparelho cadastrado.');
   });
 }
@@ -1602,6 +1602,7 @@ function bindPlaylistRows(d,list,alive,inline=false){
    importProgress(r)+importFailure(r)+
    '<details class="playlistAccess" data-access-index="'+i+'"><summary>Link e dados de acesso</summary><div data-access-body aria-live="off"></div></details>'+
    '<div class="inline playlistActions">'+
+   (r.ready&&!r.selected?btn('Usar lista','data-select-playlist="'+i+'"',true):'')+
    btn('Substituir URL','data-replace-playlist="'+i+'"')+(inline&&r.id!==d.code?btn('Renomear','data-rename-playlist="'+i+'"'):'')+
    (r.state==='failed'&&r.retry_job_id?btn('Reimportar','data-retry-playlist="'+i+'" data-retry-until="'+
     (Date.now()+1000*Math.max(0,Math.min(86400,Number(r.retry_after_seconds)||0)))+'" disabled'):'')+
@@ -1609,6 +1610,13 @@ function bindPlaylistRows(d,list,alive,inline=false){
    btn('Excluir','data-delete-playlist="'+i+'" aria-label="'+esc('Excluir '+(r.name||'lista'))+'"')+'</div></div>').join(''):
    empty('Nenhuma lista cadastrada.');
   bindAccessDetails(d,list,rows,alive);
+  for(const button of list.querySelectorAll('[data-select-playlist]'))button.onclick=()=>{
+   const r=rows[Number(button.dataset.selectPlaylist)];if(!r||!r.ready||r.selected)return;
+   modal('Usar lista','<p>Selecionar <strong>'+esc(r.name||'Lista')+'</strong> para este aparelho, sem reimportar o catálogo?</p>','Confirmar seleção',async()=>{
+    await api('devices/'+encodeURIComponent(d.code)+'/config',{playlist_id:r.id});
+    tell('Lista selecionada.');if(!refreshDetailLists(d))setTimeout(()=>managePlaylists(d),0)
+   });
+  };
   for(const button of list.querySelectorAll('[data-replace-playlist]'))button.onclick=()=>editPlaylistSource(d,rows[Number(button.dataset.replacePlaylist)]);
   for(const button of list.querySelectorAll('[data-rename-playlist]'))button.onclick=()=>renameClientPlaylist(d,rows[Number(button.dataset.renamePlaylist)]);
   for(const button of list.querySelectorAll('[data-delete-playlist]'))button.onclick=()=>removeClientPlaylist(d,rows[Number(button.dataset.deletePlaylist)]);

@@ -19129,8 +19129,12 @@ class Handler(BaseHTTPRequestHandler):
                 c.execute('DELETE FROM claimable_devices WHERE code=?',(code,))
             if operation=='actions':
                 action=data.get('action')
-                if set(data)-({'plan','request_id','reason','m3u_url','server_first'} if action=='renew' else set())-{'action','mac_password','mac_passwords'}:
+                extra=({'plan','request_id','reason','m3u_url','server_first'} if action=='renew'
+                       else {'restore_playlist'} if action=='force_logout' else set())
+                if set(data)-extra-{'action','mac_password','mac_passwords'}:
                     raise ValueError('Campo de ação inválido')
+                if 'restore_playlist' in data and data['restore_playlist'] is not True:
+                    raise ValueError('Confirmação de reconexão inválida')
                 if action=='renew':
                     actor=('reseller:'+str(identity['id']) if identity['role']=='reseller' else
                            'admin:'+str((c.execute('SELECT email FROM admin_identity WHERE singleton=1').fetchone() or {'email':'admin'})['email']))
@@ -19146,6 +19150,24 @@ class Handler(BaseHTTPRequestHandler):
                         c.execute('INSERT INTO reseller_audit(group_id,actor,action,created_at) VALUES (?,?,?,?)',
                                   (linked['group_id'],actor,'PIN parental redefinido: '+code,now))
                 elif action=='force_logout':
+                    if data.get('restore_playlist') is True:
+                        # Only the authenticated panel's explicit reconnect may
+                        # reselect detached content. Plain logout and anonymous
+                        # MAC polling must never undo intentional detachment.
+                        native=c.execute('SELECT native_mac FROM android_device_cloud WHERE device=?',(code,)).fetchone()
+                        if not native or not native['native_mac'] or row['blocked'] or row['expires']<=now or credits.device_financial_blocked(c,code,now):
+                            return self.send(403,{'error':'A reconexão exige um aparelho vinculado com licença ativa.'})
+                        catalog=CATALOG_V3
+                        if catalog is None:return self.send(503,{'error':'Catálogo indisponível'})
+                        c.execute('ATTACH DATABASE ? AS media',(catalog.store.path,))
+                        _,_,_,stage,_=catalog.activation_snapshot(c,code,row['playlist'])
+                        if stage!='ready':
+                            available=[item for item in catalog._playlist_rows(c,code) if item['ready']]
+                            if len(available)!=1:
+                                return self.send(409,{'error':'Selecione uma lista concluída no Gerenciamento de listas antes de reconectar.'})
+                            c.execute('''INSERT INTO media.device_playlist_choice VALUES (?,?)
+                                ON CONFLICT(device) DO UPDATE SET playlist=excluded.playlist''',(code,available[0]['id']))
+                        # Retain the exact published revision; no import or credit mutation.
                     c.execute('UPDATE devices SET force_logout_at=?,tokenhash=? WHERE code=?',
                               (now,digest(secrets.token_urlsafe(32)),code))
                     c.execute('DELETE FROM android_session_continuity WHERE device=?',(code,))

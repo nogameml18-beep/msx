@@ -230,6 +230,72 @@ class AndroidCloudBackendTests(unittest.TestCase):
         self.assertEqual((status,blocked['state']),(403,'blocked'))
         self.assertEqual(self.post('/api/android/device/approval',{'action':'request'})[0],404)
 
+    def test_confirmed_reconnect_reselects_only_ready_owned_list(self):
+        cookie=self.admin()
+        self.activate_fixed_mac(cookie)
+        status,first,_=self.android_session('open',self.FIXED_MAC)
+        self.assertEqual(status,200,first)
+        code=first['code']
+        catalog=server.CATALOG_V3
+        # Same state as panel "Disponível", not "Em uso".
+        self.assertEqual(self.post('/api/device/playlists/detach',{'token':first['token']})[0],200)
+        rows=catalog.playlist_rows(code)
+        self.assertEqual(len(rows),1)
+        self.assertTrue(rows[0]['ready'])
+        self.assertFalse(rows[0]['selected'])
+        before=catalog.android_playlist_snapshot(code)[1]
+        path='/api/admin/devices/'+code+'/actions'
+        status,body,_=self.post(path,{'action':'force_logout'},cookie)
+        self.assertEqual(status,200,body)
+        self.assertEqual(self.android_session('check',self.FIXED_MAC)[0],403)
+        # Only explicit operator reconnect may undo detachment.
+        status,body,_=self.post(path,{'action':'force_logout','restore_playlist':True},cookie)
+        self.assertEqual(status,200,body)
+        rows2=catalog.playlist_rows(code)
+        self.assertEqual([(r['id'],r['count'],r['selected']) for r in rows2],[(rows[0]['id'],rows[0]['count'],True)])
+        self.assertGreater(catalog.android_playlist_snapshot(code)[1],before)
+        self.assertEqual(self.android_session('check',self.FIXED_MAC)[0],200)
+        status,new,_=self.android_session('open',self.FIXED_MAC)
+        self.assertEqual(status,200,new)
+        self.assertNotEqual(first['token'],new['token'])
+        self.assertEqual(self.android_session('open',self.FIXED_MAC)[0],409)
+
+    def test_confirmed_reconnect_requires_list_choice_when_ambiguous(self):
+        cookie=self.admin()
+        self.activate_fixed_mac(cookie)
+        status,first,_=self.android_session('open',self.FIXED_MAC)
+        self.assertEqual(status,200,first)
+        code=first['code']
+        status,job,_=self.post('/api/admin/playlists',dict(code=code,action='add',name='Outra',
+                             url='https://example.invalid/new'),cookie)
+        self.assertEqual(status,202,job)
+        self.assertTrue(server.CATALOG_V3.process_one())
+        self.assertEqual(self.post('/api/device/playlists/detach',{'token':first['token']})[0],200)
+        status,body,_=self.post('/api/admin/devices/'+code+'/actions',
+                                {'action':'force_logout','restore_playlist':True},cookie)
+        self.assertEqual(status,409,body)
+        self.assertTrue(all(not r['selected'] for r in server.CATALOG_V3.playlist_rows(code)))
+        self.assertEqual(self.post('/api/device/status',{'token':first['token']})[0],200)
+
+    def test_reconnect_restore_preserves_detachment_for_blocked_or_expired_device(self):
+        cookie=self.admin()
+        self.activate_fixed_mac(cookie)
+        status,first,_=self.android_session('open',self.FIXED_MAC)
+        self.assertEqual(status,200,first)
+        code=first['code']
+        self.assertEqual(self.post('/api/device/playlists/detach',{'token':first['token']})[0],200)
+        with server.connect() as db:
+            original=tuple(db.execute('SELECT tokenhash,force_logout_at,expires FROM devices WHERE code=?',(code,)).fetchone())
+            db.execute('UPDATE devices SET blocked=1 WHERE code=?',(code,))
+        path='/api/admin/devices/'+code+'/actions'
+        self.assertEqual(self.post(path,{'action':'force_logout','restore_playlist':True},cookie)[0],403)
+        with server.connect() as db:
+            db.execute('UPDATE devices SET blocked=0,expires=0 WHERE code=?',(code,))
+        self.assertEqual(self.post(path,{'action':'force_logout','restore_playlist':True},cookie)[0],403)
+        self.assertFalse(server.CATALOG_V3.playlist_rows(code)[0]['selected'])
+        with server.connect() as db:
+            self.assertEqual(tuple(db.execute('SELECT tokenhash,force_logout_at FROM devices WHERE code=?',(code,)).fetchone()),original[:2])
+
     def test_missing_or_detached_playlist_does_not_rotate_session(self):
         cookie=self.admin()
         status,body,_=self.post('/api/admin/trial',dict(code=self.FIXED_MAC,

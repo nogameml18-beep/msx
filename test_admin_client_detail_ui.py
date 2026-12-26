@@ -35,6 +35,9 @@ class ClientDetailUi(unittest.TestCase):
                         if path=='/api/admin/clients' and data:
                             d.update(name=data['name'],customer_whatsapp=data['customer_whatsapp'],notes=data['notes'])
                             return route.fulfill(json=dict(ok=True))
+                        if path=='/api/admin/devices/'+d['code']+'/config' and data:
+                            for r in rows:r['selected']=r['id']==data['playlist_id']
+                            return route.fulfill(json=dict(ok=True))
                         if path=='/api/admin/playlists':
                             act=data['action']
                             if act=='list':return route.fulfill(json=rows if data['code']==d['code'] else [])
@@ -77,7 +80,7 @@ class ClientDetailUi(unittest.TestCase):
                     reconnect.click()
                     modal.get_by_role('button',name='Confirmar reconexão').click()
                     expect(modal).to_be_hidden()
-                    self.assertIn(('/api/admin/devices/'+d['code']+'/actions',{'action':'force_logout'}),calls)
+                    self.assertIn(('/api/admin/devices/'+d['code']+'/actions',{'action':'force_logout','restore_playlist':True}),calls)
                     if width==1280 and os.getenv('WV_CLIENT_DETAIL_SCREENSHOTS'):
                         page.mouse.move(width-2,2);page.wait_for_timeout(200)
                         page.screenshot(path='client-detail-desktop.png',full_page=True)
@@ -94,6 +97,18 @@ class ClientDetailUi(unittest.TestCase):
                     expect(page.locator('#page h1')).to_have_text('Cliente atualizado')
                     self.assertIn(('/api/admin/clients',dict(action='edit',code=d['code'],name='Cliente atualizado',customer_whatsapp=d['customer_whatsapp'],notes='Nota interna')),calls)
                     reserved=page.locator('.playlistEntry').filter(has_text='Reserva')
+                    reserved.get_by_role('button',name='Usar lista').click()
+                    modal.get_by_role('button',name='Cancelar').click()
+                    self.assertFalse(any(path.endswith('/config') for path,data in calls))
+                    reserved.get_by_role('button',name='Usar lista').click()
+                    modal.get_by_role('button',name='Confirmar seleção').click()
+                    expect(reserved).to_contain_text('Em uso')
+                    self.assertIn(('/api/admin/devices/'+d['code']+'/config',{'playlist_id':'reserve'}),calls)
+                    # Restore primary for the existing alternate list replacement assertions.
+                    primary=page.locator('.playlistEntry').filter(has_text='Lista principal')
+                    primary.get_by_role('button',name='Usar lista').click()
+                    modal.get_by_role('button',name='Confirmar seleção').click()
+                    expect(primary).to_contain_text('Em uso')
                     reserved.get_by_role('button',name='Renomear').click()
                     modal=page.locator('#operation')
                     modal.locator('#detailPlaylistName').fill('Lista reserva')
@@ -200,6 +215,9 @@ class ClientDetailRealApi(unittest.TestCase):
                     res=con.getresponse();return res.status,json.loads(res.read())
                 finally:con.close();server.PUBLIC=''
             status, first=session_open();self.assertEqual(status,200)
+            detached=page.request.post(origin+'/api/device/playlists/detach',data={'token':first['token']})
+            self.assertEqual(detached.status,200,detached.text())
+            self.assertFalse(server.CATALOG_V3.playlist_rows(code)[0]['selected'])
             page.reload();page.locator('[data-nav=clients]').click()
             page.locator('[data-client-action=detail]').click()
             btn=page.get_by_role('button',name='Reconectar aplicativo');expect(btn).to_be_visible()
@@ -209,6 +227,7 @@ class ClientDetailRealApi(unittest.TestCase):
             expect(modal).to_be_hidden()
             status, second=session_open();self.assertEqual(status,200)
             self.assertEqual(second['code'],code);self.assertNotEqual(first['token'],second['token'])
+            self.assertTrue(server.CATALOG_V3.playlist_rows(code)[0]['selected'])
             self.assertEqual(session_open()[0],409)
             with server.connect() as db:
                 self.assertEqual(tuple(db.execute('SELECT expires,playlist FROM devices WHERE code=?',(code,)).fetchone()),original)
