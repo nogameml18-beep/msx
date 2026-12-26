@@ -188,6 +188,25 @@ class GroupedVodTests(unittest.TestCase):
         self.assertEqual(ep['next'],1)
         self.assertEqual(self.store.vod_browse('owner',rev,'movie')['total'],10)
 
+    def test_grouped_series_search_uses_verified_card_for_exact_work_not_selected_episode_still(self):
+        rows=[
+            ('series','Séries','Obra (2021) [HD] S01E01','series-id="123" series-poster="https://covers.example/series.jpg"'),
+            ('series','Séries','Obra (2021) [4K] S01E01','series-id="123" tvg-logo="https://covers.example/episode-still.jpg"'),
+            ('series','Séries','Outra (2021) [4K] S01E01','series-id="456" series-poster="https://covers.example/other.jpg"'),
+            ('series','Adultos XXX','Obra (2021) [4K] S01E01','series-id="123" series-poster="https://covers.example/adult.jpg"'),
+        ]
+        rev=self.load(rows)
+        result=browse(self.store,'owner',rev,'series','Séries',query='Obra 4K',parental_filter=True,relay_art=True)
+        item=result['items'][0]
+        self.assertEqual(item['seq'],2)
+        self.assertEqual(item['_relay_logo'],'https://covers.example/series.jpg')
+        self.assertNotIn('episode-still',json.dumps(item))
+        self.assertNotIn('adult.jpg',json.dumps(item))
+        from vod_grouped_index import annotate_home
+        seed=[{'kind':'series','seq':2,'name':'Obra'}]
+        self.assertNotIn('_relay_logo',annotate_home(self.store,'owner',rev,seed)[0])
+        self.assertEqual(annotate_home(self.store,'owner',rev,seed,relay_art=True)[0]['_relay_logo'],'https://covers.example/series.jpg')
+
     def test_old_algorithm_marker_retrofit_keeps_raw_revision(self):
         rev=self.load([('movie','A','Filme','year="2021"'),('movie','B','Filme (2021)','')])
         with self.store.connect() as db:

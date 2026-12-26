@@ -126,6 +126,27 @@ class ArtworkThumbTests(unittest.TestCase):
         self.assertTrue(thumbs.playlist_art_available(cache,[primary,alternate],scope))
         self.assertFalse(thumbs.playlist_art_available(cache,[primary,alternate],('d','o','other')))
 
+    def test_explicit_429_cooldown_is_per_source_and_respects_retry_after(self):
+        now=[100.]
+        calls=[]
+        primary='https://covers.example.org/images/primary.png'
+        alternate='https://covers.example.org/images/alternate.png'
+        def fetch(target):
+            calls.append(target.geturl())
+            if target.geturl()==primary and now[0]<160:raise thumbs.ArtworkFailure(429,retry_after=60)
+            return artwork(),'image/png'
+        cache=thumbs.ArtworkThumbs(fetch=fetch,clock=lambda:now[0])
+        scope=('d','o','rev')
+        self.assertEqual(thumbs.select_playlist_art(cache,[primary],scope,verify=True)[1],'pending')
+        now[0]=130.
+        self.assertEqual(thumbs.select_playlist_art(cache,[primary],scope,verify=True)[1],'pending')
+        self.assertEqual(calls,[primary])
+        self.assertEqual(thumbs.select_playlist_art(cache,[primary,alternate],scope,verify=True)[1],'playlist')
+        self.assertEqual(calls,[primary,alternate])
+        now[0]=161.
+        self.assertEqual(thumbs.select_playlist_art(cache,[primary],scope,verify=True)[1],'playlist')
+        self.assertEqual(calls,[primary,alternate,primary])
+
     def test_zero_proxy_does_not_treat_policy_as_provider_failure(self):
         original='https://covers.example.org/images/artwork.webp'
         cache=thumbs.ArtworkThumbs(fetch=MagicMock(side_effect=AssertionError('no proxy')))
