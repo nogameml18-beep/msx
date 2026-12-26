@@ -467,7 +467,7 @@ function wvSeriesPlayPrimary(s){
   s.loadingPlay=false;if(wvMsxSeriesState===s)detailPlaybackStatus('Não foi possível carregar os episódios. Tente novamente.')
  })
 }
-var wvSeriesEpisodeCode=/[\s._·:|\-]+(?:[ST](\d{1,3})\s*[EX](\d{1,3})|(\d{1,3})x(\d{1,3}))(?=$|[\s._·:|\-])/i;
+var wvSeriesEpisodeCode=/[\s._·:|\-]+(?:[ST](\d{1,3})\s*[EX](\d{1,6})|(\d{1,3})x(\d{1,6}))(?=$|[\s._·:|\-])/i;
 function wvSeriesKey(value){
  var key=String(value||'').toLowerCase().replace(/[.\-_]+/g,' ').replace(/\s+/g,' ').trim();
  return key.normalize?key.normalize('NFD').replace(/[\u0300-\u036f]/g,''):key
@@ -482,12 +482,12 @@ function wvMsxM3uSeriesTitle(value){
  return {title:title,key:wvSeriesKey(title),season:Number(m[1]||m[3]),episode:episode,
      episode_title:name.slice(m.index+m[0].length).replace(/^[\s.·:|\-_]+/,'')}
 }
-var wvSeriesEpisodeLead=/^\s*(?:(?:[ST]\d{1,3}\s*[EX]\d{1,3}|\d{1,3}x\d{1,3}|(?:epis[oó]dio\s*|E)\d{1,3})(?=$|[\s.·:|\-_])[\s.·:|\-_]*)+/i;
+var wvSeriesEpisodeLead=/^\s*(?:(?:[ST]\d{1,3}\s*[EX]\d{1,6}|\d{1,3}x\d{1,6}|(?:epis[oó]dio\s*|E)\d{1,6})(?=$|[\s.·:|\-_])[\s.·:|\-_]*)+/i;
 function wvSeriesEpisode(raw,seriesName,number){
  var title=String(raw.name||'').trim(), code,part=wvMsxM3uSeriesTitle(title.replace(wvSeriesEpisodeLead,'')),
      season=raw.season,episode=raw.episode;
  if(!/^\d{1,3}$/.test(String(season)))season=part?part.season:1;
- if(!episode||!/^\d{1,3}$/.test(String(episode))||Number(episode)<=0)episode=part&&part.episode||number;
+ if(!episode||!/^\d{1,6}$/.test(String(episode))||Number(episode)<=0)episode=part&&part.episode||number;
  if(part&&(!part.title||wvSeriesKey(part.title)===wvSeriesKey(seriesName)||!raw.direct))title=part.episode_title;
  title=title.replace(wvSeriesEpisodeLead,'');
  code=Number(episode);

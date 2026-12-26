@@ -51,6 +51,33 @@ class GroupedVodTests(unittest.TestCase):
         new=self.load(rows)
         with self.assertRaises(ValueError):variants(self.store,'owner',rev,'episode',5)
         self.assertEqual(episodes(self.store,'owner',new,5)[0]['work_key'],eps[0]['work_key'])
+    def test_long_episode_identity_and_old_revision_repair(self):
+        rows=[('series','Anime','One Piece S01E999',''),
+              ('series','Anime','One Piece S01E1027',''),
+              ('series','Anime','One Piece S01E1028',''),
+              ('series','Anime','One Piece S21E1000',''),
+              ('series','Anime','One Piece T21E1001',''),
+              ('series','Anime','One Piece 21x1002',''),
+              ('series','Anime','One Piece S00E1003',''),
+              ('series','Anime','One Piece: A Série S01E1001','')]
+        rev=self.load(rows)
+        self.assertEqual(browse(self.store,'owner',rev,'series',None)['total'],2)
+        expected=[('0','1003'),('1','999'),('1','1027'),('1','1028'),('21','1000'),('21','1001'),('21','1002')]
+        self.assertEqual([(r['season'],r['episode']) for r in episodes(self.store,'owner',rev,1)],expected)
+        with self.store.connect() as db:
+            db.execute("UPDATE catalog_versions SET kind_epoch=4")
+            db.execute("DELETE FROM catalog_provider_metadata WHERE seq IN (2,3,4,5,6,7,8)")
+        repaired=self.store.series_episodes('owner',rev,1)
+        self.assertEqual([(r['season'],r['episode']) for r in repaired],expected)
+        self.assertTrue(self.store.playback_item('owner',rev,2)['url'].endswith('/2.mp4'))
+        for _ in range(100):
+            try:
+                self.assertEqual(browse(self.store,'owner',rev,'series',None)['total'],2)
+                break
+            except Pending:time.sleep(.025)
+        else:self.fail('rebuild did not publish')
+        self.assertEqual([(r['season'],r['episode']) for r in episodes(self.store,'owner',rev,1)],expected)
+
     def test_legacy_revision_retrofit_pending_then_ready(self):
         rev=self.load([('movie','Cinema','Filme (2020) [HD]',''),('movie','Cinema','Filme (2020) [4K]','')],owner='legacy')
         with self.assertRaises(Pending):browse(self.store,'legacy',rev,'movie',None)

@@ -1477,7 +1477,7 @@ class XtreamDirect:
         if all_variants:return variants
         return [item for _,item in sorted(picks.values(),key=lambda pair:(
             int(pair[1]['season']) if pair[1]['season'].isdigit() else 1000,
-            int(pair[1]['episode']) if pair[1]['episode'] else 1000, pair[0]))]
+            int(pair[1]['episode']) if pair[1]['episode'] else 1000000, pair[0]))]
 
     @staticmethod
     def native_hints(row, group='', ext=''):

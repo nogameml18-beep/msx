@@ -84,7 +84,7 @@ function wvIndexedSeriesEpisodes(i){
   var slots=Object.create(null);
   return data.items.filter(function(e){
    if(!e||e.version!==i.version||e.kind!=='series'||!/^[1-9][0-9]*$/.test(String(e.seq||''))||
-      !/^[0-9]{1,3}$/.test(String(e.season))||!/^[1-9][0-9]{0,2}$/.test(String(e.episode)))return false;
+      !/^[0-9]{1,3}$/.test(String(e.season))||!/^[1-9][0-9]{0,5}$/.test(String(e.episode)))return false;
    var key=Number(e.season)+'|'+Number(e.episode);if(slots[key])return false;slots[key]=true;return true
   }).map(function(e){
    var item=Object.assign({},e,{seriesName:e.series_title||i.name,group:e.category});
@@ -94,9 +94,9 @@ function wvIndexedSeriesEpisodes(i){
 }
 function wvParityEpisodeTitle(value,series){
  var title=String(value||'').trim(),show=String(series||'').trim(),
-     lead=/^\s*(?:(?:[ST]\d{1,3}\s*[EX]\d{1,3}|\d{1,3}x\d{1,3}|(?:epis[oó]dio\s*|E)\d{1,3})(?=$|[\s.·:|\-_])[\s.·:|\-_]*)+/i;
+     lead=/^\s*(?:(?:[ST]\d{1,3}\s*[EX]\d{1,6}|\d{1,3}x\d{1,6}|(?:epis[oó]dio\s*|E)\d{1,6})(?=$|[\s.·:|\-_])[\s.·:|\-_]*)+/i;
  title=title.replace(lead,'');
- var match=/(?:^|[\s.·:|\-_])(?:[ST]\d{1,3}\s*[EX]\d{1,3}|\d{1,3}x\d{1,3})(?=$|[\s.·:|\-_])/i.exec(title);
+ var match=/(?:^|[\s.·:|\-_])(?:[ST]\d{1,3}\s*[EX]\d{1,6}|\d{1,3}x\d{1,6})(?=$|[\s.·:|\-_])/i.exec(title);
  if(match){
   var prefix=title.slice(0,match.index).replace(/[\s.·:|\-_]+$/,'').trim();
   if(!prefix||show&&prefix.toLowerCase()===show.toLowerCase())
