@@ -663,7 +663,11 @@ public final class NativeUiSmokeTest {
                     for(String field:new String[]{"playerHeader","osdBar","loadingChip","errorCard","guidePanel"}){java.lang.reflect.Field f=NativePlayerActivity.class.getDeclaredField(field);f.setAccessible(true);View chrome=(View)f.get(screen);if(chrome!=null&&chrome.isShown())return false;}
                     return full.getPlayer()==original.get()&&original.get().isPlaying()&&Math.abs(full.getScaleX()-1f)<.01f&&(mini==null||mini.getPlayer()==null)&&NativeLiveSession.presentationActive();
                 }));
-                assertEquals("No duplicate preview grant in PiP",grants,liveGrants.get());assertEquals(opens,liveMediaOpens.get());screenshot("livepip");
+                assertEquals("No duplicate preview grant in PiP",grants,liveGrants.get());assertEquals(opens,liveMediaOpens.get());
+                // Wait until the OS PiP window transition settles before recording proof.
+                android.os.SystemClock.sleep(650);
+                assertTrue("PiP remains active after system transition",awaitPresentation(4000,()->screen.isInPictureInPictureMode()&&original.get().isPlaying()&&NativeLiveSession.presentationActive()));
+                assertEquals(grants,liveGrants.get());assertEquals(opens,liveMediaOpens.get());screenshot("livepip");
             }else instrumentation.runOnMainSync(()->assertNull("Unsupported device has no PiP control",presentationControl(screen.getWindow().getDecorView(),"PiP")));
             instrumentation.runOnMainSync(screen::finish);
             AtomicReference<String> restoreState=new AtomicReference<>("");
@@ -677,6 +681,11 @@ public final class NativeUiSmokeTest {
                 return !NativeLiveSession.presentationActive()&&resumed!=null&&resumed!=original.get()&&resumed.isPlaying();
             });
             assertTrue("Catalogue restores preview only after fullscreen owner closes: "+restoreState.get(),restored);
+            // Decoder restoration alone does not certify a user-visible catalogue.
+            // Wait for the actual Activity window to be focused after PiP/rotation.
+            assertTrue("Catalogue window regained focus",awaitPresentation(10000,()->activity.hasWindowFocus()&&!activity.isFinishing()&&activity.getWindow().getDecorView().isShown()));
+            ui.waitForIdle(2000);
+            screenshot("livereturn");
         }finally{instrumentation.removeMonitor(monitor);if(fullscreen!=null){final NativePlayerActivity closing=fullscreen;instrumentation.runOnMainSync(()->{if(!closing.isFinishing())closing.finish();});}}
     }
     @Test public void reopenedActivityRecoversWithDurableInstallationProof() {

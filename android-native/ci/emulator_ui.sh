@@ -6,6 +6,12 @@ set -euo pipefail
 adb shell svc wifi disable || true
 adb shell svc data disable || true
 adb shell input keyevent 82 || true
+# The fresh emulator's OS-level, first-use immersive education window can
+# obscure screenshots/accessibility while the tested player enters PiP.
+# Seed the same setting Android writes after the user taps "Got it".
+# This configures ONLY the disposable CI emulator, not the app or its users.
+adb shell settings put secure immersive_mode_confirmations confirmed
+adb shell settings get secure immersive_mode_confirmations | tr -d '\r' | grep -qx confirmed
 case "${WV_TEST_SHAPE:-phone}" in
   phone)
     adb shell wm size 720x1280
@@ -38,13 +44,13 @@ if [[ -n "${WV_LEGACY_PREVIEW_APK:-}" ]]; then
   adb shell dumpsys package online.whovision.tv.nativepreview4 | grep 'versionCode=31' > /tmp/wv-preview4-before
 fi
 # Clear only this test's synthetic screenshot files before executing the fixture.
-for screen in home films categories details series live livefullscreen livezoom livepip sports player search profile settings premiumlogin startupintro; do
+for screen in home films categories details series live livefullscreen livezoom livepip livereturn sports player search profile settings premiumlogin startupintro; do
   adb shell rm -f "/data/local/tmp/wv-native-ui-$screen.png"
 done
 case "${WV_TEST_SUITE:-all}" in
-  journey) extra=(-Pandroid.testInstrumentationRunnerArguments.class=online.whovision.tv.nativeapp.NativeUiSmokeTest); screens=(profile home films categories details series live livefullscreen livezoom sports settings search premiumlogin startupintro);;
+  journey) extra=(-Pandroid.testInstrumentationRunnerArguments.class=online.whovision.tv.nativeapp.NativeUiSmokeTest); screens=(profile home films categories details series live livefullscreen livezoom livereturn sports settings search premiumlogin startupintro);;
   player) extra=(-Pandroid.testInstrumentationRunnerArguments.class=online.whovision.tv.nativeapp.NativePlayerSmokeTest,online.whovision.tv.nativeapp.NativeAlternateLiveEngineSmokeTest); screens=(player);;
-  all) extra=(); screens=(home films categories details series live livefullscreen livezoom sports player search premiumlogin startupintro);;
+  all) extra=(); screens=(home films categories details series live livefullscreen livezoom livereturn sports player search premiumlogin startupintro);;
   *) exit 2;;
 esac
 set +e
