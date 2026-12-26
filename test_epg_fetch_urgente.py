@@ -485,5 +485,88 @@ class GradeClienteNaoPerpetua(unittest.TestCase):
         self.assertTrue('gradeCount>=22){gradeTimer=setTimeout' in html)
 
 
+FIRST='https://fixture.invalid/one.xml'
+SECOND='https://fixture.invalid/two.xml'
+def fixture(cid,name,title):
+    return ('<tv><channel id="%s"><display-name>%s</display-name></channel>'
+            '<programme channel="%s" start="20270101000000 +0000" stop="20270101010000 +0000"><title>%s</title></programme></tv>'
+            %(cid,name,cid,title)).encode()
+WINDOW=(1798761600,1798772400)
+
+class MultiFeedCoverageTests(unittest.TestCase):
+    def test_weak_cross_feed_conflict_and_later_exact_id(self):
+        @contextlib.contextmanager
+        def opener(url):
+            yield io.BytesIO(fixture('id1' if url==FIRST else 'id2','Canal Local','Primeiro' if url==FIRST else 'Segundo'))
+        with contextlib.closing(XmltvGuide(opener)) as g:
+            self.assertEqual(g.get('a','r',[FIRST,SECOND],'',('Canal Local',),*WINDOW),[])
+            self.assertEqual(g.get('a','r',[FIRST,SECOND],'id2',('Canal Local',),*WINDOW)[0]['title'],'Segundo')
+            self.assertEqual(g.get('other','r',[FIRST,SECOND],'id2',('Canal Local',),*WINDOW,cached_only=True),[])
+    def test_overlong_ambiguous_candidate_set_never_guesses(self):
+        declarations=''.join('<channel id="c%d"><display-name>Canal Local</display-name></channel>'%i
+                             for i in range(1025))
+        rows=('<programme channel="c0" start="20270101000000 +0000" stop="20270101010000 +0000"><title>Primeiro</title></programme>'
+              '<programme channel="c1024" start="20270101000000 +0000" stop="20270101010000 +0000"><title>Último</title></programme>')
+        raw=('<tv>'+declarations+rows+'</tv>').encode()
+        with self.assertRaises(ValueError):
+            parse_stream(io.BytesIO(raw),'',('Canal Local',),start=WINDOW[0],end=WINDOW[1])
+        @contextlib.contextmanager
+        def opener(url):yield io.BytesIO(raw)
+        with contextlib.closing(XmltvGuide(opener)) as g:
+            self.assertEqual(g.get('a','r',[FIRST],'',('Canal Local',),*WINDOW),[])
+            self.assertEqual(g.get('a','r',[FIRST],'c1024',('Canal Local',),*WINDOW)[0]['title'],'Último')
+
+    def test_429_respects_retry_after_even_when_background_refresh_requested(self):
+        calls=[]
+        @contextlib.contextmanager
+        def opener(url):
+            calls.append(url)
+            raise cj.TemporaryCatalogError('fixture',429,'120')
+            yield
+        with contextlib.closing(XmltvGuide(opener)) as g:
+            clock=[100.]
+            with mock.patch('xmltv_guide.time.monotonic',side_effect=lambda:clock[0]):
+                for i in range(2):
+                    g.prefetch('a','r',[FIRST],*WINDOW)
+                    self.assertEqual(g.get('a','r',[FIRST],'id',('Canal',),*WINDOW),[])
+                    clock[0]+=20
+                self.assertEqual(len(calls),1)
+                clock[0]+=121
+                g.prefetch('a','r',[FIRST],*WINDOW)
+                self.assertEqual(len(calls),2)
+    def test_eight_explicit_feeds_do_not_displace_authorized_account_xmltv(self):
+        from catalog_store import m3u_epg_sources
+        explicit=['https://fixture.invalid/feed%d.xml'%n for n in range(8)]
+        feeds=m3u_epg_sources('#EXTM3U x-tvg-url="'+','.join(explicit)+'"',
+                              'https://fixture.invalid/get.php?username=demo&password=private')
+        self.assertEqual(feeds[:8],explicit)
+        self.assertEqual(len(feeds),9)
+        self.assertIn('/xmltv.php?',feeds[-1])
+
+    def test_m3u_alias_ids_only_affect_guide_not_stream_identity(self):
+        data=b'#EXTM3U x-tvg-url="guide.xml"\n#EXTINF:-1 epg-id="Band.SP" group-title="TV",Band SP\nhttps://fixture.invalid/live/1.ts\n'
+        from catalog_store import iter_m3u
+        rows=list(iter_m3u(io.BytesIO(data),source_url='https://fixture.invalid/list.m3u'))
+        self.assertEqual(rows[0][1],'live')
+        self.assertEqual(rows[0][6],'Band.SP')
+        self.assertEqual(rows[0][7],'https://fixture.invalid/live/1.ts')
+
+    def test_xtream_full_is_real_last_fallback_not_channel_probe_on_429(self):
+        from xtream_direct import XtreamDirect
+        now=1798762000
+        source={'base':'https://fixture.invalid','auth':{'username':'fixture','password':'fixture'}}
+        x=XtreamDirect(lambda url:None)
+        item={'id':'17','name':'Band SP','category_name':'TV','_provider_metadata':{'epg_channel_id':'band.sp'}}
+        data={'epg_listings':[{'title':'Jornal real','start_timestamp':now-60,'stop_timestamp':now+1800}]}
+        with mock.patch.object(x,'resolve_item',return_value=item),mock.patch.object(x,'_xmltv_programs',return_value=[]),mock.patch.object(x,'_cached',side_effect=[{'epg_listings':[]},data]) as q:
+            self.assertEqual(x.epg('o','r',source,'2','17',now=now)[0]['title'],'Jornal real')
+            self.assertEqual([c.args[3] for c in q.call_args_list],['get_short_epg','get_simple_data_table'])
+            self.assertTrue(all(c.kwargs['stream_id']=='17' for c in q.call_args_list))
+        with mock.patch.object(x,'resolve_item',return_value=item),mock.patch.object(x,'_xmltv_programs',return_value=[]),mock.patch.object(x,'_cached',side_effect=cj.TemporaryCatalogError('fixture',429,'120')) as q:
+            self.assertEqual(x.epg('o','r',source,'2','17',now=now),[])
+            self.assertEqual(q.call_count,1)
+        x.xmltv.close()
+
+
 if __name__ == '__main__':
     unittest.main()

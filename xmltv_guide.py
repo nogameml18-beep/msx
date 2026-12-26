@@ -16,13 +16,14 @@ from datetime import datetime, time as day_time, timedelta, timezone
 from xml.parsers import expat
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-MAX_FEEDS = 8
-MAX_XML_BYTES = 128 * 1024 * 1024
+MAX_FEEDS = 9
+MAX_XML_BYTES = 256 * 1024 * 1024
 MAX_PROGRAMMES = 4096
-MAX_CHANNELS = 100_000
+MAX_CHANNELS = 400_000
 MAX_TEXT = 4000
 _SURROGATE=re.compile('[\udc80-\udcff]')
-FEED_INDEX_BYTES=48*1024*1024
+FEED_INDEX_BYTES=128*1024*1024
+FEED_TOTAL_BYTES=512*1024*1024
 FEED_INDEX_COUNT=MAX_FEEDS
 FEED_FRESH_SECONDS=1800
 FEED_STALE_SECONDS=24*3600  # ultimo guia real sobrevive a falha/restart
@@ -305,9 +306,10 @@ def parse_stream(stream, tvg_id, names, *, start, end, max_bytes=MAX_XML_BYTES, 
     parser.EntityDeclHandler=reject
     parser.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
     depth=0; root=False; current=None; capture=None; channel_count=0
+    candidate_rows=0;candidate_overflow=False
     candidates={}  # cid -> [rank, {(start,end): row}]
     def opening(tag, attrs):
-        nonlocal depth,root,current,capture,channel_count
+        nonlocal depth,root,current,capture,channel_count,candidate_overflow
         depth+=1
         if depth>32:raise ValueError('XMLTV profundo demais')
         if depth==1:
@@ -320,9 +322,11 @@ def parse_stream(stream, tvg_id, names, *, start, end, max_bytes=MAX_XML_BYTES, 
             current={'channel':cid,'names':[]}
         elif depth==2 and tag=='programme':
             cid=attrs.get('channel','').strip()
-            if cid and cid not in candidates and len(candidates)<1024:
+            if cid and cid not in candidates:
                 rank=_rank(tvg_id,req,cid,_forms([]),hint)
-                if rank:candidates[cid]=[rank,{}]
+                if rank:
+                    if len(candidates)<1024:candidates[cid]=[rank,{}]
+                    else:candidate_overflow=True
             if cid and (sink is not None and sink.enabled or cid in candidates):
                 first,last=stamp(attrs.get('start')),stamp(attrs.get('stop'))
                 if first and last and first<last and first<end and last>start:
@@ -335,7 +339,7 @@ def parse_stream(stream, tvg_id, names, *, start, end, max_bytes=MAX_XML_BYTES, 
         if capture is not None and len(capture[1])<MAX_TEXT:
             capture[1]+=value[:MAX_TEXT-len(capture[1])]
     def closing(tag):
-        nonlocal depth,current,capture
+        nonlocal depth,current,capture,candidate_rows,candidate_overflow
         if depth==3 and capture is not None and current is not None:
             key,value=capture;capture=None
             value=_clean(value)
@@ -346,9 +350,11 @@ def parse_stream(stream, tvg_id, names, *, start, end, max_bytes=MAX_XML_BYTES, 
             if tag=='channel' and cid:
                 if sink is not None:sink.channel(cid,current['names'])
                 rank=_rank(tvg_id,req,cid,_forms(current['names']),hint)
-                if rank and (cid in candidates or len(candidates)<1024):
-                    entry=candidates.setdefault(cid,[rank,{}])
-                    entry[0]=max(entry[0],rank)
+                if rank:
+                    if cid in candidates or len(candidates)<1024:
+                        entry=candidates.setdefault(cid,[rank,{}])
+                        entry[0]=max(entry[0],rank)
+                    else:candidate_overflow=True
             elif tag=='programme' and current['title']:
                 row={k:current[k] for k in ('title','description','start','end')}
                 if sink is not None:sink.programme(cid,row)
@@ -356,7 +362,10 @@ def parse_stream(stream, tvg_id, names, *, start, end, max_bytes=MAX_XML_BYTES, 
                     bucket=candidates[cid][1]
                     key=(current['start'],current['end'])
                     if len(bucket)>=MAX_PROGRAMMES and key not in bucket:raise ValueError('Limite de programação XMLTV atingido')
-                    bucket.setdefault(key,row)
+                    if key not in bucket:
+                        candidate_rows+=1
+                        if candidate_rows>32768:candidate_overflow=True
+                        else:bucket[key]=row
             current=None;capture=None
         depth-=1
     parser.StartElementHandler=opening;parser.EndElementHandler=closing;parser.CharacterDataHandler=text
@@ -418,7 +427,13 @@ def parse_stream(stream, tvg_id, names, *, start, end, max_bytes=MAX_XML_BYTES, 
     # An exact ID declared without programmes in the window must not
     # suppress weaker evidence (common provider shape: programmes live
     # under a sibling ID); _pick only considers active candidates.
-    rows,rank=_pick({cid:(r,bucket) for cid,(r,bucket) in candidates.items() if bucket})
+    if candidate_overflow:
+        # A partial candidate set could falsely resolve a common name. The
+        # complete disk index can still safely evaluate it; never publish
+        # a guess from the truncated streaming fallback.
+        if sink is None or not sink.enabled:raise ValueError('Limite de candidatos XMLTV atingido')
+        rows,rank=[],0
+    else:rows,rank=_pick({cid:(r,bucket) for cid,(r,bucket) in candidates.items() if bucket})
     return (rows,rank) if with_match else rows
 
 
@@ -499,6 +514,7 @@ class FeedIndex:
         self.db.execute('PRAGMA max_page_count='+str(FEED_INDEX_BYTES//4096))
         self.db.executescript('''
             CREATE TABLE channels(cid TEXT PRIMARY KEY,idkey TEXT,idbase TEXT) WITHOUT ROWID;
+            CREATE INDEX channel_cid_nocase ON channels(cid COLLATE NOCASE);
             CREATE INDEX channel_idkey_idx ON channels(idkey,cid);
             CREATE INDEX channel_idbase_idx ON channels(idbase,cid);
             CREATE TABLE names(name TEXT,variant TEXT,regional TEXT,base TEXT,cid TEXT,
@@ -510,11 +526,13 @@ class FeedIndex:
                 PRIMARY KEY(cid,start,end)) WITHOUT ROWID;
         ''')
         self.channel_rows=[];self.name_rows=[];self.programme_rows=[]
-        self.seen_cids=set()
+        # Keep only a bounded recent cache of seen IDs, not the entire feed.
+        self.seen_cids=OrderedDict()
 
     def channel(self,cid,names):
         if not self.enabled:return
-        self.seen_cids.add(cid)
+        self.seen_cids[cid]=None
+        if len(self.seen_cids)>4096:self.seen_cids.popitem(last=False)
         self.channel_rows.append((cid,id_key(cid),_id_base(cid)))
         self.name_rows.extend((normalized_name(n),variant_name(n),regional_name(n),base_name(n),cid)
                               for n in names if normalized_name(n))
@@ -525,7 +543,8 @@ class FeedIndex:
         if cid not in self.seen_cids:
             # Feed so com <programme> (sem <channel>): o cid tambem e
             # evidencia e precisa ser achavel no indice.
-            self.seen_cids.add(cid)
+            self.seen_cids[cid]=None
+            if len(self.seen_cids)>4096:self.seen_cids.popitem(last=False)
             self.channel_rows.append((cid,id_key(cid),_id_base(cid)))
         self.programme_rows.append((cid,row['start'],row['end'],row['title'],row['description']))
         if len(self.programme_rows)>=500:self.flush()
@@ -565,6 +584,9 @@ class FeedIndex:
             def rows_for(cid):
                 return [dict(zip(('start','end','title','description'),row)) for row in db.execute(
                     'SELECT start,end,title,description FROM programmes WHERE cid=? ORDER BY start,end LIMIT ?',(cid,MAX_PROGRAMMES))]
+            if tvg_id:
+                exact=rows_for(tvg_id)
+                if exact:return exact,2
             # Gather every channel that could reach a positive rank, then
             # score with the same rules as the streaming parser.
             found=set()
@@ -572,11 +594,11 @@ class FeedIndex:
                 values=[v for v in values if v]
                 if not values:return
                 found.update(row[0] for row in db.execute(
-                    sql.format(','.join('?' for _ in values)),tuple(values)))
+                    sql.format(','.join('?' for _ in values))+' LIMIT 5001',tuple(values)))
             if tvg_id:
                 collect('SELECT cid FROM channels WHERE cid IN ({})',[tvg_id])
                 found.update(row[0] for row in db.execute(
-                    'SELECT DISTINCT cid FROM programmes WHERE lower(cid)=lower(?) LIMIT 8',(tvg_id,)))
+                    'SELECT cid FROM channels WHERE cid=? COLLATE NOCASE LIMIT 5001',(tvg_id,)))
                 collect('SELECT cid FROM channels WHERE idkey IN ({})',[id_key(tvg_id)])
                 collect('SELECT cid FROM channels WHERE idbase IN ({})',[_id_base(tvg_id)])
                 collect('SELECT DISTINCT cid FROM names WHERE regional IN ({})',[id_key(tvg_id)])
@@ -593,7 +615,7 @@ class FeedIndex:
                 collect('SELECT cid FROM channels WHERE idbase IN ({})',
                         req['base']|({hint} if hint else set()))
             if len(found)>5000:return [],0
-            active={}
+            best=[];best_rank=0;ambiguous=False
             for cid in found:
                 forms={'norm':set(),'variant':set(),'regional':set(),'base':set()}
                 for name,variant,regional,base in db.execute(
@@ -601,10 +623,15 @@ class FeedIndex:
                     forms['norm'].add(name);forms['variant'].add(variant)
                     forms['regional'].add(regional);forms['base'].add(base)
                 rank=_rank(tvg_id,req,cid,forms,hint)
-                if not rank:continue
+                if not rank or rank<best_rank:continue
                 rows=rows_for(cid)
-                if rows:active[cid]=(rank,{(r['start'],r['end']):r for r in rows})
-            return _pick(active)
+                if not rows:continue
+                if rank>best_rank:
+                    best,best_rank,ambiguous=rows,rank,False
+                else:
+                    signature=lambda items:tuple((r['start'],r['end'],r['title']) for r in items)
+                    ambiguous=ambiguous or signature(rows)!=signature(best)
+            return ([],0) if ambiguous else (best,best_rank)
 
 
 
@@ -757,7 +784,10 @@ class XmltvGuide:
                     return [],0,reason,cause,status
                 leader=False
             else:
-                if failure and failure[2]>now and not refresh:
+                if failure and failure[2]>now:
+                    if stale_index is not None:
+                        rows,rank=stale_index.lookup(tvg_id,names,hint)
+                        if rows:return rows,rank,'ok',failure[3],failure[5] or 0
                     return [],0,failure[1],failure[3],failure[5] or 0
                 # Sentinel None = feed maior que o indice: fallback por
                 # canal, limitado, sem reconstruir o indice a cada vez.
@@ -796,7 +826,7 @@ class XmltvGuide:
                 return [],0,failure[1],failure[3],failure[5] or 0
             return [],0,'fetch_error','unknown',0
         rows=[];rank=0;index=None;complete=False;reason='fetch_error'
-        cause='unknown';status=0
+        cause='unknown';status=0;retry_after=0
         opener=(self.background_opener
                 if refresh and self.background_opener else self.opener)
         try:
@@ -816,6 +846,12 @@ class XmltvGuide:
             status=status or 0
             if cause=='429':
                 reason='fetch_cooldown'
+                from email.utils import parsedate_to_datetime
+                raw=getattr(error,'raw_retry_after',getattr(error,'retry_after',None))
+                try:
+                    retry_after=int(raw) if str(raw).isdigit() else int(parsedate_to_datetime(raw).timestamp()-time.time())
+                except (ValueError,TypeError,OverflowError,AttributeError):pass
+                retry_after=max(0,min(86400,retry_after)) if getattr(error,'code',None)=='rate_limited' and raw is None else max(1,min(86400,retry_after)) if raw is not None else 30
             elif isinstance(error,(ValueError,OSError,RuntimeError,sqlite3.Error)):
                 reason='fetch_error'
             else:
@@ -834,7 +870,7 @@ class XmltvGuide:
                         if previous and previous[1] and previous[1] is not index:previous[1].close()
                         self.feeds[scope]=(time.monotonic()+FEED_FRESH_SECONDS,index)
                         self.feeds.move_to_end(scope)
-                        while len(self.feeds)>FEED_INDEX_COUNT:
+                        while len(self.feeds)>FEED_INDEX_COUNT or sum(os.path.getsize(idx.path) for _,idx in self.feeds.values() if idx)>FEED_TOTAL_BYTES:
                             _,(_,old)=self.feeds.popitem(last=False)
                             if old:old.close()
                     self._remember_channel(key,rows,rank)
@@ -846,9 +882,12 @@ class XmltvGuide:
                     now=time.monotonic()
                     previous=self.failures.get(scope)
                     attempts=(previous[4]+1) if previous else 1
-                    if cause in ('busy','429'):
+                    if cause=='429':
+                        block_until=now+retry_after
+                        retain=block_until+30
+                    elif cause=='busy':
                         block_until=now
-                        retain=now+(30 if cause=='429' else 10)
+                        retain=now+10
                     else:
                         block_until=now+min(60,3*2**(attempts-1))
                         retain=block_until+180
@@ -902,7 +941,7 @@ class XmltvGuide:
         # diagnostics (optional dict) receives only safe match metadata:
         # feed count, tvg-id presence, rank, reason/cause/status
         # enumerados. Never a feed URL or credential.
-        fallback=[];fallback_rank=0;reasons=[];causes=[]
+        fallback=[];fallback_rank=0;ambiguous=False;reasons=[];causes=[]
         for feed in feeds[:MAX_FEEDS]:
             rows,rank,reason,cause,status=self._lookup(
                 owner,revision,feed,tvg_id,names,start,end,
@@ -910,7 +949,14 @@ class XmltvGuide:
             reasons.append(reason);causes.append((cause,status))
             if rank>fallback_rank and rows:
                 fallback,fallback_rank=rows,rank
-                if rank>=1.5:break
+                ambiguous=False
+                if rank==2:break
+            elif rows and rank==fallback_rank:
+                # Equally ranked different schedules in separate advertised
+                # feeds are not proof of station identity. Never guess.
+                signature=lambda items:tuple((r['start'],r['end'],r['title']) for r in items)
+                ambiguous=ambiguous or signature(rows)!=signature(fallback)
+        if ambiguous:fallback=[];fallback_rank=0
         if diagnostics is not None:
             if not feeds:reason='no_source'
             elif fallback:reason='ok'

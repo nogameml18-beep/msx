@@ -544,7 +544,7 @@ def _normalized(kind,row,names,adults,category):
         # Snapshot preserva a identidade EPG da lista: sem
         # epg_channel_id/tvg_name o fallback XMLTV enfraquece e o
         # canal so casa por nome generico.
-        for key in ('epg_channel_id','tvg_name','tvg_id'):
+        for key in ('epg_channel_id','tvg_name','tvg_id','tvg-id','epg-channel-id','epg_id','xmltv_id','tvg-name'):
             value=row.get(key)
             if isinstance(value,list):
                 value=next((v for v in value if isinstance(v,(str,int)) and str(v).strip()),None)
