@@ -78,9 +78,7 @@ def describe(kind,name,category,metadata,locator):
     imdb=imdb.lower() if re.fullmatch(r'tt\d{5,15}',imdb,re.I) else ''
     pid=str(fields.get('series_id') or '') if kind=='series' else ''
     pid=pid if re.fullmatch(r'[1-9]\d{0,17}',pid) else ''
-    hint=norm(str(category)+' '+str(fields.get('genre') or ''));media=''
-    if re.search(r'\b(?:anime|anim[eé]s|animes|animação|animation)\b',hint):media='animation'
-    if re.search(r'\blive[ -]?action\b',hint):media='live-action'
+    media=media_hint(category,fields.get('genre'))
     base=h(kind,norm(clean),year,media,adult)
     strong='tmdb:'+tmdb if tmdb else 'imdb:'+imdb if imdb else 'provider:'+pid if pid else ''
     if year_conflict:base=h(base,locator,'year-conflict');strong=''
@@ -91,7 +89,13 @@ def describe(kind,name,category,metadata,locator):
     seconds=seconds if 1<=seconds<=36000 else 0
     return base,strong,tmdb,imdb,pid,int(bool(year) and not year_conflict),0 if year_conflict else (1 if q or a or s else 0)|(2 if named_year else 0),clean,year,adult,q,a,s,season,episode,safe_text(label),seconds*1000
 
-GROUP_ALGORITHM=2
+def media_hint(category,genre):
+    hint=norm(str(category)+' '+str(genre or ''))
+    if re.search(r'\blive[ -]?action\b',hint):return 'live-action'
+    if re.search(r'\b(?:anime|anim[eé]s|animes|animação|animation)\b',hint):return 'animation'
+    return ''
+
+GROUP_ALGORITHM=3
 
 def _ready_algorithm_column(db,table):
     # Old ready markers are not proof of the new grouping contract. Existing
@@ -124,6 +128,54 @@ def insert_batch(db,key,rows):
     db.executemany('INSERT INTO catalog_vod_group_members VALUES ('+','.join('?'*21)+",'')",
         [(key,row['seq'],row['kind'],row['category'],*describe(row['kind'],row['name'],row['category'],json.loads(row['info']) if row['info'] else {},row['seq'])) for row in rows])
 
+def bridge_verified_years(db,table,scope,args,*,xt_names=None):
+    # Only an exact identity or physical locator in the same immutable
+    # snapshot may link a missing-year row to an unambiguous existing work.
+    # No poster URL, title-only matching, new lookup or provider request.
+    is_xt=xt_names is not None
+    if not db.execute('SELECT 1 FROM '+table+' m WHERE '+scope+" AND m.year='' LIMIT 1",args).fetchone():return
+    db.create_function('wv_proof_identity',5,lambda kind,title,cat,genre,adult:
+        h(kind,norm(title),media_hint(xt_names.get(str(cat),'') if is_xt else cat,genre),adult),deterministic=True)
+    db.create_function('wv_proof_locator',2,lambda prefix,locator:h(prefix,locator) if locator else '',deterministic=True)
+    rowkey="json_array(m.category,m.ident)" if is_xt else "CAST(m.seq AS TEXT)"
+    if is_xt:
+        join=' JOIN xtream_entries p ON (p.collection,p.kind,p.category,p.ident)=(m.collection,m.kind,m.category,m.ident)'
+        genre="json_extract(p.payload,'$.genre')"
+        locator="wv_proof_locator(m.collection,m.ident)"
+    else:
+        join=' JOIN catalog_items i ON i.version=m.version AND i.seq=m.seq LEFT JOIN catalog_provider_metadata p ON p.version=m.version AND p.seq=m.seq'
+        genre="json_extract(p.info,'$.genre')"
+        locator="wv_proof_locator(i.url_prefix_id,i.url)"
+    db.execute('CREATE TEMP TABLE wv_proof_rows(rowkey TEXT PRIMARY KEY,identity TEXT,locator TEXT,strong TEXT,tmdb TEXT,imdb TEXT,provider TEXT,year TEXT,known INTEGER,work TEXT) WITHOUT ROWID')
+    db.execute('INSERT INTO wv_proof_rows SELECT '+rowkey+',wv_proof_identity(m.kind,m.title,m.category,'+genre+',m.adult),'+locator+',m.strong,m.tmdb,m.imdb,m.provider,m.year,m.known_year,m.work FROM '+table+' m'+join+' WHERE '+scope,args)
+    db.execute('CREATE TEMP TABLE wv_proof_evidence(identity TEXT,proof TEXT,work TEXT,year TEXT,blocked INTEGER,PRIMARY KEY(identity,proof)) WITHOUT ROWID')
+    for field,tag in (('strong','id:'),('locator','source:')):
+        # Aggregate once per proof dimension. A conflicting proof is a veto
+        # even if the other dimension happens to supply a plausible candidate.
+        db.execute(f"""INSERT INTO wv_proof_evidence SELECT identity,?||{field},
+            MIN(CASE WHEN known=1 THEN work END),MIN(NULLIF(year,'')),
+            CASE WHEN COUNT(DISTINCT NULLIF(year,''))>1
+               OR SUM(CASE WHEN known=0 AND year<>'' THEN 1 ELSE 0 END)>0
+               OR COUNT(DISTINCT CASE WHEN known=1 THEN work END)>1
+               OR COUNT(DISTINCT NULLIF(strong,''))>1 OR COUNT(DISTINCT NULLIF(tmdb,''))>1
+               OR COUNT(DISTINCT NULLIF(imdb,''))>1 OR COUNT(DISTINCT NULLIF(provider,''))>1
+            THEN 1 ELSE 0 END FROM wv_proof_rows
+            WHERE {field}<>'' GROUP BY identity,{field}
+            HAVING SUM(CASE WHEN year='' THEN 1 ELSE 0 END)>0 AND (
+                COUNT(DISTINCT NULLIF(year,''))>0 OR COUNT(DISTINCT NULLIF(strong,''))>1
+                OR COUNT(DISTINCT NULLIF(tmdb,''))>1 OR COUNT(DISTINCT NULLIF(imdb,''))>1
+                OR COUNT(DISTINCT NULLIF(provider,''))>1)""",(tag,))
+    db.execute("CREATE TEMP TABLE wv_proof_assign(rowkey TEXT PRIMARY KEY,work TEXT,year TEXT) WITHOUT ROWID")
+    db.execute("""INSERT INTO wv_proof_assign SELECT p.rowkey,MIN(e.work),MIN(e.year)
+      FROM wv_proof_rows p JOIN wv_proof_evidence e ON e.identity=p.identity AND e.proof IN ('id:'||p.strong,'source:'||p.locator)
+      WHERE p.year='' AND e.blocked=0 AND e.work IS NOT NULL AND e.year IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM wv_proof_evidence c
+          WHERE c.identity=p.identity AND c.blocked=1 AND c.proof IN ('id:'||p.strong,'source:'||p.locator))
+      GROUP BY p.rowkey HAVING COUNT(DISTINCT e.work)=1 AND COUNT(DISTINCT e.year)=1""")
+    db.execute('UPDATE '+table+' AS m SET (work,year,known_year)=(SELECT work,year,1 FROM wv_proof_assign a WHERE a.rowkey='+rowkey+') WHERE '+scope+' AND EXISTS (SELECT 1 FROM wv_proof_assign a WHERE a.rowkey='+rowkey+')',args)
+    for name in ('wv_proof_assign','wv_proof_evidence','wv_proof_rows'):
+        db.execute('DROP TABLE '+name)
+
 def finish(db,key):
     # A temporary primary-key table prevents a correlated scan per entry.
     # tagged bits: 1 = actual quality/audio/subtitle label, 2 = explicit title
@@ -141,6 +193,7 @@ def finish(db,key):
        WHEN m.known_year=1 AND c.labelled=1 AND c.undifferentiated<=1 AND c.year_only<=1 THEN m.base
        ELSE m.base||'|seq:'||m.seq END FROM wv_vod_clusters c WHERE c.base=m.base) WHERE version=?""",(key,))
     db.execute('DROP TABLE wv_vod_clusters')
+    bridge_verified_years(db,'catalog_vod_group_members','m.version=?',(key,))
     db.execute('INSERT OR REPLACE INTO catalog_vod_group_ready(version,algorithm) VALUES (?,?)',(key,GROUP_ALGORITHM))
 
 def raw_rows(db,key,after):
@@ -301,9 +354,10 @@ def variants(store,owner,revision,kind,seq,*,parental_filter=True,offset=0,limit
         if kind=='episode':
             if anchor['episode'] is None:return None
             where+=' AND COALESCE(season,1)=? AND episode=?';args.extend((anchor['season'] if anchor['season'] is not None else 1,anchor['episode']))
+        count=db.execute('SELECT COUNT(*) FROM catalog_vod_group_members WHERE '+where,args).fetchone()[0]
         rows=db.execute('SELECT * FROM catalog_vod_group_members WHERE '+where+' ORDER BY seq LIMIT ? OFFSET ?',(*args,limit+1,offset)).fetchall()
-        anchor_ref=reference(owner,anchor,kind=='episode')
-        result={'version':revision,'vod_groups':True,'work_key':anchor_ref['work_key'],'anchor':anchor_ref,'items':[reference(owner,row,kind=='episode') for row in rows[:limit]],'next':offset+limit if len(rows)>limit else None}
+        anchor_ref=dict(reference(owner,anchor,kind=='episode'),variants_count=count)
+        result={'version':revision,'vod_groups':True,'work_key':anchor_ref['work_key'],'variants_count':count,'anchor':anchor_ref,'items':[dict(reference(owner,row,kind=='episode'),variants_count=count) for row in rows[:limit]],'next':offset+limit if len(rows)>limit else None}
         if kind=='episode':result['episode_key']=anchor_ref['episode_key']
         return result
 
@@ -331,6 +385,8 @@ def annotate_home(store,owner,revision,items):
             ref=reference(owner,row)
             if ref['work_key'] in seen:continue
             seen.add(ref['work_key']);item=dict(source,work_key=ref['work_key'],name=ref['name'])
+            for field in ('year','variant_quality','variant_audio','variant_subtitles'):
+                if ref.get(field):item[field]=ref[field]
             if row['kind']=='movie':item['variants_count']=db.execute("SELECT COUNT(*) FROM catalog_vod_group_members WHERE version=? AND kind='movie' AND work=? AND adult=0",(key,row['work'])).fetchone()[0]
             out.append(item)
         return out
@@ -389,6 +445,7 @@ def xt_build(db,collection,kind,names,check,guard=None):
                   ELSE m.base||'|seq:'||m.ident END FROM wv_xt_clusters c WHERE c.base=m.base)
                   WHERE collection=? AND kind=?""",(collection,kind))
                 db.execute('DROP TABLE wv_xt_clusters')
+                bridge_verified_years(db,'xtream_vod_group_members','m.collection=? AND m.kind=?',(collection,kind),xt_names=names)
                 if guard:guard(db=db)
                 db.execute('INSERT OR REPLACE INTO xtream_vod_group_ready(collection,kind,algorithm) VALUES (?,?,?)',(collection,kind,GROUP_ALGORITHM))
                 return
@@ -495,8 +552,9 @@ def xtream_work_sources(index,names,category,ident,parental_filter=True,offset=0
         where='collection=? AND kind=? AND work=?'+(' AND adult=0' if parental_filter else '')
         rows=db.execute("""WITH ranked AS (SELECT *,ROW_NUMBER() OVER(PARTITION BY ident ORDER BY pos,category) AS rn
           FROM xtream_vod_group_members WHERE """+where+""") SELECT * FROM ranked WHERE rn=1 ORDER BY pos,category,ident LIMIT ? OFFSET ?""",(index.collection,index.kind,anchor['work'],limit+1,offset)).fetchall()
-        ref=xt_ref(index,anchor)
-        return {'version':index.revision,'vod_groups':True,'work_key':ref['work_key'],'anchor':ref,'items':[xt_ref(index,row) for row in rows[:limit]],'next':offset+limit if len(rows)>limit else None}
+        count=db.execute('SELECT COUNT(DISTINCT ident) FROM xtream_vod_group_members WHERE '+where,(index.collection,index.kind,anchor['work'])).fetchone()[0]
+        ref=dict(xt_ref(index,anchor),variants_count=count)
+        return {'version':index.revision,'vod_groups':True,'work_key':ref['work_key'],'variants_count':count,'anchor':ref,'items':[dict(xt_ref(index,row),variants_count=count) for row in rows[:limit]],'next':offset+limit if len(rows)>limit else None}
 
 MAX_SERIES_SOURCES=8
 def xtream_episode_set(direct,owner,revision,source,category,series_id,parental_filter=True):
@@ -536,7 +594,8 @@ def xtream_episode_variants(direct,owner,revision,source,category,series_id,iden
     anchor=next((r for r in rows if str(r['series_id'])==str(series_id) and str(r['id'])==str(ident)),None)
     if not anchor or not anchor.get('episode_key'):return None
     matching=[r for r in rows if r.get('episode_key')==anchor['episode_key']]
-    return {'version':revision,'vod_groups':True,'work_key':work,'episode_key':anchor['episode_key'],'anchor':anchor,'items':matching[offset:offset+limit],'next':offset+limit if offset+limit<len(matching) else None}
+    count=len(matching)
+    return {'version':revision,'vod_groups':True,'work_key':work,'episode_key':anchor['episode_key'],'variants_count':count,'anchor':dict(anchor,variants_count=count),'items':[dict(row,variants_count=count) for row in matching[offset:offset+limit]],'next':offset+limit if offset+limit<count else None}
 
 def annotate_xtream_home(direct,owner,revision,source,kind,items):
     index=xtream_indexed(direct,owner,revision,kind)
@@ -551,5 +610,9 @@ def annotate_xtream_home(direct,owner,revision,source,kind,items):
             if row is None:continue
             ref=xt_ref(index,row)
             if ref['work_key'] in seen:continue
-            seen.add(ref['work_key']);out.append(dict(item,work_key=ref['work_key'],name=ref['name']))
+            seen.add(ref['work_key']);decorated=dict(item,work_key=ref['work_key'],name=ref['name'])
+            for field in ('year','variant_quality','variant_audio','variant_subtitles'):
+                if ref.get(field):decorated[field]=ref[field]
+            if kind=='movie':decorated['variants_count']=db.execute("SELECT COUNT(DISTINCT ident) FROM xtream_vod_group_members WHERE collection=? AND kind=? AND work=? AND adult=0",(index.collection,kind,row['work'])).fetchone()[0]
+            out.append(decorated)
         return out

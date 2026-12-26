@@ -81,6 +81,8 @@ _PROVIDER_FIELDS = {
     'tvg_shift': ('tvg-shift', 'tvg_shift', 'epg-shift'),
     'youtube_trailer': ('youtube-trailer', 'youtube_trailer', 'trailer'),
     'tmdb_id': ('tmdb-id', 'tmdb_id', 'tmdb'),
+    'series_tmdb_id': ('series-tmdb-id','series_tmdb_id','show-tmdb-id','show_tmdb_id'),
+    'series_imdb_id': ('series-imdb-id','series_imdb_id','show-imdb-id','show_imdb_id'),
     'imdb_id': ('imdb-id', 'imdb_id', 'imdb'),
     'language': ('language', 'lang', 'tvg-language', 'audio-language'),
     'status': ('status', 'show-status'),

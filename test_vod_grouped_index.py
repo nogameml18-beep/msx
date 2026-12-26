@@ -122,6 +122,45 @@ class GroupedVodTests(unittest.TestCase):
         self.assertEqual(describe('movie','Obra','FILMES | Ação HD',{'year':'2021'},1)[10],'')
         self.assertEqual(describe('movie','Obra','FILMES | Não Legendados',{'year':'2021'},1)[12],'')
 
+    def test_verified_id_or_exact_locator_bridges_missing_year_only(self):
+        rows=[
+            ('movie','Cinema','Família (1991)','tmdb-id="123"'),
+            ('movie','Cinema','Família','tmdb-id="123"'),
+            ('movie','Animação','Família (2019)','tmdb-id="456"'),
+            ('movie','Cinema','Família',''),
+            ('movie','Cinema','Conflito (1991)','tmdb-id="222"'),
+            ('movie','Cinema','Conflito (2019)','tmdb-id="222"'),
+            ('movie','Cinema','Conflito','tmdb-id="222"'),
+            ('movie','Cinema','Fonte (1993)',''),
+            ('movie','Cinema','Fonte',''),
+            ('movie','Adultos XXX','Fonte',''),
+            ('series','Séries','Exemplo (2021) S01E01','series-tmdb-id="555"'),
+            ('series','Séries','Exemplo S01E01','series-tmdb-id="555"'),
+            ('series','Séries','Exemplo S01E02','series-tmdb-id="555"'),
+        ]
+        data=['#EXTM3U']
+        for i,(kind,cat,name,attrs) in enumerate(rows,1):
+            locator=8 if i in (8,9,10) else 5 if i==7 else i
+            if i<=4:attrs+=' tvg-logo="https://image.tmdb.org/t/p/w185/same.jpg"'
+            data.extend((f'#EXTINF:-1 group-title="{cat}" {attrs},{name}',f'https://provider.invalid/{kind}/user/password/{locator}.mp4'))
+        rev=self.store.import_stream('owner',io.BytesIO(('\n'.join(data)+'\n').encode()))['version']
+        self.assertEqual([r['seq'] for r in variants(self.store,'owner',rev,'movie',1)['items']],[1,2])
+        for seq in (3,4,5,6,7,10):
+            self.assertEqual([r['seq'] for r in variants(self.store,'owner',rev,'movie',seq,parental_filter=False)['items']],[seq])
+        self.assertEqual([r['seq'] for r in variants(self.store,'owner',rev,'movie',8)['items']],[8,9])
+        self.assertEqual(variants(self.store,'owner',rev,'movie',8)['anchor']['variants_count'],2)
+        from vod_grouped_index import annotate_home
+        self.assertEqual(annotate_home(self.store,'owner',rev,[{'kind':'movie','seq':9}])[0]['variants_count'],2)
+        row=next(r for r in browse(self.store,'owner',rev,'movie',None,parental_filter=True)['items'] if r['seq']==8)
+        self.assertEqual(row['variants_count'],2)
+        eps=episodes(self.store,'owner',rev,11)
+        self.assertEqual([(e['episode'],e['variants_count']) for e in eps],[('1',2),('2',1)])
+        ep=variants(self.store,'owner',rev,'episode',11,limit=1)
+        self.assertEqual(ep['variants_count'],2)
+        self.assertEqual(ep['items'][0]['variants_count'],2)
+        self.assertEqual(ep['next'],1)
+        self.assertEqual(self.store.vod_browse('owner',rev,'movie')['total'],10)
+
     def test_old_algorithm_marker_retrofit_keeps_raw_revision(self):
         rev=self.load([('movie','A','Filme','year="2021"'),('movie','B','Filme (2021)','')])
         with self.store.connect() as db:
@@ -144,8 +183,8 @@ class GroupedVodTests(unittest.TestCase):
             for row,label in zip(f.answers[(action,'')],('HD','FHD','L')):
                 row['name']='Filme (2003) ['+label+']' if action=='get_vod_streams' else 'Série (2020) ['+label+']'
         movies=f.answers[('get_vod_streams','')]
-        movies[0].update(name='Filme',releaseDate='2003-01-01')
-        movies[1].update(name='Filme (2003)')
+        movies[0].update(name='Filme',tmdb_id=123)
+        movies[1].update(name='Filme (2003)',tmdb_id=123)
         movies[2].update(name='Filme (2003)')
         f.answers[('get_vod_categories','')][1]['category_name']='FILMES | LEGENDADOS'
         f.answers[('get_series_categories','')][1]['category_name']='SÉRIES - DUBLADAS'
@@ -174,6 +213,7 @@ class GroupedVodTests(unittest.TestCase):
             index=xtream_indexed(direct,'owner','r1','movie');names={'1':'One','2':'FILMES | LEGENDADOS'}
             page=xtream_work_sources(index,names,'1','1',limit=1)
             self.assertEqual(page['anchor']['id'],'1');self.assertEqual(page['next'],1)
+            self.assertEqual(page['variants_count'],3);self.assertEqual(page['items'][0]['variants_count'],3)
             group_sources=xtream_work_sources(index,names,'2','3')['items']
             self.assertEqual({r['id'] for r in group_sources},{'1','2','3'})
             self.assertEqual(next(r for r in group_sources if r['id']=='3')['variant_subtitles'],'legendado')
@@ -200,6 +240,7 @@ class GroupedVodTests(unittest.TestCase):
             self.assertEqual([(e['season'],e['episode'],e['variants_count']) for e in eps],[('1','1',3),('1','2',3),('2','1',3)])
             ep=xtream_episode_variants(direct,'owner','r1',f.source,'2','3','31')
             self.assertEqual(ep['anchor']['series_id'],'3');self.assertEqual({r['id'] for r in ep['items']},{'11','21','31'})
+            self.assertEqual(ep['variants_count'],3);self.assertEqual(ep['anchor']['variants_count'],3)
             self.assertEqual(ep['episode_key'],eps[0]['episode_key'])
             self.assertNotIn('token',json.dumps(ep));self.assertNotIn('http',json.dumps(ep));self.assertEqual(set(calls),{1,2,3})
             db.execute("DELETE FROM direct_playlists WHERE owner='owner'")
