@@ -65,6 +65,21 @@ public final class NativeEntrySyncPlanTest {
         assertFalse(NativeEntrySyncPlan.validProgramme(new JSONObject().put("title"," ").put("start",100).put("end",200)));
         assertTrue(NativeEntrySyncPlan.guideReady(new JSONObject().put("programs",new JSONArray()).put("days",new JSONArray().put(new JSONObject().put("programs",new JSONArray().put(real))))));
     }
+    @Test public void entryRequiresFreshCategorizedPagesAndTerminalAssetResponses()throws Exception{
+        JSONObject live=page("live",12,330477);
+        assertFalse(NativeEntrySyncPlan.entryPageReady(live));
+        live.put("categories",new JSONArray());assertTrue(NativeEntrySyncPlan.entryPageReady(live));
+        live.put("vod_groups_pending",true);assertFalse(NativeEntrySyncPlan.entryPageReady(live));
+        JSONObject fresh=home("movie");assertTrue(NativeEntrySyncPlan.entryHomeReady(fresh));
+        fresh.put("refreshing",true);assertFalse(NativeEntrySyncPlan.entryHomeReady(fresh));
+        fresh.put("refreshing",false).put("cache","stale");assertFalse(NativeEntrySyncPlan.entryHomeReady(fresh));
+        assertFalse(NativeEntrySyncPlan.entryMetadataResolved(new JSONObject().put("metadata_pending",true)));
+        assertTrue(NativeEntrySyncPlan.entryMetadataResolved(new JSONObject()));
+        assertFalse(NativeEntrySyncPlan.entryArtworkResolved(new JSONObject().put("artwork_pending",true)));
+        assertTrue(NativeEntrySyncPlan.entryArtworkResolved(new JSONObject().put("poster_source","none")));
+        assertFalse(NativeEntrySyncPlan.entryGuideResolved(new JSONObject()));
+        assertTrue(NativeEntrySyncPlan.entryGuideResolved(new JSONObject().put("programs",new JSONArray())));
+    }
     @Test public void previousPopulatedHomeSurvivesTransientColdResponseWithinExactScope()throws Exception{
         JSONObject prior=home("series"),empty=page("series",0,330477).put("cache","cold").put("refreshing",true);
         JSONObject retained=NativeEntrySyncPlan.preferHome(empty,prior,"series");

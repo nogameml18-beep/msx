@@ -58,8 +58,8 @@ public final class NativeMainActivity extends Activity {
     // Catalog gets its own pool: a slow home/profile/settings call on the
     // shared single thread used to queue Filmes/Séries behind it with no
     // deadline, which read as "Carregando catálogo autorizado…" forever.
-    private final ExecutorService entryIo=Executors.newSingleThreadExecutor();private final ExecutorService entryDetailsIo=Executors.newFixedThreadPool(3),entryGuideIo=Executors.newFixedThreadPool(2);private Future<?> entryTask;private volatile int entryEpoch;private boolean entryVisible;private String entryMessage="Preparando sua lista…";private TextView entryText;private ProgressBar entryProgress;private int entryStage;private NativeEntryCache entryCache;private NativeUpdater nativeUpdater;private NativeStartupIntro startupIntro;private boolean startupUpdateChecked,startupIntroShown,startupChecking;private Runnable pendingStartupScreen;private boolean startupDestroyed;private final java.util.ArrayList<Runnable> afterIntro=new java.util.ArrayList<>();
-    private final ExecutorService catalogIo=Executors.newFixedThreadPool(4);private final ExecutorService vodPageIo=Executors.newSingleThreadExecutor();private Future<?> vodTask;private long vodRetryAfter;private NativeVodPager vodPager;private TextView vodStatus;private Future<?> catalogTask;private Runnable catalogWatchdog;
+    private final ExecutorService entryIo=Executors.newSingleThreadExecutor();private final ExecutorService entryDetailsIo=Executors.newFixedThreadPool(3),entryGuideIo=Executors.newFixedThreadPool(2);private Future<?> entryTask;private final java.util.ArrayList<Future<?>> entryWorkers=new java.util.ArrayList<>();private boolean entryGateReady=false;private volatile int entryEpoch;private boolean entryVisible;private String entryMessage="Preparando sua lista…";private TextView entryText;private ProgressBar entryProgress;private int entryStage;private NativeEntryCache entryCache;private NativeUpdater nativeUpdater;private NativeStartupIntro startupIntro;private boolean startupUpdateChecked,startupIntroShown,startupChecking;private Runnable pendingStartupScreen;private boolean startupDestroyed;private final java.util.ArrayList<Runnable> afterIntro=new java.util.ArrayList<>();
+    private final ExecutorService catalogIo=Executors.newFixedThreadPool(4),liveCategoryIo=Executors.newSingleThreadExecutor();private final ExecutorService vodPageIo=Executors.newSingleThreadExecutor();private Future<?> vodTask;private long vodRetryAfter;private NativeVodPager vodPager;private TextView vodStatus;private Future<?> catalogTask;private Runnable catalogWatchdog;
     private final Handler main=new Handler(Looper.getMainLooper());private final Runnable startStartupIntro=this::showStartupIntroWhenResumed;private NativeTokenStore store;private NativeImages images;
     private volatile NativeApi.Session session;
     private NativeProfiles profiles;private volatile String profile="principal";private final String presenceId=UUID.randomUUID().toString().replace("-","");
@@ -332,6 +332,7 @@ public final class NativeMainActivity extends Activity {
         if(state.startsWith("Licença vencida"))return "Licença vencida. Solicite a renovação.";
         if(state.startsWith("Dispositivo bloqueado"))return "Dispositivo bloqueado.";
         if(state.startsWith("Código inválido"))return "Código inválido ou expirado.";
+        if(state.startsWith("Verificando o vínculo"))return state;
         return "";
     }
     private void showActivation(String state){
@@ -476,7 +477,7 @@ public final class NativeMainActivity extends Activity {
         TextView heading=text("Atualizando sua lista",tv?26:22,WHITE,true);heading.setGravity(Gravity.CENTER);center.addView(heading);gap(center,12);
         message=text(note,tv?17:15,MUTED,false);message.setGravity(Gravity.CENTER);center.addView(message,new LinearLayout.LayoutParams(Math.min(dp(600),dp(widthDp()-55)),-2));gap(center,18);
         ProgressBar progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);progress.setIndeterminate(true);progress.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(PURPLE));center.addView(progress,new LinearLayout.LayoutParams(Math.min(dp(510),dp(widthDp()-60)),dp(7)));gap(center,20);
-        center.addView(button("Verificar novamente",true,()->connect(false)),new LinearLayout.LayoutParams(Math.min(dp(400),dp(widthDp()-48)),dp(48)));
+        // Authenticated waiting is automatic; no reconnect button required.
         scheduleActivationPoll(ACTIVATION_POLL_MS);
     }
     private NativeApi.Session installedStatus(String token,boolean warm)throws Exception {
@@ -518,7 +519,7 @@ public final class NativeMainActivity extends Activity {
         }catch(Exception e){
             final String state=activationMessage(e);final boolean retry=activationRetryable(e);
             final boolean hasProof=!store.read().isEmpty();
-            final boolean waiting=hasProof&&(e instanceof NativeApi.ApiError?((NativeApi.ApiError)e).authenticatedCatalogueWait()||((NativeApi.ApiError)e).status==429||((NativeApi.ApiError)e).status>=500:true);
+            final boolean waiting=hasProof&&(e instanceof NativeApi.ApiError?((NativeApi.ApiError)e).authenticatedCatalogueWait()||((NativeApi.ApiError)e).status==429||((NativeApi.ApiError)e).status>=500||(((NativeApi.ApiError)e).status==403&&((NativeApi.ApiError)e).state.isEmpty()):true);
             final long nextDelay=e instanceof NativeApi.ApiError&&((NativeApi.ApiError)e).retryAfterMs>0?Math.max(5000L,((NativeApi.ApiError)e).retryAfterMs):e instanceof NativeApi.ApiError&&((NativeApi.ApiError)e).status==429?60000L:5000L;
             main.post(()->{if(mark!=generation||isFinishing())return;busy=false;startupChecking=false;session=null;resumeHistory.clear();
                 if(waiting){if(!authenticatedWaitVisible)showAuthenticatedWait(state);else if(message!=null)message.setText(state);}
@@ -531,21 +532,20 @@ public final class NativeMainActivity extends Activity {
     }
     private String artScope(NativeApi.Session s){return NativeArtwork.identity(s.token,s.code,s.playlist,s.revision,s.mode,profile,s.parentalUnlocked()?"u":"f");}
     private String entrySeenKey(NativeApi.Session s){return NativeEntrySyncPlan.stamp(s.code,s.playlist,s.revision,s.mode,profile,s.parentalUnlocked());}
-    private boolean entrySeen(NativeApi.Session s){if(indexing(s))return false;return NativeEntrySyncPlan.reuse(s.playlistStatus,getSharedPreferences("wv_catalog_cache",MODE_PRIVATE).getBoolean(entrySeenKey(s),false),diskFirstPage("movie"),diskFirstPage("series"),diskFirstPage("live"),readHome());}
     private void markEntrySeen(NativeApi.Session s){getSharedPreferences("wv_catalog_cache",MODE_PRIVATE).edit().putBoolean(entrySeenKey(s),true).apply();}
     private void persistHome(JSONObject[] value){if(!NativeEntrySyncPlan.homeReady(value))return;persistFirstPage("home",NativeApi.json("movie",value[0],"series",value[1]));}
     private JSONObject[] readHome(){JSONObject h=diskFirstPage("home");if(h==null||h.optJSONObject("movie")==null||h.optJSONObject("series")==null)return null;return new JSONObject[]{h.optJSONObject("movie"),h.optJSONObject("series")};}
-    private void stopEntrySync(){entryEpoch++;entryVisible=false;if(entryTask!=null){entryTask.cancel(true);entryTask=null;}}
+    private void stopEntrySync(){entryEpoch++;entryVisible=false;entryGateReady=false;if(entryTask!=null){entryTask.cancel(true);entryTask=null;}for(Future<?> f:entryWorkers)f.cancel(true);entryWorkers.clear();}
     private boolean indexing(NativeApi.Session s){return !NativeEntrySyncPlan.complete(s.playlistStatus);}
     /** First startup waits for the server's complete revision, then prepares real initial pages.
      * Subsequent opens reuse the same authorized revision; never download the entire multi-million item catalog on a TV. */
     private void beginEntrySync(NativeApi.Session s){
         checkStartupUpdate();
         stopEntrySync();final int epoch=entryEpoch;
-        if(entrySeen(s)){
-            cachedHome=readHome();cachedHomeAt=0;prefetchReturningEntry(s,epoch);openPreparedEntry();
-            return;
-        }
+        // Always confirm the five catalog/Home pages plus the sports tab
+        // against the current authorized revision before exposing navigation.
+        // Same-scope disk art/pages are retained, but an old ready marker
+        // cannot hide an HTTP 500 or a pending grouping/index on reopening.
         entryVisible=true;profilePickerVisible=false;activationVisible=false;entryStage=0;
         entryMessage=indexing(s)?"Aguardando a indexação completa do catálogo no servidor…":"Confirmando catálogo autorizado…";renderEntrySync();
         entryTask=entryIo.submit(()->{
@@ -563,37 +563,6 @@ public final class NativeMainActivity extends Activity {
                 images.scope(artScope(complete));entryStage=1;entryMessage=complete.itemsCount>0?NativeReplicaB.grouped((int)Math.min(Integer.MAX_VALUE,complete.itemsCount))+" itens disponíveis no servidor":"Catálogo autorizado disponível";paintEntry();prepareEntryPages(complete,epoch);});
             }catch(Exception ex){main.post(()->{if(epoch==entryEpoch&&session==s){if(ex instanceof NativeApi.ApiError){NativeApi.ApiError err=(NativeApi.ApiError)ex;if(err.status==401||err.status==403||(err.status==409&&!err.authenticatedCatalogueWait())){NativeLiveSession.revoke(s);session=null;resumeHistory.clear();clearCatalogCache();profiles=null;images.clear();if(err.status==401)store.discardBearer();showActivation(activationMessage(err));if(err.status==401)connect(false);return;}}
                 entryMessage="Sincronização aguardando o servidor. Tentaremos novamente sem apagar a lista.";paintEntry();main.postDelayed(()->{if(epoch==entryEpoch&&entryVisible&&session==s)beginEntrySync(s);},5000);}});}
-        });
-    }
-    private void prefetchReturningEntry(NativeApi.Session s,int epoch){
-        for(String family:new String[]{"movie","series","live"}){
-            final String order=NativeParity.defaultOrder(family,s.mode);
-            final String key=pageKey(family,"","","",0,order);
-            final long requestedAt=System.currentTimeMillis();final String scope=catalogScope();
-            catalogIo.submit(()->{
-                try{
-                    JSONObject fresh=fetchCatalog(s,family,"","","",0,order);
-                    if(!NativeEntrySyncPlan.pageReady(fresh))return;
-                    main.post(()->{
-                        if(session!=s||!scope.equals(catalogScope())||epoch!=entryEpoch||isFinishing()||(pageTimes.get(key)!=null&&pageTimes.get(key)>requestedAt))return;
-                        putPage(key,fresh);persistFirstPage(family,fresh);warmArt(NativeApi.array(fresh,"items"));
-                    });
-                }catch(Exception ignored){}
-            });
-        }
-        detailsIo.submit(()->{
-            try{
-                JSONObject[] fresh=fetchHome(s);
-                main.post(()->{
-                    if(session!=s||epoch!=entryEpoch||isFinishing()||profileChosen)return;
-                    if(cachedHome!=null){
-                        fresh[0]=NativeApi.retainPopulatedHome(fresh[0],cachedHome[0],"movie");
-                        fresh[1]=NativeApi.retainPopulatedHome(fresh[1],cachedHome[1],"series");
-                    }
-                    // Never repaint a visible page from this startup task.
-                    cachedHome=fresh;cachedHomeAt=0;persistHome(fresh);
-                });
-            }catch(Exception ignored){}
         });
     }
     private void renderEntrySync(){
@@ -622,14 +591,20 @@ public final class NativeMainActivity extends Activity {
     }
     private void openPreparedEntry(){
         if(profileChosen&&!profilePickerVisible&&profileRetryId.isEmpty()){
-            showShell();load();refreshProfiles(false);
+            showShell();load();refreshProfiles(false);maybeShowExpiry(session);
         }else{profileEditing=false;refreshProfiles(true);}
     }
     private void finishEntry(NativeApi.Session s,int epoch,String scope){
         if(!entryUiValid(s,epoch,scope)||!entryVisible||indexing(s))return;
         // The first-screen marker is not set merely because a timeout elapsed.
+        if(!entryGateReady){retryEntry(s,epoch,scope,"Catálogo ainda não está pronto. Nova tentativa automática…");return;}
         if(NativeEntrySyncPlan.coherent(new JSONObject[]{diskFirstPage("movie"),diskFirstPage("series"),diskFirstPage("live")},readHome()))markEntrySeen(s);
         entryVisible=false;openPreparedEntry();
+    }
+    private void retryEntry(NativeApi.Session s,int epoch,String scope,String reason){
+        if(!entryUiValid(s,epoch,scope)||!entryVisible)return;
+        entryStage=0;entryMessage=reason;paintEntry();
+        main.postDelayed(()->{if(entryUiValid(s,epoch,scope)&&entryVisible)beginEntrySync(s);},5000);
     }
     private void entryAccessFailure(NativeApi.Session s,int epoch,String scope,Exception failure){
         Throwable cause=failure instanceof RuntimeException&&failure.getCause()!=null?failure.getCause():failure;
@@ -654,103 +629,127 @@ public final class NativeMainActivity extends Activity {
         // The complete server index is confirmed before this point. Wait only
         // for real initial pages; optional metadata/EPG/art are a second stage.
         final String scope=catalogScope();
-        final String[] families={"movie","series","live"};
-        final java.util.concurrent.atomic.AtomicReferenceArray<JSONObject> first=new java.util.concurrent.atomic.AtomicReferenceArray<>(3);
+        final String[] families={"movie","series","live","sport"};
+        final java.util.concurrent.atomic.AtomicReferenceArray<JSONObject> first=new java.util.concurrent.atomic.AtomicReferenceArray<>(4);
         final java.util.concurrent.atomic.AtomicReferenceArray<JSONObject> highlights=new java.util.concurrent.atomic.AtomicReferenceArray<>(2);
-        final JSONObject[] previousHome=readHome(); // exact authorized revision/profile/PIN only
-        final java.util.concurrent.CountDownLatch ready=new java.util.concurrent.CountDownLatch(5);
+        final java.util.concurrent.CountDownLatch ready=new java.util.concurrent.CountDownLatch(6);
         final java.util.concurrent.atomic.AtomicInteger completed=new java.util.concurrent.atomic.AtomicInteger();
-        for(int i=0;i<3;i++){final int n=i;final String family=families[i];catalogIo.submit(()->{
+        for(int i=0;i<4;i++){final int n=i;final String family=families[i];entryWorkers.add(catalogIo.submit(()->{
             try{
                 JSONObject page=fetchCatalog(s,family,"","","",0,NativeParity.defaultOrder(family,s.mode));
-                if(!NativeEntrySyncPlan.pageReady(page))return;
+                if(!NativeEntrySyncPlan.entryPageReady(page))return;
                 first.set(n,page);
                 main.post(()->{if(!entryValid(s,epoch,scope))return;putPage(pageKey(family,"","","",0,NativeParity.defaultOrder(family,s.mode)),page);persistFirstPage(family,page);});
-                int done=completed.incrementAndGet();entryStep(epoch,Math.min(4,1+done),"Telas do catálogo disponíveis · "+done+"/5");
+                int done=completed.incrementAndGet();entryStep(epoch,Math.min(4,1+done),"Telas do catálogo disponíveis · "+done+"/6");
             }catch(Exception error){entryAccessFailure(s,epoch,scope,error);}finally{ready.countDown();}
-        });}
-        for(int i=0;i<2;i++){final int n=i;final String kind=i==0?"movie":"series";homeIo.submit(()->{
+        }));}
+        for(int i=0;i<2;i++){final int n=i;final String kind=i==0?"movie":"series";entryWorkers.add(homeIo.submit(()->{
             try{
                 JSONObject page=fetchHomeKind(s,kind);
-                page=NativeEntrySyncPlan.preferHome(page,previousHome==null?null:previousHome[n],kind);
-                if(!NativeEntrySyncPlan.homeReady(page))return;
+                if(!NativeEntrySyncPlan.entryHomeReady(page))return;
                 highlights.set(n,page);
                 main.post(()->{if(!entryValid(s,epoch,scope))return;
                     if(highlights.get(0)!=null&&highlights.get(1)!=null){JSONObject[] h={highlights.get(0),highlights.get(1)};cachedHome=h;cachedHomeAt=System.currentTimeMillis();persistHome(h);}
                 });
-                int done=completed.incrementAndGet();entryStep(epoch,Math.min(4,1+done),"Telas do catálogo disponíveis · "+done+"/5");
+                int done=completed.incrementAndGet();entryStep(epoch,Math.min(4,1+done),"Telas do catálogo disponíveis · "+done+"/6");
             }catch(Exception error){entryAccessFailure(s,epoch,scope,error);}finally{ready.countDown();}
-        });}
+        }));}
         entryTask=entryIo.submit(()->{
             try{ready.await(NativeEntrySyncPlan.PAGE_WAIT_MS,TimeUnit.MILLISECONDS);}catch(InterruptedException stop){Thread.currentThread().interrupt();return;}
             final JSONObject[] pages={first.get(0),first.get(1),first.get(2)};
             final JSONObject[] home={highlights.get(0),highlights.get(1)};
             main.post(()->{if(!entryUiValid(s,epoch,scope)||!entryVisible)return;
+                if(completed.get()!=6||!NativeEntrySyncPlan.coherent(pages,home)||!NativeEntrySyncPlan.entryPageReady(first.get(3))){
+                    retryEntry(s,epoch,scope,"Aguardando catálogo completo · telas "+completed.get()+"/6. Verificando novamente sozinho…");return;
+                }
                 entryStage=4;entryMessage="Preparando capas, sinopses e programação…";paintEntry();
                 afterStartupIntro(()->{if(entryUiValid(s,epoch,scope)&&entryVisible)warmEntryDetails(s,pages,home,epoch,scope,completed.get());});
             });
         });
     }
     private void warmEntryDetails(NativeApi.Session s,JSONObject[] first,JSONObject[] home,int epoch,String scope,int pagesReady){
-        // Cold entry prewarms the actual hero and visible grid, never the full 330k+ rows.
+        // Confirm the actual first-screen assets and metadata, not all the
+        // hundreds of thousands of rows. Missing provider metadata with a
+        // successful non-pending response is legitimately unavailable;
+        // errors/pending items are retried instead of being called complete.
         NativeEntrySyncPlan plan=NativeEntrySyncPlan.build(first,home,Math.max(6,Math.min(12,columns()*2)));
         final String expectedArtScope=artScope(s);final boolean unlocked=s.parentalUnlocked();
-        java.util.ArrayList<NativeImages.WarmTarget> covers=entryArtTargets(s,plan);
-        java.util.concurrent.atomic.AtomicInteger metadataReady=new java.util.concurrent.atomic.AtomicInteger(),guideReady=new java.util.concurrent.atomic.AtomicInteger();
-        java.util.concurrent.CountDownLatch detailsDone=new java.util.concurrent.CountDownLatch(plan.details.size()+plan.guides.size());
-        for(JSONObject t:plan.details)entryDetailsIo.submit(()->{
+        final java.util.concurrent.atomic.AtomicInteger resolvedDetails=new java.util.concurrent.atomic.AtomicInteger(),resolvedGuides=new java.util.concurrent.atomic.AtomicInteger(),resolvedMissingArt=new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.ArrayList<NativeEntrySyncPlan.Art> missingArt=new java.util.ArrayList<>();
+        for(NativeEntrySyncPlan.Art art:plan.art){
+            if("live".equals(art.item.optString("kind")))continue;
+            if(entryArtChain(s,art).isEmpty())missingArt.add(art);
+        }
+        final java.util.concurrent.CountDownLatch done=new java.util.concurrent.CountDownLatch(plan.details.size()+plan.guides.size()+missingArt.size());
+        for(JSONObject t:plan.details)entryWorkers.add(entryDetailsIo.submit(()->{
             try{
                 if(!entryValid(s,epoch,scope)||t.optBoolean("adult")&&!s.parentalUnlocked())return;
                 JSONObject cached=entryCache.get(s,t,"meta",86400000);
                 if(!NativeEntrySyncPlan.detailsReady(cached)){
                     long started=System.currentTimeMillis();JSONObject detail=api.metadata(s,t);
-                    if(entryValid(s,epoch,scope)){entryCache.putScoped(s,t,"meta",detail,started,unlocked);cached=entryCache.get(s,t,"meta",86400000);if(cached!=null)showWarmMeta(cached,expectedArtScope);}
+                    if(!entryValid(s,epoch,scope)||!NativeEntrySyncPlan.entryMetadataResolved(detail))return;
+                    entryCache.putScoped(s,t,"meta",detail,started,unlocked);showWarmMeta(detail,expectedArtScope);
                 }
-                if(entryValid(s,epoch,scope)&&NativeEntrySyncPlan.synopsisReady(cached))metadataReady.incrementAndGet();
-                // Recover missing verified posters only for first-screen titles.
-                if(entryValid(s,epoch,scope)&&artworkChain(t,false).isEmpty()&&(cached==null||artworkChain(cached,false).isEmpty())){
-                    JSONObject fresh=api.posterArtwork(s,t,false);
-                    if(entryValid(s,epoch,scope)&&!fresh.optBoolean("artwork_pending")&&!artworkChain(fresh,false).isEmpty()){entryCache.putScoped(s,t,"poster_art",fresh,System.currentTimeMillis(),unlocked);images.warmForScope(expectedArtScope,artworkChain(fresh,false));}
-                }
-            }catch(Exception ignored){}finally{detailsDone.countDown();}
-        });
-        for(JSONObject t:plan.guides)entryGuideIo.submit(()->{
+                if(entryValid(s,epoch,scope))resolvedDetails.incrementAndGet();
+            }catch(Exception error){entryAccessFailure(s,epoch,scope,error);}finally{done.countDown();}
+        }));
+        for(JSONObject t:plan.guides)entryWorkers.add(entryGuideIo.submit(()->{
             try{
                 if(!entryValid(s,epoch,scope)||t.optBoolean("adult")&&!s.parentalUnlocked())return;
                 JSONObject guide=entryCache.get(s,t,"epg",300000);
-                if(!NativeEntrySyncPlan.guideReady(guide)){long started=System.currentTimeMillis();guide=api.epgSchedule(s,t);if(entryValid(s,epoch,scope)&&NativeEntrySyncPlan.guideReady(guide)){entryCache.putScoped(s,t,"epg",guide,started,unlocked);guide=entryCache.get(s,t,"epg",300000);}}
-                if(entryValid(s,epoch,scope)&&NativeEntrySyncPlan.guideReady(guide))guideReady.incrementAndGet();
-            }catch(Exception ignored){}finally{detailsDone.countDown();}
-        });
+                if(!NativeEntrySyncPlan.guideReady(guide)){
+                    long started=System.currentTimeMillis();guide=api.epgSchedule(s,t);
+                    if(!entryValid(s,epoch,scope)||!NativeEntrySyncPlan.entryGuideResolved(guide))return;
+                    if(NativeEntrySyncPlan.guideReady(guide))entryCache.putScoped(s,t,"epg",guide,started,unlocked);
+                }
+                if(entryValid(s,epoch,scope))resolvedGuides.incrementAndGet();
+            }catch(Exception error){entryAccessFailure(s,epoch,scope,error);}finally{done.countDown();}
+        }));
+        for(NativeEntrySyncPlan.Art target:missingArt)entryWorkers.add(entryDetailsIo.submit(()->{
+            try{
+                if(!entryValid(s,epoch,scope)||target.item.optBoolean("adult")&&!s.parentalUnlocked())return;
+                JSONObject fresh=api.posterArtwork(s,target.item,target.wide);
+                if(!entryValid(s,epoch,scope)||!NativeEntrySyncPlan.entryArtworkResolved(fresh))return;
+                if(!artworkChain(fresh,target.wide).isEmpty())entryCache.putScoped(s,target.item,target.wide?"hero_art":"poster_art",fresh,System.currentTimeMillis(),unlocked);
+                resolvedMissingArt.incrementAndGet();
+            }catch(Exception error){entryAccessFailure(s,epoch,scope,error);}finally{done.countDown();}
+        }));
         entryTask=entryIo.submit(()->{
             long deadline=android.os.SystemClock.elapsedRealtime()+NativeEntrySyncPlan.WARM_WAIT_MS;
-            int loaded=images.warmInitialTargets(covers,expectedArtScope,Math.max(1,deadline-android.os.SystemClock.elapsedRealtime()));
-            try{detailsDone.await(Math.max(1,deadline-android.os.SystemClock.elapsedRealtime()),TimeUnit.MILLISECONDS);}catch(InterruptedException stop){Thread.currentThread().interrupt();return;}
-            long remaining=deadline-android.os.SystemClock.elapsedRealtime();
-            if(loaded<covers.size()&&remaining>0&&entryValid(s,epoch,scope))loaded=Math.max(loaded,images.warmInitialTargets(entryArtTargets(s,plan),expectedArtScope,remaining));
-            final int artReady=loaded;
+            java.util.ArrayList<NativeImages.WarmTarget> initial=entryArtTargets(s,plan);
+            images.warmInitialTargets(initial,expectedArtScope,Math.min(10000,Math.max(1,deadline-android.os.SystemClock.elapsedRealtime())));
+            boolean settled;
+            try{settled=done.await(Math.max(1,deadline-android.os.SystemClock.elapsedRealtime()),TimeUnit.MILLISECONDS);}catch(InterruptedException stop){Thread.currentThread().interrupt();return;}
+            java.util.ArrayList<NativeImages.WarmTarget> available=entryArtTargets(s,plan);
+            int loaded=images.warmInitialTargets(available,expectedArtScope,Math.max(1,deadline-android.os.SystemClock.elapsedRealtime()));
+            final int artReady=loaded,artTotal=available.size();final boolean resolved=settled&&resolvedDetails.get()==plan.details.size()&&resolvedGuides.get()==plan.guides.size()&&resolvedMissingArt.get()==missingArt.size();
             main.post(()->{
                 if(!entryUiValid(s,epoch,scope)||!entryVisible)return;
-                entryStage=5;
-                entryMessage="Catálogo completo no servidor · telas "+pagesReady+"/5 · capas "+artReady+"/"+covers.size()+" · sinopses "+metadataReady.get()+"/"+plan.details.size()+" · EPG "+guideReady.get()+"/"+plan.guides.size();
-                if(pagesReady<5||artReady<covers.size()||metadataReady.get()<plan.details.size()||guideReady.get()<plan.guides.size())entryMessage+=" · restantes em segundo plano, quando disponíveis";
-                paintEntry();
-                // Existing workers continue caching only valid current-scope data;
-                // no failed asset turns into invented art or blocks the profile forever.
-                main.postDelayed(()->finishEntry(s,epoch,scope),250);
+                if(!resolved||artReady<artTotal){
+                    retryEntry(s,epoch,scope,"Telas "+pagesReady+"/6 · capas "+artReady+"/"+artTotal+" · detalhes "+resolvedDetails.get()+"/"+plan.details.size()+" · EPG "+resolvedGuides.get()+"/"+plan.guides.size()+". Verificando novamente sozinho…");return;
+                }
+                entryGateReady=true;entryStage=5;
+                entryMessage="Catálogo completo e telas prontas · capas disponíveis "+artReady+"/"+artTotal;
+                paintEntry();main.postDelayed(()->finishEntry(s,epoch,scope),250);
             });
         });
+    }
+    private java.util.List<String> entryArtChain(NativeApi.Session s,NativeEntrySyncPlan.Art target){
+        java.util.List<String> chain=artworkChain(target.item,target.wide);
+        if(!"live".equals(target.item.optString("kind"))){
+            JSONObject meta=entryCache.get(s,target.item,"meta",86400000);
+            if(meta!=null)chain=NativeArtwork.merge(chain,artworkChain(meta,target.wide));
+            JSONObject art=entryCache.get(s,target.item,target.wide?"hero_art":"poster_art",86400000);
+            if(art!=null)chain=NativeArtwork.merge(chain,artworkChain(art,target.wide));
+        }
+        return chain;
     }
     private java.util.ArrayList<NativeImages.WarmTarget> entryArtTargets(NativeApi.Session s,NativeEntrySyncPlan plan){
         java.util.ArrayList<NativeImages.WarmTarget> out=new java.util.ArrayList<>();
         for(NativeEntrySyncPlan.Art target:plan.art)if(target.item!=null&&(!target.item.optBoolean("adult")||s.parentalUnlocked())){
             NativeArtwork.Role role="live".equals(target.item.optString("kind"))?NativeArtwork.Role.LOGO:target.wide?NativeArtwork.Role.BACKDROP:NativeArtwork.Role.POSTER;
-            java.util.List<String> chain=artworkChain(target.item,target.wide);
-            if(role!=NativeArtwork.Role.LOGO){
-                JSONObject meta=entryCache.get(s,target.item,"meta",86400000);if(meta!=null)chain=NativeArtwork.merge(chain,artworkChain(meta,target.wide));
-                JSONObject art=entryCache.get(s,target.item,target.wide?"hero_art":"poster_art",86400000);if(art!=null)chain=NativeArtwork.merge(chain,artworkChain(art,target.wide));
-            }
-            out.add(new NativeImages.WarmTarget(chain,role));
+            java.util.List<String> chain=entryArtChain(s,target);
+            if(!chain.isEmpty())out.add(new NativeImages.WarmTarget(chain,role));
         }
         return out;
     }
@@ -814,7 +813,7 @@ public final class NativeMainActivity extends Activity {
         if(e instanceof NativeApi.ApiError){NativeApi.ApiError a=(NativeApi.ApiError)e;
             return a.authenticatedCatalogueWait()||"pending".equals(a.state)||"waiting".equals(a.state)
                 ||"session_active".equals(a.state)||"blocked".equals(a.state)||"expired".equals(a.state)
-                ||a.status==404||a.status==429||a.status>=500;}
+                ||a.status==401||a.status==403||a.status==404||a.status==409||a.status==429||a.status>=500;}
         return true;}
     private String activationMessage(Exception e){
         if(e instanceof NativeApi.ApiError){NativeApi.ApiError a=(NativeApi.ApiError)e;
@@ -1161,7 +1160,7 @@ public final class NativeMainActivity extends Activity {
             main.post(()->{
                 if(request!=profileChoiceEpoch||session!=s||isFinishing())return;profileChoosing=false;if(profileStatus!=null)profileStatus.setVisibility(View.GONE);
                 if(!override&&check.optBoolean("in_use")){premiumProfileConflict(id);return;}
-                profile=id;profileChosen=true;profileEditing=false;saveLastProfile(id);images.scope(artScope(s));collectionEnriched.clear();collectionTried.clear();continueEnriched.clear();continueTried.clear();continueRetryCount.clear();main.removeCallbacks(presenceTick);main.postDelayed(presenceTick,45000);showShell();load();refreshProfiles(false);maybeShowExpiry(s);
+                profile=id;profileChosen=true;profileEditing=false;saveLastProfile(id);images.scope(artScope(s));collectionEnriched.clear();collectionTried.clear();continueEnriched.clear();continueTried.clear();continueRetryCount.clear();main.removeCallbacks(presenceTick);main.postDelayed(presenceTick,45000);if(!previous.equals(id))beginEntrySync(s);else{showShell();load();refreshProfiles(false);maybeShowExpiry(s);}
                 if(!previous.equals(id))profileIo.submit(()->{try{api.profilePresence(s,previous,presenceId,"release");}catch(Exception ignored){}});
             });
         }catch(Exception e){main.post(()->{if(request==profileChoiceEpoch&&session==s&&!isFinishing()){
@@ -2019,14 +2018,18 @@ public final class NativeMainActivity extends Activity {
             return result;
         }
         if(family.equals("live")){
-            // Page and categories in parallel (was two sequential trips).
-            java.util.concurrent.Future<JSONArray> cats=catalogIo.submit(()->api.liveCategories(s));
-            JSONObject d;
-            if(search.isEmpty())d=api.live(s,selected,key,page,order);
-            else{JSONArray rows=api.search(s,"live",search);d=NativeApi.json("items",rows,"total",rows.length(),"count",rows.length());}
-            try{d.put("categories",cats.get(15,TimeUnit.SECONDS));}
-            catch(Exception e){d.put("categories",new JSONArray());}
-            return d;}
+            // Separate category executor avoids a catalogue worker waiting
+            // on its own saturated pool. A failed category request is not
+            // a legitimate empty list; propagate the failure for automatic retry.
+            java.util.concurrent.Future<JSONArray> cats=liveCategoryIo.submit(()->api.liveCategories(s));
+            try{
+                JSONObject d;
+                if(search.isEmpty())d=api.live(s,selected,key,page,order);
+                else{JSONArray rows=api.search(s,"live",search);d=NativeApi.json("items",rows,"total",rows.length(),"count",rows.length());}
+                try{d.put("categories",cats.get(15,TimeUnit.SECONDS));}
+                catch(ExecutionException error){Throwable cause=error.getCause();if(cause instanceof Exception)throw (Exception)cause;throw error;}
+                return d;
+            }finally{if(!cats.isDone())cats.cancel(true);}}
         if(family.equals("sport"))return api.sports(s,selected,key,page,order);
         return sharedVod(s,family,selected,key,search,page,order);
     }
@@ -4479,8 +4482,8 @@ public final class NativeMainActivity extends Activity {
         if(session!=null&&!tab.equals("home")){switchTab("home");return;}new AlertDialog.Builder(this).setMessage("Deseja sair do WhoVision?").setPositiveButton("Sair",(d,w)->finish()).setNegativeButton("Continuar",null).show();}
     @Override protected void onResume(){super.onResume();foreground=true;refreshClock();if(nativeUpdater!=null)nativeUpdater.resume();checkStartupUpdate();
         if(startupIntro!=null&&!startupIntroShown){main.removeCallbacks(startStartupIntro);main.postDelayed(startStartupIntro,tv?220L:0L);}
-        if(session==null&&activationVisible)scheduleActivationPoll(busy?ACTIVATION_POLL_MS:0);
+        if(session==null&&activationVisible)scheduleActivationPoll(busy?ACTIVATION_POLL_MS:0);else if(session!=null&&!entryVisible)verifySession();
         if(session!=null&&(tab.equals("live")||tab.equals("sport"))&&liveMiniPlayer!=null&&livePreviewItem!=null){if(NativeLiveSession.presentationActive()||playing!=null){if(liveMiniStatus!=null){liveMiniStatus.setText("Reprodução em outra janela");liveMiniStatus.setVisibility(View.VISIBLE);}}resumePreviewWhenReleased();}if(session!=null&&profileChosen&&!profilePickerVisible&&!entryVisible)maybeShowExpiry(session);flushResumeUi();scheduleHomeRefresh();scheduleVisibleVodArtRefresh();}
     @Override protected void onPause(){foreground=false;cancelHomeRetry();cancelVodArtRefresh(false);if(nativeUpdater!=null)nativeUpdater.pause();main.removeCallbacks(startStartupIntro);if(startupIntroShown&&startupIntro!=null)startupIntro.finish();main.removeCallbacks(activationPoll);main.removeCallbacks(clockTick);releaseEmbeddedPreview();super.onPause();}
-    @Override protected void onDestroy(){cancelHomeRetry();cancelGroupedRetry();main.removeCallbacks(startStartupIntro);startupDestroyed=true;resumeHistory.clear();pendingStartupScreen=null;if(startupIntro!=null)startupIntro.finish();closeSearch();searchIo.shutdownNow();if(nativeUpdater!=null)nativeUpdater.close();stopEntrySync();entryIo.shutdownNow();entryDetailsIo.shutdownNow();entryGuideIo.shutdownNow();stopLivePages();releaseEmbeddedPreview();previewIo.shutdownNow();generation++;session=null;refreshingPlaylist=false;main.removeCallbacks(presenceTick);main.removeCallbacks(revalidateTick);main.removeCallbacks(activationPoll);main.removeCallbacks(clockTick);main.removeCallbacks(heroTick);if(homeRetry!=null)main.removeCallbacks(homeRetry);io.shutdownNow();guideIo.shutdownNow();detailsIo.shutdownNow();visibleDetailsIo.shutdownNow();artworkIo.shutdownNow();homeIo.shutdownNow();profileChoiceEpoch++;profileIo.shutdownNow();profileFetchIo.shutdownNow();catalogIo.shutdownNow();vodPageIo.shutdownNow();if(images!=null)images.close();super.onDestroy();}
+    @Override protected void onDestroy(){cancelHomeRetry();cancelGroupedRetry();main.removeCallbacks(startStartupIntro);startupDestroyed=true;resumeHistory.clear();pendingStartupScreen=null;if(startupIntro!=null)startupIntro.finish();closeSearch();searchIo.shutdownNow();if(nativeUpdater!=null)nativeUpdater.close();stopEntrySync();entryIo.shutdownNow();entryDetailsIo.shutdownNow();entryGuideIo.shutdownNow();stopLivePages();releaseEmbeddedPreview();previewIo.shutdownNow();generation++;session=null;refreshingPlaylist=false;main.removeCallbacks(presenceTick);main.removeCallbacks(revalidateTick);main.removeCallbacks(activationPoll);main.removeCallbacks(clockTick);main.removeCallbacks(heroTick);if(homeRetry!=null)main.removeCallbacks(homeRetry);io.shutdownNow();guideIo.shutdownNow();detailsIo.shutdownNow();visibleDetailsIo.shutdownNow();artworkIo.shutdownNow();homeIo.shutdownNow();profileChoiceEpoch++;profileIo.shutdownNow();profileFetchIo.shutdownNow();catalogIo.shutdownNow();liveCategoryIo.shutdownNow();vodPageIo.shutdownNow();if(images!=null)images.close();super.onDestroy();}
 }

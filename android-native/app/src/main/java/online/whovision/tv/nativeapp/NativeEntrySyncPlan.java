@@ -9,7 +9,7 @@ import java.util.Map;
 
 /** Cold-entry readiness, bounded by actual first-screen work, not catalog size. */
 final class NativeEntrySyncPlan {
-    static final long PAGE_WAIT_MS=16000L, WARM_WAIT_MS=18000L, INDEX_POLL_WINDOW_MS=60000L;
+    static final long PAGE_WAIT_MS=40000L, WARM_WAIT_MS=40000L, INDEX_POLL_WINDOW_MS=60000L;
     static final int MAX_DETAILS=12, MAX_GUIDES=4, MAX_ART=44;
     static boolean complete(String status){return "ready_complete".equals(status)||"ready".equals(status)||"complete".equals(status);}
     static String stamp(String account,String playlist,String revision,String mode,String profile,boolean unlocked){
@@ -26,6 +26,28 @@ final class NativeEntrySyncPlan {
     static boolean homeReady(JSONObject p){
         if(p==null||p.optBoolean("_error")||p.optJSONArray("items")==null)return false;
         return p.optJSONArray("items").length()>0||!p.optBoolean("refreshing")&&!"cold".equals(p.optString("cache"))&&!"pending".equals(p.optString("cache"));
+    }
+    // Entry is stricter than a background repaint: stale/pending results
+    // can be displayed only after a genuinely ready start, never to open it.
+    static boolean entryPageReady(JSONObject page){
+        return pageReady(page)&&!page.optBoolean("vod_groups_pending")&&page.optJSONArray("categories")!=null;
+    }
+    static boolean entryHomeReady(JSONObject page){
+        return homeReady(page)&&!page.optBoolean("refreshing")&&!page.optBoolean("vod_groups_pending")
+            &&!"cold".equals(page.optString("cache"))&&!"pending".equals(page.optString("cache"))&&!"stale".equals(page.optString("cache"));
+    }
+    static boolean entryMetadataResolved(JSONObject data){
+        return data!=null&&!data.optBoolean("_error")&&!data.optBoolean("metadata_pending")
+            &&!data.optBoolean("metadata_refreshing")&&!data.optBoolean("refreshing");
+    }
+    static boolean entryArtworkResolved(JSONObject data){
+        return data!=null&&!data.optBoolean("_error")&&!data.optBoolean("artwork_pending")
+            &&!data.optBoolean("artwork_refreshing")&&!data.optBoolean("poster_pending")&&!data.optBoolean("backdrop_pending");
+    }
+    static boolean entryGuideResolved(JSONObject data){
+        return data!=null&&!data.optBoolean("_error")&&!data.optBoolean("refreshing")
+          &&!data.optBoolean("epg_pending")&&(data.optJSONArray("programs")!=null
+          ||data.optJSONArray("items")!=null||data.optJSONArray("epg")!=null||data.optJSONArray("days")!=null);
     }
     static boolean homeReady(JSONObject[] h){return h!=null&&h.length==2&&homeReady(h[0])&&homeReady(h[1]);}
     static boolean coherent(JSONObject[] pages,JSONObject[] home){
