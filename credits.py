@@ -441,7 +441,7 @@ def detail(db, target, viewer, now):
             WHERE group_id=? ORDER BY id DESC LIMIT 100""",(target,))]
     return dict(row,phone=profile["phone"] if profile and allowed else "",
         created_at=profile["created_at"] if profile else None,parent_name=parent["name"] if parent else "Administrador",
-        counts=counts,tvs_status=tvs_status(db,target,now),sub_clients=sum(c["total_clients"] for c in own),branch_active=sum(c["monthly_active"]+c["annual_active"]+c["trial_active"]+c["other_active"] for c in own),note=(profile["note"] if profile and allowed else ""),ativos_terms=(_terms(db,target) or {} if allowed else {}),monthly_capacity=monthly_usage(db,target,now),children=own,can_manage=allowed,
+        counts=counts,tvs_status=tvs_status(db,target,now),sub_clients=sum(c["total_clients"] for c in own),forecast=(billing_forecast(db,target,now,_terms(db,target)) if allowed else None),branch_active=sum(c["monthly_active"]+c["annual_active"]+c["trial_active"]+c["other_active"] for c in own),note=(profile["note"] if profile and allowed else ""),ativos_terms=(_terms(db,target) or {} if allowed else {}),monthly_capacity=monthly_usage(db,target,now),children=own,can_manage=allowed,
         manual_financial_block=manual_financial_block(db,target) if allowed else None,financial_blocked=financial_blocked(db,target,now),clients=clients,entries=entries,history=history,monthly_history=monthly_history,
         source_balance=balance(db,viewer) if viewer is not None else None,unlimited=viewer is None,
         can_grant_annual=viewer is None or annual_enabled(db,viewer),
