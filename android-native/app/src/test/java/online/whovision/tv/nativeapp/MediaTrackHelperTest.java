@@ -7,10 +7,16 @@ import androidx.media3.common.TrackSelectionOverride;
 import androidx.media3.common.TrackSelectionParameters;
 import androidx.media3.common.Tracks;
 import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.annotation.Config;
 import java.util.Arrays;
 import java.util.List;
 import static org.junit.Assert.*;
 
+// Android-dependent Media3 objects must not be constructed against mockable android.jar.
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk=28,manifest=Config.NONE)
 public class MediaTrackHelperTest {
     private static Tracks.Group group(String id, boolean selected, boolean supported, Format... formats){
         int[] support=new int[formats.length];boolean[] selection=new boolean[formats.length];
