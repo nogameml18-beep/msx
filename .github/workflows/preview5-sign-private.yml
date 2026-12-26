@@ -9,30 +9,37 @@ on:
         description: "Successful Android native preview workflow run ID"
         required: true
         type: string
+        default: "51884079289"
       ui_run:
         description: "Successful Android native emulator UI workflow run ID"
         required: true
         type: string
+        default: "51884079325"
       artifact_id:
         description: "Android native preview artifact ID"
         required: true
         type: string
+        default: "17887038230"
       tested_commit:
         description: "Exact tested commit SHA (40 lowercase hex characters)"
         required: true
         type: string
+        default: "77e59209fd094f50c7a5b22ed3d806f28b4a0aa2"
       apk_sha256:
         description: "SHA-256 of the original CI debug APK, before signing"
         required: true
         type: string
+        default: "db99d97ff2690224533404b21ec8ea4d06d26dd57847e952471d2efddf932480"
       version_code:
         description: "Expected preview5 versionCode (greater than 32)"
         required: true
         type: string
+        default: "38"
       recipient_cert_b64:
         description: "One-time public X.509 encryption certificate, base64 DER"
         required: true
         type: string
+        default: "MIIEOzCCAqOgAwIBAgIUG+UNaVIg8pyXBluRueTylV13vJ4wDQYJKoZIhvcNAQELBQAwLTErMCkGA1UEAwwiV2hvVmlzaW9uIDIuMC4yNSBwcml2YXRlIHJlY2lwaWVudDAeFw0yNjEyMjYwMzEwMjdaFw0yNjEyMjgwMzEwMjdaMC0xKzApBgNVBAMMIldob1Zpc2lvbiAyLjAuMjUgcHJpdmF0ZSByZWNpcGllbnQwggGiMA0GCSqGSIb3DQEBAQUAA4IBjwAwggGKAoIBgQDSrWdDeHrPPiv9ZCuDEwLfreXvrRHUiPLHQ//cQMB8acJeaKSuERhnYzSEuqOHouSMYyVRMafLg6nj4aDPl34ZEteAvx+WMpJSo4f1/D1DLKATeXnlpQGZKGNFXDWXqNQuuGQa3OPqUDg1fw4O/2+I39VJYUKHNUlYchnaICquGGY72U6L7G3fZ+Od2yVLHvx42kt9eshLCBdjBG5Z3aFVvKED/2hfN5uR+0Ij4wF2MKJJ1SGfUvumDCu0PEnVWecikH6OhL75iPp0ay0muqYLlYQaINfA3osOxeDoeiN7VtGkiFQ4eLJ0iLSsBjeYEJL/XiI1reqLNxH655SwXxD4JCA1n7xELN7bFciDVZAyPwvD95DPjVUG9ecExo07g/hwuVPcRHIIatxg/gibcvha/PQvvnvrLhYxJDkCskNahE0kp+jTF5PPpeZj289FZSM3JBaOIA7BIF4RGjkPM/e9OQN8cEeHplx1AG52FNsxGmzl404h2g04HCFYntxUb78CAwEAAaNTMFEwHQYDVR0OBBYEFHf1Qu3nzlxN0Zp73lL1giTWNS3WMB8GA1UdIwQYMBaAFHf1Qu3nzlxN0Zp73lL1giTWNS3WMA8GA1UdEwEB/wQFMAMBAf8wDQYJKoZIhvcNAQELBQADggGBACR1Qy5xsa4AVgKRXIczN8HEF0gBEk5AVY6wA+2DnnIymzklCiXZZ3M7mxjok2gu/8CNm8b83oplFHlwJcmB/u/R+O5g/KrMxopfHHvEl1uWJ6466B0mmo9hlFay5OYK9/DaRe/bPMjzLJ0o96zyAFGzrfOd+jPs0BoJ+GzbTbY6oqKsqQa/nusc9oHlnLxqqnzd3XhE0+t3cZQqnBNwnnya30d8XBwYXKmS6eTQp2S8bZUPzVV8DUB5qeTue/btiA6TUCPkg1UsWhH9ooPvWVEPnavreue6G5rHRosBt48Jinxz3e8KRgWK9KTjodH6jBDfY8qFEgmYzqZzV48wBWm/wmHMG7ue7XEvSaFKsrO4OckwqJQORfT0CJeL6U50A7f+MOr+VhkGmgNX7f4JmIXr2fvdmr04rN3o7t3XHz77SmKcE4iz6fW/U3Kn7IA0DCDePJXmZn1akIHksmFsbZ97SqOQzAw+oTKjzIyZmSSkmXN03W0qM5sXGR866WgsPg=="
 
 permissions:
   contents: read
@@ -114,6 +121,14 @@ jobs:
               assert os.environ["UI_RUN"]=="51883297856"
               assert os.environ["ARTIFACT_ID"]=="17886467122"
               assert os.environ["APK_SHA"]=="1cafe362379c2df5b27f8857b064abc48aa97e1b7d5ad9582e7483d8354b3dd5"
+          # Version 38 is restricted to the exact reviewed PR #304 candidate.
+          if os.environ["VERSION_CODE"]=="38":
+              candidate_branch="feat/native-preview5-sync-complete-225"
+              assert os.environ["TESTED_COMMIT"]=="77e59209fd094f50c7a5b22ed3d806f28b4a0aa2"
+              assert os.environ["BUILD_RUN"]=="51884079289"
+              assert os.environ["UI_RUN"]=="51884079325"
+              assert os.environ["ARTIFACT_ID"]=="17887038230"
+              assert os.environ["APK_SHA"]=="db99d97ff2690224533404b21ec8ea4d06d26dd57847e952471d2efddf932480"
           for file, workflow in (("build.json",466160783), ("ui.json",466174206)):
               run=read(file)
               assert run["workflow_id"]==workflow
@@ -123,7 +138,7 @@ jobs:
               assert run["event"]=="pull_request" and run["status"]=="completed" and run["conclusion"]=="success"
           jobs=read("jobs.json")["jobs"]
           expected={"Mobile API 35 journey","Mobile API 35 playback","Tablet API 35","Legacy Android TV API 22","Modern Android TV API 36"}
-          if os.environ["VERSION_CODE"] in ("35","36","37"):
+          if os.environ["VERSION_CODE"] in ("35","36","37","38"):
               expected.remove("Tablet API 35")
               expected.update({"Tablet API 35 journey","Tablet API 35 playback"})
           assert {job["name"] for job in jobs if job["conclusion"]=="success"}==expected
@@ -173,6 +188,8 @@ jobs:
               assert "versionName='2.0.22-native-preview-debug'" in line
           if os.environ["VERSION_CODE"]=="37":
               assert "versionName='2.0.24-native-preview-debug'" in line
+          if os.environ["VERSION_CODE"]=="38":
+              assert "versionName='2.0.25-native-preview-debug'" in line
           assert re.search(r"^sdkVersion:'22'$",raw,re.M)
           PY
           echo "All CI, APK and recipient checks passed."
