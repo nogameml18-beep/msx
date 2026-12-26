@@ -390,6 +390,18 @@ public final class NativePlayerSmokeTest {
                 }));
                 instrumentation.runOnMainSync(()->player.get().pause());
             }
+            instrumentation.runOnMainSync(()->{
+                // VTT is the lower row; D-pad must be able to reach Off again
+                // without trapping focus in an internally scrolled RecyclerView.
+                final View modal=screen.trackDialogDecorForTest();
+                for(int i=0;i<6;i++){
+                    if(String.valueOf(screen.getCurrentFocus().getContentDescription()).startsWith("Legendas: Desligadas"))break;
+                    screen.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN,KeyEvent.KEYCODE_DPAD_UP));
+                    screen.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP,KeyEvent.KEYCODE_DPAD_UP));
+                    assertTrue(modal.hasFocus());
+                }
+                assertTrue(String.valueOf(screen.getCurrentFocus().getContentDescription()).startsWith("Legendas: Desligadas"));
+            });
             choose(instrumentation,screen,"Legendas: Desligadas",true);
             assertTrue(waitPlayer(instrumentation,5000,()->player.get().getTrackSelectionParameters().disabledTrackTypes.contains(androidx.media3.common.C.TRACK_TYPE_TEXT)&&player.get().getCurrentCues().cues.isEmpty()));
         }finally{

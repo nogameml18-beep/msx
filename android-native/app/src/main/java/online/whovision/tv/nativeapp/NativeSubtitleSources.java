@@ -112,9 +112,11 @@ final class NativeSubtitleSources {
                 .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString();
             if(content.startsWith("\uFEFF"))content=content.substring(1);
             if(content.indexOf('\u0000')>=0||!content.contains("-->"))return false;
-            if(VTT.equals(mime))return content.startsWith("WEBVTT")&&
-                (content.length()==6||Character.isWhitespace(content.charAt(6)));
-            return content.trim().matches("(?s)^\\d+\\s*\\r?\\n\\d{1,2}:\\d{2}:\\d{2}[,.]\\d{3}\\s+-->.*");
+            if(VTT.equals(mime)){
+                if(!content.startsWith("WEBVTT")||(content.length()>6&&!Character.isWhitespace(content.charAt(6))))return false;
+                return java.util.regex.Pattern.compile("(?m)^(?:[0-9]{2,}:)?[0-5][0-9]:[0-5][0-9]\\.[0-9]{3}[ \\t]+-->[ \\t]+(?:[0-9]{2,}:)?[0-5][0-9]:[0-5][0-9]\\.[0-9]{3}(?:[ \\t]+[^\\r\\n]*)?\\r?$").matcher(content).find();
+            }
+            return java.util.regex.Pattern.compile("(?m)^[0-9]+[ \\t]*\\r?\\n[0-9]{1,2}:[0-5][0-9]:[0-5][0-9][,.][0-9]{3}[ \\t]+-->[ \\t]+[0-9]{1,2}:[0-5][0-9]:[0-5][0-9][,.][0-9]{3}(?:[ \\t]+[^\\r\\n]*)?\\r?$").matcher(content).find();
         }catch(Exception invalid){return false;}
     }
 }

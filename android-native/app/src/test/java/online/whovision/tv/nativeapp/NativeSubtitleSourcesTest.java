@@ -50,6 +50,12 @@ public class NativeSubtitleSourcesTest {
         assertEquals("en",ready.get(1).language);
         assertFalse(NativeSubtitleSources.valid(NativeSubtitleSources.VTT,new byte[NativeSubtitleSources.MAX_BYTES+1]));
     }
+    @Test public void malformedCueTimestampsAreNotAdvertised(){
+        assertFalse(NativeSubtitleSources.valid(NativeSubtitleSources.VTT,
+            "WEBVTT\n\nword --> another\nInvalid\n".getBytes(StandardCharsets.UTF_8)));
+        assertFalse(NativeSubtitleSources.valid(NativeSubtitleSources.SRT,
+            "1\n00:00:01,000 --> invalid\nBroken\n".getBytes(StandardCharsets.UTF_8)));
+    }
     @Test public void dashMimeIsExplicitAndQueryIsNotAFormatHint(){
         assertEquals("application/dash+xml",NativeMediaPolicy.vodMime("https://provider.invalid/movie.mpd"));
         assertEquals("application/dash+xml",NativeMediaPolicy.vodMime("https://provider.invalid/opaque","application/dash+xml"));

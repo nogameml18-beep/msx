@@ -10,7 +10,7 @@
             android:textStyle="bold" android:textSize="16sp" android:textColor="#E1C7FF"/>
         <TextView android:id="@+id/track_audio_status" android:layout_width="match_parent" android:layout_height="wrap_content"
             android:paddingTop="6dp" android:paddingBottom="6dp" android:textSize="13sp" android:textColor="#B6ABC9"/>
-        <androidx.recyclerview.widget.RecyclerView android:id="@+id/track_audio_rows"
+        <online.whovision.tv.nativeapp.TrackColumnRecyclerView android:id="@+id/track_audio_rows"
             android:layout_width="match_parent" android:layout_height="wrap_content" android:clipToPadding="false"
             android:nextFocusRight="@+id/track_subtitle_rows" android:nestedScrollingEnabled="false"/>
     </LinearLayout>
@@ -21,7 +21,7 @@
             android:textStyle="bold" android:textSize="16sp" android:textColor="#E1C7FF"/>
         <TextView android:id="@+id/track_subtitle_status" android:layout_width="match_parent" android:layout_height="wrap_content"
             android:paddingTop="6dp" android:paddingBottom="6dp" android:textSize="13sp" android:textColor="#B6ABC9"/>
-        <androidx.recyclerview.widget.RecyclerView android:id="@+id/track_subtitle_rows"
+        <online.whovision.tv.nativeapp.TrackColumnRecyclerView android:id="@+id/track_subtitle_rows"
             android:layout_width="match_parent" android:layout_height="wrap_content" android:clipToPadding="false"
             android:nextFocusLeft="@id/track_audio_rows" android:nestedScrollingEnabled="false"/>
     </LinearLayout>

@@ -33,7 +33,11 @@ class AudioSubtitleDialog(context: Context, private val tv: Boolean, private val
 
     init {
         for ((list, adapter) in listOf(audio to audioRows, text to textRows)) {
-            list.layoutManager = LinearLayoutManager(context, RecyclerView.VERTICAL, false)
+            // The surrounding modal owns vertical scrolling. An internal RecyclerView
+            // scroll would recycle "Desligadas" and disconnect D-pad neighbours.
+            list.layoutManager = object : LinearLayoutManager(context, RecyclerView.VERTICAL, false) {
+                override fun canScrollVertically() = false
+            }
             list.setHasFixedSize(false)
             list.isNestedScrollingEnabled = false // the original outer scroll also holds authorized source versions
             list.itemAnimator = null
