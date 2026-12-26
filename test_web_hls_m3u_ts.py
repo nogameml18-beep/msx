@@ -27,8 +27,23 @@ class WebHlsM3uTs(unittest.TestCase):
         self.both('wv_live_format_detected')
     def test_rebuffer_antes_de_pixelizar(self):
         self.both('earlyTs')
-        self.both('downloadStale>3000')
-        self.both('ahead<4.5')
+        self.both('downloadStale>2500')
+        self.both('ahead<5')
+    def test_pos305_reserva_real_e_rebuffer_cedo(self):
+        self.both('reserveTarget>=10?7000:reserveTarget>=5?6000:1800')
+        self.both('ahead>=Math.min(reserveTarget,reserveTarget>=10?6:4)')
+        self.both('end-v.currentTime>reserveTarget+6')
+        self.both('ahead<1.2&&metric._wvLowBuffer>=2')
+        self.both('Math.max(4,ahead+4)')
+        self.both('metric.maxBufferAhead=Math.max(metric.maxBufferAhead||0,ahead)')
+    def test_pos305_diagnostico_todas_superficies(self):
+        self.both("'Formato detectado: '+(m.detectedFormat")
+        self.both("'Escolha do formato: '+(m.formatChoice")
+        self.both('detectedFormat:(typeof liveDetectedFormatText')
+    def test_pos305_modal_e_osd(self):
+        self.assertIn('min-height:120px!important',self.osd)
+        self.assertIn('pos-305: Top10',self.osd)
+        self.assertNotIn('contain:paint',self.osd)
     def test_osd_sem_sobreposicao(self):
         self.assertIn('pos-300 OSD',self.osd)
         self.assertIn('#wvLiveDiagnostics .wvLiveStats',self.osd)
