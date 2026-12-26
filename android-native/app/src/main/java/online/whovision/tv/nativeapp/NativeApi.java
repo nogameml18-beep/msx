@@ -494,7 +494,7 @@ final class NativeApi {
         if(!"movie".equals(kind)&&!"episode".equals(kind))throw new IOException("Título inválido");
         String ref=vodRef(s,item);if(ref.isEmpty())throw new IOException("Título sem identificação");
         JSONArray rows=new JSONArray();JSONObject anchor=null;java.util.HashSet<String> seen=new java.util.HashSet<>();
-        int offset=0;
+        int offset=0;boolean exhausted=false;
         for(int page=0;page<5;page++){
             JSONObject response=call(s,"catalog/vod-variants","kind",kind,
                 "seq","m3u".equals(s.mode)?item.optInt("seq",-1):null,
@@ -521,10 +521,16 @@ final class NativeApi {
                 if(row!=null&&(!row.optBoolean("adult")||!s.parentalFilter())&&
                     vodSource(s,anchor).sameWork(vodSource(s,row))&&seen.add(vodRef(s,row)))rows.put(row);
             }
-            if(response.isNull("next"))break;
+            if(response.has("next")&&response.isNull("next")){exhausted=true;break;}
             int next=response.optInt("next",-1);if(next<=offset)break;offset=next;
         }
-        return json("anchor",anchor,"items",rows);
+        // Only strictly validated same-work rows may keep presentation identity.
+        // If the server explicitly exhausted pagination, the unique count is
+        // the actual accessible sources (including the anchor), not a guess.
+        if(anchor!=null&&exhausted){int count=seen.size()+(seen.contains(vodRef(s,anchor))?0:1);
+            anchor.put("variants_count",count);for(int i=0;i<rows.length();i++)rows.optJSONObject(i).put("variants_count",count);}
+        NativeVodGroups.confirm(json("vod_groups",true,"items",new JSONArray().put(anchor)));
+        return NativeVodGroups.confirm(json("vod_groups",true,"anchor",anchor,"items",rows));
     }
     /** Target a single real episode; never depend on the grouped representative or first page. */
     private String resolveEpisodeGrant(Session s,JSONObject item)throws Exception {
@@ -554,6 +560,15 @@ final class NativeApi {
             if(!live||"auto".equals(output)||e.revisionConflict()||NativeRecoveryPolicy.denied(e.upstream)||!(e.status==400||e.status==404||e.status==415||e.status==422))throw e;
             return new LiveGrant(authorize(s,item,"auto"),"auto",true);
         }
+    }
+    /** Re-resolve the exact previously authorized VOD raw reference. An expired
+     * Xtream grant from a catalogue row is not a fresh grant. */
+    String authorizeFreshVod(Session s,JSONObject item)throws Exception {
+        if(item==null||(!"movie".equals(item.optString("kind"))&&!"episode".equals(item.optString("kind")))
+                ||vodRef(s,item).isEmpty())throw new IOException("Referência VOD inválida");
+        JSONObject ref=new JSONObject(item.toString());
+        ref.remove("token");ref.remove("item_token");
+        return authorize(s,ref,"auto");
     }
     String authorize(Session s,JSONObject item)throws Exception {return authorize(s,item,"auto");}
     String authorize(Session s,JSONObject item,String format)throws Exception {

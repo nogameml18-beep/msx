@@ -144,7 +144,7 @@ public final class NativePlayerActivity extends Activity {
     private TextView playerState,programTitle,programNext,titleView,categoryView;
     private TextView errorDetail,timeNow,timeEnd,playCaption,favoriteCaption;
     private TextView clockTimeView,clockDateView,seekHintText;
-    private Button retryButton,fillButton,playButton,favoriteButton,speedButton,guideButton;
+    private Button retryButton,vodAlternativesButton,fillButton,playButton,favoriteButton,speedButton,guideButton;
     private final List<TextView> aspectCaptions=new ArrayList<>();
     private final List<Button> aspectButtons=new ArrayList<>();
     private ProgressBar programBar;
@@ -225,9 +225,10 @@ public final class NativePlayerActivity extends Activity {
         final JSONObject previous, candidate;
         final NativeVodVariantSwitch tx;
         final DefaultTrackSelector.Parameters oldTracks;
+        final boolean oldWasPlayable;
         String candidateUrl,rollbackUrl;
-        VariantChange(NativeLiveSession.Holder h,JSONObject p,JSONObject c,NativeVodVariantSwitch t,DefaultTrackSelector.Parameters tracks){
-            holder=h;previous=p;candidate=c;tx=t;oldTracks=tracks;
+        VariantChange(NativeLiveSession.Holder h,JSONObject p,JSONObject c,NativeVodVariantSwitch t,DefaultTrackSelector.Parameters tracks,boolean playable){
+            holder=h;previous=p;candidate=c;tx=t;oldTracks=tracks;oldWasPlayable=playable;
         }
         String mediaId(){return "wv-variant:"+tx.ticket+
             (tx.phase()==NativeVodVariantSwitch.Phase.ROLLBACK_PREPARING?"-rollback":"-candidate");}
@@ -481,6 +482,11 @@ public final class NativePlayerActivity extends Activity {
         errorCard.addView(errorDetail,new LinearLayout.LayoutParams(-1,-2));
         retryButton=action("Tentar novamente",true,this::reload);
         errorCard.addView(retryButton,new LinearLayout.LayoutParams(-1,dp(48)));
+        if(!live){
+            vodAlternativesButton=action("Ver outras fontes",false,()->trackDialog(TRACKS_QUALITY));vodAlternativesButton.setContentDescription("Ver outras fontes");
+            LinearLayout.LayoutParams alternativeParams=new LinearLayout.LayoutParams(-1,dp(48));alternativeParams.topMargin=dp(8);
+            errorCard.addView(vodAlternativesButton,alternativeParams);vodAlternativesButton.setVisibility(View.GONE);
+        }
         Button goBack=action("Voltar ao catálogo",false,()->{publishProgress();finish();});
         LinearLayout.LayoutParams backParams=new LinearLayout.LayoutParams(-1,dp(48));
         backParams.topMargin=dp(8);errorCard.addView(goBack,backParams);
@@ -1495,7 +1501,8 @@ public final class NativePlayerActivity extends Activity {
         JSONObject anchor;
         JSONArray rows;
         boolean complete,inFlight;
-        int attempts;
+        int attempts,errorStatus;
+        long retryNotBefore;
         Runnable retry;
         InlineVariantLookup(NativeLiveSession.Holder h,JSONObject p,int g){holder=h;previous=p;generation=g;}
     }
@@ -1514,7 +1521,7 @@ public final class NativePlayerActivity extends Activity {
         if(variantDiscoveryTask!=null){variantDiscoveryTask.cancel(true);variantDiscoveryTask=null;}
     }
     private void startInlineVariantLookup(){
-        if(live||variantPending()||episodeSwitchPending||isFinishing()||!foreground)return;
+        if(live||vodRejected||variantPending()||episodeSwitchPending||isFinishing()||!foreground)return;
         if(inlineVariantCurrent(inlineVariantLookup)){
             InlineVariantLookup lookup=inlineVariantLookup;
             if(!lookup.complete&&!lookup.inFlight&&lookup.retry==null)requestInlineVariants(lookup);
@@ -1539,19 +1546,22 @@ public final class NativePlayerActivity extends Activity {
                 handler.post(()->{
                     if(!inlineVariantCurrent(lookup)||isFinishing())return;
                     lookup.inFlight=false;lookup.anchor=response.optJSONObject("anchor");lookup.rows=response.optJSONArray("items");
-                    lookup.complete=true;updateInlineVariantRows(lookup);
+                    lookup.complete=true;lookup.errorStatus=0;
+                    updateInlineVariantRows(lookup);refreshVodAlternativesAction();
                 });
             }catch(Exception e){handler.post(()->{
                 if(!inlineVariantCurrent(lookup)||isFinishing())return;
                 lookup.inFlight=false;
                 int status=e instanceof NativeApi.ApiError?((NativeApi.ApiError)e).status:
-                    e instanceof java.net.SocketTimeoutException?0:400;
+                    e instanceof java.net.SocketTimeoutException||e instanceof java.net.ConnectException||e instanceof java.net.UnknownHostException?0:400;
                 long wait=e instanceof NativeApi.ApiError?((NativeApi.ApiError)e).retryAfterMs:0;
+                lookup.errorStatus=status;
+                if(status==429)lookup.retryNotBefore=SystemClock.elapsedRealtime()+(wait>0?wait:30000L);
                 long delay=NativeVodMenu.retryDelay(status,wait,lookup.attempts);
                 if(delay>=0){
                     lookup.retry=()->requestInlineVariants(lookup);handler.postDelayed(lookup.retry,delay);
                 }else lookup.complete=true;
-                updateInlineVariantRows(lookup);
+                updateInlineVariantRows(lookup);refreshVodAlternativesAction();
             });}
         });
     }
@@ -1561,40 +1571,66 @@ public final class NativePlayerActivity extends Activity {
         b.setContentDescription(description+(selected?" · selecionada":""));
         return b;
     }
+    private boolean hasVodAlternatives(InlineVariantLookup lookup){
+        if(!inlineVariantCurrent(lookup)||!lookup.complete||lookup.anchor==null||lookup.rows==null)return false;
+        String currentRef=NativeApi.vodRef(lookup.holder.session,lookup.previous);
+        for(int i=0;i<lookup.rows.length();i++){
+            JSONObject row=lookup.rows.optJSONObject(i);
+            if(row!=null&&!currentRef.equals(NativeApi.vodRef(lookup.holder.session,row)))return true;
+        }
+        return false;
+    }
+    private void refreshVodAlternativesAction(){
+        if(vodAlternativesButton==null)return;
+        boolean available=failed&&NativeRecoveryPolicy.chooseVodAlternative(vodTerminalHttp)&&!vodRejected&&
+            SystemClock.elapsedRealtime()>=vodRetryNotBefore&&hasVodAlternatives(inlineVariantLookup);
+        vodAlternativesButton.setVisibility(available?View.VISIBLE:View.GONE);
+    }
     private void drawInlineVariantRows(InlineVariantLookup lookup){
         if(inlineVariantRows==null)return;
         inlineVariantRows.removeAllViews();inlineVariantButtons.clear();
         if(!inlineVariantCurrent(lookup))return;
+        boolean quality=trackPanelType==TRACKS_QUALITY;
+        TextView heading=label(quality?"Fontes e qualidades da lista":"Versões da lista",tv?15:12,0xffc1a8ed,true);
+        heading.setPadding(0,dp(8),0,dp(4));inlineVariantRows.addView(heading);
         if(!lookup.complete){
-            TextView loading=label("Identificando outras opções…",12,0xffa89bbb,false);
+            TextView loading=label(lookup.errorStatus==429?"Aguardando limite de consulta…":"Identificando outras fontes…",12,0xffa89bbb,false);
             loading.setPadding(0,dp(6),0,dp(4));inlineVariantRows.addView(loading);return;
         }
-        if(lookup.anchor==null||lookup.rows==null)return;
-        boolean quality=trackPanelType==TRACKS_QUALITY;
+        if(lookup.anchor==null||lookup.rows==null){
+            inlineVariantRows.addView(label(NativeVodMenu.lookupFailure(lookup.errorStatus),tv?15:13,0xffcfcae5,false));
+            if(NativeVodMenu.lookupRetryable(lookup.errorStatus)){
+                Button retry=inlineVariantButton("Consultar novamente","Consultar versões novamente",false,()->{
+                    if(!inlineVariantCurrent(lookup))return;
+                    if(SystemClock.elapsedRealtime()<lookup.retryNotBefore){
+                        Toast.makeText(this,"Aguarde o limite temporário da consulta.",Toast.LENGTH_SHORT).show();return;
+                    }
+                    cancelVariantLookup();startInlineVariantLookup();updateInlineVariantRows(inlineVariantLookup);
+                });
+                inlineVariantRows.addView(retry,new LinearLayout.LayoutParams(-1,-2));inlineVariantButtons.add(retry);
+            }
+            return;
+        }
         String currentRef=NativeApi.vodRef(lookup.holder.session,lookup.previous);
+        String currentTitle=NativeVodMenu.alternateLabel(quality,lookup.anchor.optString("variant_audio"),lookup.anchor.optString("variant_subtitles"),
+            lookup.anchor.optString("variant_quality"),lookup.anchor.optString("name"));
+        TextView selected=label(currentTitle+" · Fonte atual ✓",tv?15:13,0xffe1c7ff,true);
+        selected.setContentDescription("Versão atual: "+currentTitle);inlineVariantRows.addView(selected,new LinearLayout.LayoutParams(-1,-2));
         java.util.Map<String,Integer> labels=new java.util.HashMap<>();
+        int alternatives=0;
         for(int i=0;i<lookup.rows.length();i++){
             JSONObject row=lookup.rows.optJSONObject(i);
             if(row==null||currentRef.equals(NativeApi.vodRef(lookup.holder.session,row)))continue;
-            String edition=NativeVodMenu.languageEdition(row.optString("variant_audio"),row.optString("variant_subtitles"),row.optString("variant_quality"));
-            String q=NativeVodMenu.catalogQuality(row.optString("variant_quality"),row.optString("name"));
-            String title=quality?q:edition;
-            if(quality&&!q.isEmpty()){
-                String language=NativeVodMenu.languageEdition(row.optString("variant_audio"),row.optString("variant_subtitles"),"");
-                if(!language.isEmpty())title+=" · "+language;
-            }
-            if(title.isEmpty())continue;
-            if(inlineVariantButtons.isEmpty()){
-                TextView heading=label(quality?"Qualidade informada pela lista":"Outras edições da lista",tv?15:12,0xffc1a8ed,true);
-                heading.setPadding(0,dp(8),0,dp(4));inlineVariantRows.addView(heading);
-            }
+            String title=NativeVodMenu.alternateLabel(quality,row.optString("variant_audio"),row.optString("variant_subtitles"),
+                row.optString("variant_quality"),row.optString("name"));
             int count=labels.containsKey(title)?labels.get(title)+1:1;labels.put(title,count);
-            if(count>1)title+=" · "+count;
+            if(count>1)title+=" · Fonte "+count;
             Button b=inlineVariantButton(title,"Versão: "+title,false,()->{
                 if(inlineVariantCurrent(lookup))confirmVodVariant(lookup.holder,lookup.previous,lookup.anchor,row);
             });
-            inlineVariantRows.addView(b,new LinearLayout.LayoutParams(-1,-2));inlineVariantButtons.add(b);
+            inlineVariantRows.addView(b,new LinearLayout.LayoutParams(-1,-2));inlineVariantButtons.add(b);alternatives++;
         }
+        if(alternatives==0)inlineVariantRows.addView(label("Nenhuma outra fonte autorizada foi encontrada nesta lista.",tv?15:13,0xffcfcae5,false));
     }
     private void registerTrackButton(Button button){
         enableTrackRowFocus(button);
@@ -1621,7 +1657,7 @@ public final class NativePlayerActivity extends Activity {
     private Button addVodVariantSection(LinearLayout rows,int type){
         if(variantMenuHolder==null||liveHolder!=variantMenuHolder||liveHolder.revoked||
                 liveHolder.current()!=variantMenuPrevious||variantMenuGeneration!=episodeGeneration||variantMenuCandidate==null)return null;
-        String warning=variantRecommendation==NativeVodVariantSwitch.Resume.CONFIRM?
+        String warning=failed?"A fonte anterior não está disponível. A nova versão será aberta do início.":variantRecommendation==NativeVodVariantSwitch.Resume.CONFIRM?
             "Os tempos podem variar entre edições.":"Esta edição tem duração diferente.";
         rows.addView(label(warning,14,0xffcfcae5,false));
         Button restart=inlineVariantButton("Do início","Versão: Do início",false,()->chooseVodVariant(NativeVodVariantSwitch.Resume.RESTART));
@@ -1643,7 +1679,7 @@ public final class NativePlayerActivity extends Activity {
         if(player==null||variantPending())return;
         NativeVodVariantSwitch.Source old=NativeApi.vodSource(holder.session,anchor),next=NativeApi.vodSource(holder.session,target);
         if(!old.sameWork(next)||old.sameSource(next))return;
-        NativeVodVariantSwitch.Resume recommendation=NativeVodVariantSwitch.recommendation(old,next,player.getDuration());
+        NativeVodVariantSwitch.Resume recommendation=failed?NativeVodVariantSwitch.Resume.RESTART:NativeVodVariantSwitch.recommendation(old,next,player.getDuration());
         if(recommendation==NativeVodVariantSwitch.Resume.SAME_POSITION){
             beginVodVariant(holder,previous,target,old,next,recommendation);return;
         }
@@ -1655,25 +1691,27 @@ public final class NativePlayerActivity extends Activity {
             NativeVodVariantSwitch.Source old,NativeVodVariantSwitch.Source target,NativeVodVariantSwitch.Resume choice){
         if(live||player==null||trackSelector==null||liveHolder!=holder||holder.revoked||holder.current()!=previous
                 ||vodReloading||episodeSwitchPending||variantPending())return;
+        if(vodRejected||SystemClock.elapsedRealtime()<vodRetryNotBefore){Toast.makeText(this,"Confirme o acesso ou aguarde o limite da fonte antes de trocar.",Toast.LENGTH_LONG).show();return;}
         final VariantChange change;
         try{
             NativeVodVariantSwitch tx=new NativeVodVariantSwitch(++variantTicket,old,target,choice,variantCheckpoint());
-            change=new VariantChange(holder,previous,candidate,tx,trackSelector.getParameters());
+            change=new VariantChange(holder,previous,candidate,tx,trackSelector.getParameters(),!failed&&(openingShown||player.getPlaybackState()==Player.STATE_READY));
         }catch(IllegalArgumentException e){return;}
         variantChange=change;closeTrackPanel(true);refreshEpisodeActions();
         Toast.makeText(this,"Preparando versão…",Toast.LENGTH_SHORT).show();
         io.submit(()->{
             try{
-                String url=holder.api.authorize(holder.session,candidate);
+                String url=holder.api.authorizeFreshVod(holder.session,candidate);
                 handler.post(()->{
                     if(!variantCurrent(change)||change.tx.phase()!=NativeVodVariantSwitch.Phase.AUTHORIZING)return;
                     if(!NativeMediaPolicy.https(url)){failVodVariant(change,403);return;}
                     publishProgress();
                     if(!change.tx.authorized(change.tx.ticket,change.tx.target,variantCheckpoint()))return;
                     progressSwitching=true;episodeGeneration++;change.candidateUrl=url;
+                    if(errorCard!=null)errorCard.setVisibility(View.GONE);
                     prepareVodVariant(change,false);
                 });
-            }catch(Exception e){handler.post(()->{if(variantCurrent(change))failVodVariant(change,httpStatus(e));});}
+            }catch(Exception e){handler.post(()->{if(variantCurrent(change))failVodVariant(change,httpStatus(e),explicitRetryAfterMs(e));});}
         });
         handler.postDelayed(()->{if(variantCurrent(change)&&change.tx.phase()==NativeVodVariantSwitch.Phase.AUTHORIZING)failVodVariant(change,0);},15000);
     }
@@ -1739,6 +1777,7 @@ public final class NativePlayerActivity extends Activity {
         lastSentPosition=-1;lastSentDuration=0;lastSentAt=0;
         vodRetryUsed=false;vodRejected=false;vodTerminalDetail="";vodTerminalHttp=0;
         failed=false;progressSwitching=false;variantChange=null;
+        if(errorCard!=null)errorCard.setVisibility(View.GONE);
         player.setPlaybackSpeed(change.tx.checkpoint().speed);
         player.setPlayWhenReady(foreground&&change.tx.checkpoint().play);
         refreshHeader();refreshVodButtons();refreshTrackButtons();refreshEpisodeActions();showOsd();
@@ -1747,33 +1786,41 @@ public final class NativePlayerActivity extends Activity {
         publishProgress();
         Toast.makeText(this,rollback?"A versão anterior foi restaurada.":"Versão selecionada.",Toast.LENGTH_SHORT).show();
     }
-    private void failVodVariant(VariantChange change,int status){
+    private void failVodVariant(VariantChange change,int status){failVodVariant(change,status,0);}
+    private void failVodVariant(VariantChange change,int status,long explicitWait){
         if(!variantCurrent(change))return;
+        long wait=status==429&&explicitWait<=0?30000L:Math.max(0L,explicitWait);
+        if(wait>0&&(status==429||NativeRecoveryPolicy.chooseVodAlternative(status))){
+            vodRetryNotBefore=Math.max(vodRetryNotBefore,SystemClock.elapsedRealtime()+wait);
+            handler.postDelayed(this::refreshVodAlternativesAction,wait);
+        }
         NativeVodVariantSwitch.Phase phase=change.tx.phase();
         NativeVodVariantSwitch.Source actual=phase==NativeVodVariantSwitch.Phase.ROLLBACK_AUTHORIZING||
             phase==NativeVodVariantSwitch.Phase.ROLLBACK_PREPARING?change.tx.old:change.tx.target;
         if(!change.tx.failed(change.tx.ticket,actual))return;
         if(change.tx.phase()==NativeVodVariantSwitch.Phase.REJECTED&&status!=401&&status!=409){
             variantChange=null;refreshEpisodeActions();
-            Toast.makeText(this,"Versão indisponível; mantendo a fonte atual.",Toast.LENGTH_LONG).show();return;
+            Toast.makeText(this,change.oldWasPlayable?"Versão indisponível; mantendo a fonte atual.":"A versão escolhida também está indisponível.",Toast.LENGTH_LONG).show();return;
         }
-        if(change.tx.phase()==NativeVodVariantSwitch.Phase.ROLLBACK_AUTHORIZING&&status!=409){
+        if(change.tx.phase()==NativeVodVariantSwitch.Phase.ROLLBACK_AUTHORIZING&&status!=409&&change.oldWasPlayable&&status!=429&&wait<=0){
             rollbackVodVariant(change);return;
         }
         // An access denial/revision conflict cannot silently reuse an old URL.
         authorizedUrl.remove(change.holder.index);authorizedAt.remove(change.holder.index);
         if(!progressSwitching)publishProgress();
+        NativeVodVariantSwitch.Checkpoint checkpoint=change.tx.checkpoint();
+        saved=checkpoint.positionMs;lastDuration=Math.max(0,checkpoint.durationMs);resumePlay=checkpoint.play;variantRestoreOnResume=true;
         variantChange=null;
-        progressSwitching=true;player.stop();
-        terminalVod("Não foi possível confirmar a versão anterior. Volte ao catálogo para atualizar.",status,0);
+        progressSwitching=true;player.stop();player.clearMediaItems();
+        terminalVod(change.oldWasPlayable?"Não foi possível confirmar a versão anterior. Volte ao catálogo para atualizar.":"A versão selecionada não conseguiu iniciar. Escolha outra fonte ou volte ao catálogo.",status,wait);
     }
     private void rollbackVodVariant(VariantChange change){
         if(!variantCurrent(change)||change.tx.phase()!=NativeVodVariantSwitch.Phase.ROLLBACK_AUTHORIZING)return;
+        if(!change.oldWasPlayable){failVodVariant(change,0);return;}
         player.stop();
         io.submit(()->{
             try{
-                JSONObject ref=new JSONObject(change.previous.toString());ref.remove("token");ref.remove("item_token");
-                String url=change.holder.api.authorize(change.holder.session,ref);
+                String url=change.holder.api.authorizeFreshVod(change.holder.session,change.previous);
                 handler.post(()->{
                     if(!variantCurrent(change)||!change.tx.rollbackAuthorized(change.tx.ticket,change.tx.old))return;
                     change.rollbackUrl=url;prepareVodVariant(change,true);
@@ -2162,8 +2209,9 @@ public final class NativePlayerActivity extends Activity {
         engineEpoch++;final int reloadMark=++zapGeneration;recovering=false;failed=false;
         if(errorCard!=null)errorCard.setVisibility(View.GONE);
         final long position=live?0:Math.max(0,player.getMediaItemCount()==0?saved:player.getCurrentPosition());
+        final boolean requestedPlay=live|| (variantRestoreOnResume?resumePlay:player.getPlayWhenReady());
         if(liveHolder==null||liveHolder.current()==null||fixtureMedia!=null){
-            player.prepare();player.play();showOsd();return;
+            player.prepare();player.setPlayWhenReady(live||requestedPlay);showOsd();return;
         }
         final NativeLiveSession.Holder holder=liveHolder;
         final JSONObject item=holder.current();
@@ -2174,13 +2222,13 @@ public final class NativePlayerActivity extends Activity {
         Toast.makeText(this,"Recarregando transmissão…",Toast.LENGTH_SHORT).show();
         io.submit(()->{
             try{
-                NativeApi.LiveGrant grant=holder.api.authorizeInitial(holder.session,source,live?liveOutput:"auto");String url=grant.url;
+                NativeApi.LiveGrant grant=live?holder.api.authorizeInitial(holder.session,source,liveOutput):new NativeApi.LiveGrant(holder.api.authorizeFreshVod(holder.session,source),"auto",false);String url=grant.url;
                 handler.post(()->{
                     if(isFinishing()||player==null||liveHolder!=holder||holder.index!=index||holder.revoked||reloadMark!=zapGeneration||episodeMark!=episodeGeneration||(!live&&holder.current()!=item))return;
                     vodReloading=false;liveOutput=grant.output;if(grant.originalFallback)Toast.makeText(this,"Usando o formato original deste canal.",Toast.LENGTH_SHORT).show();
                     cacheAuthorized(index,url);
                     if(live)beginLiveSource(url,liveOutput,false);
-                    else{telemetry.reset(SystemClock.elapsedRealtime(),"ExoPlayer","VOD");player.setMediaItem(vodMediaItem(url,source,null));if(position>0)player.seekTo(position);player.prepare();player.setPlayWhenReady(variantRestoreOnResume?foreground&&resumePlay:true);variantRestoreOnResume=false;}
+                    else{telemetry.reset(SystemClock.elapsedRealtime(),"ExoPlayer","VOD");player.setMediaItem(vodMediaItem(url,source,null));if(position>0)player.seekTo(position);player.prepare();player.setPlayWhenReady(foreground&&requestedPlay);variantRestoreOnResume=false;}
                     showOsd();refreshProgram();
                 });
             }catch(Exception e){
@@ -2191,7 +2239,7 @@ public final class NativePlayerActivity extends Activity {
                     if(live){if(issue!=null)terminalLive(issue.detail,issue.status,0);else terminalLive("Autorização · "+NativeRecoveryPolicy.liveFailureText(status,"GRANT_FAILED"),status,explicitRetryAfterMs(e));}
                     else{boolean revision=e instanceof NativeApi.ApiError&&((NativeApi.ApiError)e).revisionConflict();
                         // Never prepare the old media item after rejected authorization.
-                        terminalVod(revision?"A lista mudou. Volte ao catálogo para atualizar antes de assistir.":status>0?"Autorização da lista · "+NativeRecoveryPolicy.vodHttpMessage(status):"Não foi possível confirmar a autorização da lista.",status,retryAfterMs(e));}
+                        terminalVod(revision?"A lista mudou. Volte ao catálogo para atualizar antes de assistir.":status>0?"Autorização da lista · "+NativeRecoveryPolicy.vodHttpMessage(status):"Não foi possível confirmar a autorização da lista.",revision?409:status,status==429?retryAfterMs(e):explicitRetryAfterMs(e));}
                 });
             }
         });
@@ -2877,11 +2925,15 @@ public final class NativePlayerActivity extends Activity {
     }
     private void terminalVod(String detail,int status,long delay){
         vodReloading=false;failed=true;vodTerminalDetail=detail;vodTerminalHttp=status;vodRejected=status==401||status==403||status==406||status==409;
-        if(status==429)vodRetryNotBefore=SystemClock.elapsedRealtime()+delay;
+        if(status==429||delay>0&&NativeRecoveryPolicy.chooseVodAlternative(status)){
+            vodRetryNotBefore=SystemClock.elapsedRealtime()+Math.max(0L,delay);
+            handler.postDelayed(this::refreshVodAlternativesAction,Math.max(0L,delay));
+        }
         if(loadingChip!=null)loadingChip.setVisibility(View.GONE);
         if(playerPresence!=null)playerPresence.stop();
         if(errorDetail!=null)errorDetail.setText(detail);
         if(errorCard!=null)errorCard.setVisibility(View.VISIBLE);
+        if(!live){if(vodRejected)cancelVariantLookup();else if(NativeRecoveryPolicy.chooseVodAlternative(status))startInlineVariantLookup();refreshVodAlternativesAction();}
         showOsd();if(tv&&retryButton!=null)retryButton.requestFocus();
     }
     private static final class LiveGrantIssue {
@@ -3005,7 +3057,7 @@ public final class NativePlayerActivity extends Activity {
                 if(alternate!=null||recovering||vodReloading)return;
                 if(variantPending()){
                     if(variantChange.tx.phase()!=NativeVodVariantSwitch.Phase.AUTHORIZING){
-                        if(variantMediaMatches(variantChange,variantChange.mediaId()))failVodVariant(variantChange,httpStatus(error));
+                        if(variantMediaMatches(variantChange,variantChange.mediaId()))failVodVariant(variantChange,httpStatus(error),explicitRetryAfterMs(error));
                         return;
                     }
                     variantChange=null;refreshEpisodeActions();
@@ -3019,11 +3071,11 @@ public final class NativePlayerActivity extends Activity {
                     int status=httpStatus(error);
                     android.util.Log.w("WhoVisionPlayback","stage=media http="+status+" code="+error.getErrorCodeName());
                     if(!live&&fixtureMedia==null&&liveHolder!=null&&!liveHolder.revoked
-                            &&NativeRecoveryPolicy.retryVodHttp(status,vodRetryUsed)){
+                            &&NativeRecoveryPolicy.retryVodHttp(status,vodRetryUsed,explicitRetryAfterMs(error))){
                         vodRetryUsed=true;reload(true);return;
                     }
                     terminalVod(status>0?"Etapa: reprodução · "+NativeRecoveryPolicy.vodHttpMessage(status):
-                        "Etapa: reprodução · "+error.getErrorCodeName()+". Não foi possível abrir esta fonte.",status,retryAfterMs(error));
+                        "Etapa: reprodução · "+error.getErrorCodeName()+". Não foi possível abrir esta fonte.",status,status==429?retryAfterMs(error):explicitRetryAfterMs(error));
                 }
             }
             @Override public void onPlaybackStateChanged(int state) {

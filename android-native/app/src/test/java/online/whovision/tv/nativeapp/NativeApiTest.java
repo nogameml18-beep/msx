@@ -370,4 +370,44 @@ public class NativeApiTest {
         try{unrelated.vod(session,"series","","","",0);fail("unrelated 503 fallback");}
         catch(NativeApi.ApiError error){assertEquals("temporary",error.state);}
     }
+    @Test public void freshVodRetryReResolvesExactXtreamRawReference()throws Exception{
+        NativeApi.Session session=new NativeApi.Session(TOKEN,status("xtream"));
+        JSONObject row=NativeApi.json("kind","movie","category","7","id","42","token","expired-token","item_token","old-grant");
+        final int[] calls={0};
+        NativeApi api=new NativeApi((path,b,bearer)->{
+            assertEquals(session.revision,b.optString("version"));assertEquals(TOKEN,b.optString("token"));
+            if(calls[0]++==0){assertTrue(path.endsWith("/resolve"));assertEquals("42",b.optString("id"));
+                assertEquals("7",b.optString("category"));assertEquals("movie",b.optString("kind"));return NativeApi.json("token","fresh-grant");}
+            assertTrue(path.endsWith("/play"));assertEquals("fresh-grant",b.optString("item_token"));
+            assertFalse(b.optBoolean("relay_hls"));assertFalse(b.optBoolean("tv_relay"));
+            return NativeApi.json("url","https://fixture.invalid/movie.mp4");
+        });
+        assertEquals("https://fixture.invalid/movie.mp4",api.authorizeFreshVod(session,row));assertEquals(2,calls[0]);
+        assertEquals("expired-token",row.optString("token"));
+        final int[] refused={0};
+        NativeApi denied=new NativeApi((path,b,bearer)->{refused[0]++;throw new NativeApi.ApiError(409,"revision_conflict");});
+        try{denied.authorizeFreshVod(session,row);fail("Stale revision bypassed");}catch(NativeApi.ApiError expected){assertEquals(409,expected.status);}
+        assertEquals(1,refused[0]);
+    }
+    @Test public void variantResultRetainsUnlabeledVerifiedSourcesAndExcludesForeignOrRestrictedRows()throws Exception{
+        NativeApi.Session session=new NativeApi.Session(TOKEN,status("m3u"));
+        String work="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            foreign="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        JSONObject anchor=NativeApi.json("kind","movie","seq",91,"work_key",work);
+        JSONObject alternate=NativeApi.json("kind","movie","seq",92,"work_key",work);
+        NativeApi api=new NativeApi((path,body,bearer)->{
+            assertTrue(path.endsWith("/vod-variants"));assertEquals(91,body.optInt("seq"));
+            assertTrue(body.optBoolean("parental_filter"));
+            JSONArray rows=new JSONArray().put(anchor).put(alternate)
+                .put(NativeApi.json("kind","movie","seq",93,"work_key",foreign))
+                .put(NativeApi.json("kind","movie","seq",94,"work_key",work,"adult",true));
+            return NativeApi.json("vod_groups",true,"version",session.revision,"work_key",work,"anchor",anchor,"items",rows,"next",JSONObject.NULL);
+        });
+        JSONObject result=api.vodVariants(session,anchor);
+        JSONArray rows=result.getJSONArray("items");assertEquals(2,rows.length());
+        JSONObject actual=rows.getJSONObject(1);
+        assertEquals(92,actual.optInt("seq"));assertTrue(NativeVodGroups.grouped(actual));
+        assertEquals(2,actual.optInt("variants_count"));assertFalse(actual.has("variant_audio"));
+        assertTrue(NativeVodGroups.grouped(result.getJSONObject("anchor")));
+    }
 }

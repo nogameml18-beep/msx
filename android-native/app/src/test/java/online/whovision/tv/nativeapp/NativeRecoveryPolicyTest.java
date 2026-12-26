@@ -67,4 +67,11 @@ public class NativeRecoveryPolicyTest {
     assertTrue(NativeRecoveryPolicy.liveFailureText(429,"RATE_LIMITED").startsWith("HTTP 429"));
     assertFalse(NativeRecoveryPolicy.liveFailureText(0,"https://fixture.invalid/secret").contains("secret"));
  }
+ @Test public void vodRetryAfterAndAlternativeDoNotBypassAccessDenial(){
+    assertTrue(NativeRecoveryPolicy.retryVodHttp(502,false,0));
+    assertFalse(NativeRecoveryPolicy.retryVodHttp(502,false,30000));
+    assertFalse(NativeRecoveryPolicy.retryVodHttp(429,false,0));
+    assertTrue(NativeRecoveryPolicy.chooseVodAlternative(502));
+    for(int denied:new int[]{401,403,406,409,429})assertFalse(NativeRecoveryPolicy.chooseVodAlternative(denied));
+ }
 }
