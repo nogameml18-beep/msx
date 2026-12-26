@@ -1959,10 +1959,19 @@ class CatalogJobs:
         reusable=db.execute('PRAGMA freelist_count').fetchone()[0]
         return max(0,pages-reusable)*page_size
 
+    @staticmethod
+    def _storage_reserve(total):
+        # Shared Railway volume contains license/profile DB, artwork and WALs.
+        # Reserve 10% (up to 512 MiB) before starting each staging transaction;
+        # retain the existing 64 MiB floor for local installations.
+        if not os.getenv('RAILWAY_SERVICE_ID'):return MIN_FREE_BYTES
+        return max(MIN_FREE_BYTES,min(512*1024*1024,total//10))
+
     def check_space(self, *, db=None):
-        _,budget,used,free=self._catalog_storage_sample(db)
-        if free<MIN_FREE_BYTES:
-            log_limit('volume_free_bytes',free,MIN_FREE_BYTES,'bytes',stage='storage',minimum=True)
+        total,budget,used,free=self._catalog_storage_sample(db)
+        reserve=self._storage_reserve(total)
+        if free<reserve:
+            log_limit('volume_free_bytes',free,reserve,'bytes',stage='storage',minimum=True)
             raise CatalogStoragePressure('volume_reserve')
         if budget and used>=budget:
             log_limit('catalog_disk_bytes',used,budget,'bytes',stage='storage')
@@ -1974,7 +1983,7 @@ class CatalogJobs:
             total,budget,used,free=self._catalog_storage_sample(db)
         except (OSError,sqlite3.Error):
             return False
-        if free<MIN_FREE_BYTES or (budget and used>=budget):
+        if free<self._storage_reserve(total) or (budget and used>=budget):
             return False
         if previous is None:
             # An older deployment could leave a terminal 400 MB failure
@@ -1987,7 +1996,7 @@ class CatalogJobs:
         # filesystem. Treat free-space growth as proof only when the old
         # sample actually breached the physical reserve.
         return (total-old_total>=margin or budget-old_budget>=margin
-                or (old_free<MIN_FREE_BYTES and free-old_free>=margin)
+                or (old_free<self._storage_reserve(old_total) and free-old_free>=margin)
                 or old_used-used>=margin)
 
     def _prune_unreachable_xtream_snapshots(self, limit=8):
@@ -2977,7 +2986,7 @@ class CatalogJobs:
                 ready(db,count)
             try:
                 self.store.clone_published(donor['owner'],donor['revision'],owner,revision,
-                    stage_guard=lambda db:self._require_running_import(db,job),progress=lambda _:self.check_space(),
+                    stage_guard=lambda db:self._require_storage_stage(db,job),progress=lambda _:self.check_space(),
                     before_publish=lambda db:self._attach_activation(db,job),publish_hook=publish)
             except CatalogReuseUnavailable:return False
         else:
@@ -3038,6 +3047,10 @@ class CatalogJobs:
                            "(SELECT b.job FROM catalog_import_bootstrap b JOIN import_jobs j ON j.id=b.job "
                            "WHERE j.state NOT IN ('queued','running') AND j.updated<? LIMIT 64)",(cutoff,))
         except (sqlite3.Error,OSError):pass  # advisory state retains time/authorization gates
+
+    def _require_storage_stage(self,db,job):
+        self._require_running_import(db,job)
+        self.check_space(db=db)
 
     def _require_running_import(self,db,job):
         if self._removed_owner(db,job['owner']):
@@ -3611,7 +3624,7 @@ class CatalogJobs:
                         failed_stage=(job['owner'],revision)
                         result=self.store.import_stream(job['owner'],observed,scope=scope,publish_hook=publish_local,
                             source_url=actual,before_validate=lambda:report('validating'),detail_progress=progress,
-                            revision=revision,stage_guard=lambda db:self._require_running_import(db,job),
+                            revision=revision,stage_guard=lambda db:self._require_storage_stage(db,job),
                             before_publish=lambda db:self._attach_activation(db,job),
                             preview=lambda item:False if adult_metadata(item[-1]) else preview(item[1],item[-1].get('series_title') or item[3],item[2],item[5]),
                             epg_sources=guide_sources.extend,timings=import_timings)

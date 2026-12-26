@@ -58,6 +58,19 @@ class StoragePressureTests(unittest.TestCase):
             db.execute('UPDATE catalog_storage_backoff SET not_before=0 WHERE job=?',(job,))
             db.execute('UPDATE catalog_import_retry SET not_before=0 WHERE job=?',(job,))
 
+    def test_hosted_shared_volume_reserve_stops_staging_before_exhaustion(self):
+        revision=self.publish()
+        total=5_000_000_000
+        with patch.dict('os.environ',{'RAILWAY_SERVICE_ID':'fixture'}), \
+             patch.object(self.jobs,'_catalog_storage_sample',return_value=(total,4_000_000_000,1_000_000_000,200_000_000)):
+            with self.assertRaises(CatalogStoragePressure):self.jobs.check_space()
+            job=self.jobs.enqueue('owner','https://lists.example/new.m3u')
+            before=list(self.calls)
+            self.assertTrue(self.jobs.process_one())
+            self.assertEqual(self.calls,before)
+        self.assertEqual(self.jobs.store.playback_url('owner',revision,1),'https://lists.example/live/1.ts')
+        self.assertEqual(catalog_sync(self.jobs,'owner')['fallback_revision'],revision)
+
     def test_real_sqlite_full_during_publication_preserves_old_index(self):
         revision=self.publish()
         error=sqlite_full(self.root)
@@ -158,8 +171,10 @@ class StoragePressureTests(unittest.TestCase):
             db.execute("INSERT INTO profile_data_fixture VALUES ('retained')")
         marker_file=self.root/'other-worker.tmp'
         marker_file.write_bytes(b'untouched')
-        def check_space():
-            if space_checks[0]>=8:
+        def check_space(*,db=None):
+            # New pre-write guard supplies transaction context; inject after
+            # the equivalent number of staging batches, not at the first guard.
+            if space_checks[0]>=16:
                 raise OSError(errno.ENOSPC,'simulated full volume')
             space_checks[0]+=1
         space_checks=[0]
