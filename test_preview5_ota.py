@@ -97,6 +97,17 @@ class Preview5OtaTests(unittest.TestCase):
         with server.connect() as db:db.execute("UPDATE devices SET blocked=1 WHERE code=?",(self.code,))
         self.assertEqual(self.offer()[0],403);self.assertEqual(self.download()[0],403)
 
+    def test_revoke_or_wrong_platform_blocks_old_session_and_duplicate_json(self):
+        with server.connect() as db:db.execute("UPDATE devices SET platform='msx' WHERE code=?",(self.code,))
+        self.assertEqual(self.offer()[0],403);self.assertEqual(self.download()[0],403)
+        with server.connect() as db:
+            db.execute("UPDATE devices SET platform='android_mobile' WHERE code=?",(self.code,))
+        message=json.dumps(dict(token=self.token,packageName=ota.PACKAGE,installedVersionCode=36,signerSha256=self.signer))
+        duplicate=message[:-1]+',"installedVersionCode":35}'
+        self.assertEqual(self.request('POST',ota.VERSION_PATH,duplicate,{'Content-Type':'application/json'})[0],400)
+        with server.connect() as db:db.execute('UPDATE devices SET tokenhash=? WHERE code=?',(server.digest('z'*43),self.code))
+        self.assertEqual(self.offer()[0],401);self.assertEqual(self.download()[0],401)
+
     def test_expiry_archive_financial_and_subdevice_own_allowlist(self):
         with server.connect() as db:
             row=db.execute('SELECT force_logout_at FROM devices WHERE code=?',(self.code,)).fetchone()

@@ -9,6 +9,8 @@ on:
       - 'credits_page.py'
       - 'test_monthly_day_credits.py'
       - 'server.py'
+      - 'preview5_ota.py'
+      - 'test_preview5_ota.py'
       - 'catalog*.py'
       - 'provider*.py'
       - 'artwork_thumbs.py'
@@ -46,7 +48,7 @@ jobs:
       - name: Run import, security, login, and encoding regression suites
         run: |
           set -e
-          for suite in test_docker_runtime test_provider_http406_profiles test_catalog_import_urgente test_catalog_import_urgente2 test_urgente_login test_epg_fetch_urgente test_login_406_ux test_catalog_stream_encoding test_m3u_file_upload test_m3u_native_url test_m3u_live_pipeline test_catalog_budget_recovery test_admin_catalog_retry test_catalog_playlist_tombstones test_credits test_monthly_only test_monthly_day_credits test_panel_list_credentials test_android_single_identity test_admin_multiplatform; do
+          for suite in test_docker_runtime test_provider_http406_profiles test_catalog_import_urgente test_catalog_import_urgente2 test_urgente_login test_epg_fetch_urgente test_login_406_ux test_catalog_stream_encoding test_m3u_file_upload test_m3u_native_url test_m3u_live_pipeline test_catalog_budget_recovery test_admin_catalog_retry test_catalog_playlist_tombstones test_credits test_monthly_only test_monthly_day_credits test_panel_list_credentials test_android_single_identity test_admin_multiplatform test_preview5_ota test_android_native_ota test_android_ota; do
             python -m unittest -v "$suite"
           done
   runtime:
