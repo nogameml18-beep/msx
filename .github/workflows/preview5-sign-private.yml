@@ -9,37 +9,37 @@ on:
         description: "Successful Android native preview workflow run ID"
         required: true
         type: string
-        default: '51907592363'
+        default: '51915223350'
       ui_run:
         description: "Successful Android native emulator UI workflow run ID"
         required: true
         type: string
-        default: '51907592334'
+        default: '51915223281'
       artifact_id:
         description: "Android native preview artifact ID"
         required: true
         type: string
-        default: '17896253141'
+        default: '17899039233'
       tested_commit:
         description: "Exact tested commit SHA (40 lowercase hex characters)"
         required: true
         type: string
-        default: 'ab425676ba15dfdb86536d1c3e805b1d4a93160e'
+        default: 'f03224e9e9b515ccd3c82ac049c5461ca006ec8d'
       apk_sha256:
         description: "SHA-256 of the original CI debug APK, before signing"
         required: true
         type: string
-        default: '46c7ca68e6eb29c7c2cf1296d3eb9081cfae4f9392d21b923b7c9518889247e4'
+        default: '9818b36d3f31894043eade0d4ab747f3049a5b4d42901fc3b7e20a38eaee2b85'
       version_code:
         description: "Expected preview5 versionCode (greater than 32)"
         required: true
         type: string
-        default: '40'
+        default: '41'
       recipient_cert_b64:
         description: "One-time public X.509 encryption certificate, base64 DER"
         required: true
         type: string
-        default: 'MIIEPTCCAqWgAwIBAgIUE6NhiRLzY+h0RXSFXq/4y3+dBnowDQYJKoZIhvcNAQELBQAwLjEsMCoGA1UEAwwjV2hvVmlzaW9uIDIuMC4yNyBvbmUtdGltZSByZWNpcGllbnQwHhcNMjYxMjI2MDY1NjAyWhcNMjYxMjI3MDY1NjAyWjAuMSwwKgYDVQQDDCNXaG9WaXNpb24gMi4wLjI3IG9uZS10aW1lIHJlY2lwaWVudDCCAaIwDQYJKoZIhvcNAQEBBQADggGPADCCAYoCggGBAJvb6ziQM/w2YFWn/wNbVZgrlxYzxPJR3gCadnepkwSIafmtIj6iB1pvHkw1PmraE/l5Yxo8tnL7d4ov58hzSyElpQrT9qutjI0uP7maj9L4qvVl0ZzeEbdNiadu8FE1I2G+L08rOLYASyh8qdqDUQLTcOlKCTf1atatpo9HHNUbSLsN/H+X9vT2glYpd2ZN2ynKoTyynNzXzNf9zLPejGsTcF0kko9koKaiO+ITiel7iAblWbpMBScX+ZfI5eDjjATBs8inbZDraHxgsmBafcPZxaiTm+5Liy8s9spdvPasA8+THS3tOdI4snJ/4x0ZLuOBFkbHvyOWK+K1rp0HWbwsZ3jSszfm3rvFJiRZcBkdGf1EnQkuDH695QJBHW+NENABwCRPf871soLxVqqj083DdkV4xOJHrmeokWgenV1l/BiZYyyC4B/hBIOjSEcxse8xWXI7Zj8+Z9HiqnaNH7txmaTQCKfx8m9SWKiZdn3ksXB+UsrLUUpGEyxBv7+ILwIDAQABo1MwUTAdBgNVHQ4EFgQU0yZ0lHwXJ6u3CFBAr/DazZH0Ca4wHwYDVR0jBBgwFoAU0yZ0lHwXJ6u3CFBAr/DazZH0Ca4wDwYDVR0TAQH/BAUwAwEB/zANBgkqhkiG9w0BAQsFAAOCAYEAcspRFQv/LhakVhbCpZLnvuf547I20F8/Gub2tt1tX3LG7WbkXiBInPdrQ/yZ0/4cce1PEv7elEGutAcqPflE8CsG0LT111HVQbFgZL+ltTgfRYJ9n6KFFu9Oz/6g6uTHMv+LwiNJ3oRzZwR5zNLmAlnvS/2oosB2zdbIlgAbuH1Pwg+wPq4aMNOaAvvYjZ8cSPohefj5Oia9fMJEh9prUbafdnOnlVbKt8zMnBQYAvxVgTmF99Zhhypn+uUwK4E6MJa9LVl3haONepMAVbQHwmdpnuQRmbvPhXpcLObk0MIk7w4lctHknKXgqdDlI/yeS6Bs62INCWTqy1lKsnguA90pzu0LOODvI9NdDEX8tOl2guV4u4YC2+7mhVEJcMWxrIz4zIvUFDUUzyIGKoK5MwYolkLkcq/l86GoQneSY5BRPBmeMmdmLLPaE9JQ74pOCyH+8yYNevbWXByQasl6TJEk1dTb6zZ2wrk6jJttKHEhIDwpu/y2pKeU91GnZfVy'
+        default: 'MIIEPTCCAqWgAwIBAgIUIkFwZLLd1G8YiMjUQeEicQCNOrgwDQYJKoZIhvcNAQELBQAwLjEsMCoGA1UEAwwjV2hvVmlzaW9uIDIuMC4yOCBvbmUtdGltZSByZWNpcGllbnQwHhcNMjYxMjI2MTAxNDQ0WhcNMjYxMjI4MTAxNDQ0WjAuMSwwKgYDVQQDDCNXaG9WaXNpb24gMi4wLjI4IG9uZS10aW1lIHJlY2lwaWVudDCCAaIwDQYJKoZIhvcNAQEBBQADggGPADCCAYoCggGBANXv8NXyXhMd5MyBQEoXUeFfT5xd/Ij4nAip/+KFBQ6XYrI9YXGzOZzj/gttO91qx8XdfzGOWz3v1JA0MEFvhk75Nr/iTmLN1OFg3ec5XDpJXULax0sg4Tv9Mbao5Yz/4+VHWLDZgyKq6t6ErHfmJUglUsHBRXVIuHS/VHEHjTG51zbOUvyckT3T0ScF+mSEifosya46DHupEoIkW026U5Ct3KDFpJVQA/AWhAqvtWsr3p3TLC7HEdeODCWmRZQgIxuMulnvM4CDa1BCqZgRmvy4reSBfcxpslKrVygH6E7IabSKA+3kqkp04t0YMTmWPWOBulWe7Se6+CZCyfH7KHk24ZNdy2C6TSfkPbbm06nJsGSSphZ9AlBdKbL02fueM1Uul87g+MBbLBNz+M1rawzVBwiR6cinUVh04grDKTKjuDSV92kvglgYgeeDfk2VyWSXUbvGigjs3R++1NhkNRrnU0MSEXOh8nFY4wxAesb5BsFPnxoWmJN2EMO+Axm93QIDAQABo1MwUTAdBgNVHQ4EFgQUoDQNhEk+4aCBRqj/UVYmM08fwGswHwYDVR0jBBgwFoAUoDQNhEk+4aCBRqj/UVYmM08fwGswDwYDVR0TAQH/BAUwAwEB/zANBgkqhkiG9w0BAQsFAAOCAYEAseKtUTLPjhPYXu+njCDU3afKnzTNQMZ6BM/Y6obK1Fd2SM+YOJmS43ezMjGON4LIon+3qCFQ32WftoOWdw2aWPKXVJjDQH01ZqfXHSZXacFUtRY0ABIsyl5eObgfxk/eRbTJAvYn9jVhEzHan1JmKIwDOaUj7Ozde2sNVZep7cgef0TXu4VYJ3Jqz0P6E/3WcJN0ggnZdGf0eM1Fg8RWqn7uPtFwba5HzKUhEl29ab9hIpQzv6lQ6vO7/3sFNsw36zT53E0IiSS4QA6GN/gnf+vCzwP4e2FnYMMannrWVgC4FF78AcBOXywnhE2+qiCnE6Hv4CqZdPF26hXyNduWLPI7pCr/Zj00ky9YbeLEmzTCTy6btcokN85G+sKTiqlnwq+KkVfpzeBaQwzb36qHnkP9DsrPysdpm5vLs6sRjaFhWdbkwUDDS7/xvhJU358rR4JfCMA22Jrzsav1garZsznN8TOKY2A5tIo9cWGb5OJZnjkIc+g5hlyrKhH8aT2h'
 
 permissions:
   contents: read
@@ -145,6 +145,14 @@ jobs:
               assert os.environ["UI_RUN"]=="51907592334"
               assert os.environ["ARTIFACT_ID"]=="17896253141"
               assert os.environ["APK_SHA"]=="46c7ca68e6eb29c7c2cf1296d3eb9081cfae4f9392d21b923b7c9518889247e4"
+          # Version 41 is restricted to the exact reviewed PR #318 candidate.
+          if os.environ["VERSION_CODE"]=="41":
+              candidate_branch="feat/native-preview5-media3-tracks-228"
+              assert os.environ["TESTED_COMMIT"]=="f03224e9e9b515ccd3c82ac049c5461ca006ec8d"
+              assert os.environ["BUILD_RUN"]=="51915223350"
+              assert os.environ["UI_RUN"]=="51915223281"
+              assert os.environ["ARTIFACT_ID"]=="17899039233"
+              assert os.environ["APK_SHA"]=="9818b36d3f31894043eade0d4ab747f3049a5b4d42901fc3b7e20a38eaee2b85"
           for file, workflow in (("build.json",466160783), ("ui.json",466174206)):
               run=read(file)
               assert run["workflow_id"]==workflow
@@ -154,7 +162,7 @@ jobs:
               assert run["event"]=="pull_request" and run["status"]=="completed" and run["conclusion"]=="success"
           jobs=read("jobs.json")["jobs"]
           expected={"Mobile API 35 journey","Mobile API 35 playback","Tablet API 35","Legacy Android TV API 22","Modern Android TV API 36"}
-          if os.environ["VERSION_CODE"] in ("35","36","37","38","39","40"):
+          if os.environ["VERSION_CODE"] in ("35","36","37","38","39","40","41"):
               expected.remove("Tablet API 35")
               expected.update({"Tablet API 35 journey","Tablet API 35 playback"})
           assert {job["name"] for job in jobs if job["conclusion"]=="success"}==expected
@@ -210,6 +218,8 @@ jobs:
               assert "versionName='2.0.26-native-preview-debug'" in line
           if os.environ["VERSION_CODE"]=="40":
               assert "versionName='2.0.27-native-preview-debug'" in line
+          if os.environ["VERSION_CODE"]=="41":
+              assert "versionName='2.0.28-native-preview-debug'" in line
           assert re.search(r"^sdkVersion:'22'$",raw,re.M)
           PY
           echo "All CI, APK and recipient checks passed."
