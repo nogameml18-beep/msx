@@ -34,6 +34,12 @@ class IosCongelamentoSafeArea(unittest.TestCase):
     def test_rota_alternativa_1_falha(self):
         self.both("reason==='STALL'&&failureCount>=1")
         self.both('delete session.choices[selected.key]')
+    def test_listas_hls_fallback_e_reserva_ts(self):
+        # listas reais: TS em rajadas c/ silencios 3-5.2s; HLS existe
+        # (segmentos ~10s) mas pode dar 404 de borda -> TS sem loop
+        self.both("requested==='auto'&&/HLS/.test(mediaFormat)")
+        self.both('reserve:8')
+        self.both('reserve:10')
     def test_safearea_girado_e_duplicado(self):
         for src in list(self.srcs.values()) + [self.mod]:
             self.assertIn('max(54px,calc(20px + env(safe-area-inset-top,0px)))', src)

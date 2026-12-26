@@ -22,9 +22,9 @@ class AovivoIphoneReservaTests(unittest.TestCase):
             src = read(name)
             # Perfis com reserva real; Rápido manual segue sem reserva.
             self.assertIn("stallMs:2500,reserve:0", src, name)
-            self.assertIn("stallMs:2400,reserve:3", src, name)
-            self.assertIn("stallMs:3200,reserve:5", src, name)
-            self.assertIn("reserve:auto==='estavel'?5:3", src, name)
+            self.assertIn("stallMs:2400,reserve:8", src, name)
+            self.assertIn("stallMs:3200,reserve:10", src, name)
+            self.assertIn("reserve:auto==='estavel'?10:8", src, name)
             # Pausa acumula reserva antes de liberar o pronto/diagnóstico.
             self.assertIn("function reserveHold()", src, name)
             self.assertIn("Criando reserva de buffer", src, name)
@@ -37,9 +37,9 @@ class AovivoIphoneReservaTests(unittest.TestCase):
     def test_stall_recovers_fast(self):
         for name in ("server.py", "msx_classic.html"):
             src = read(name)
-            # Nudge com dados à frente antes de reconectar.
-            self.assertIn("ahead>1.2", src, name)
-            self.assertIn("v.currentTime=t+0.3", src, name)
+            # Watchdog de frames: congelado 4s = STALL, sem nudge.
+            self.assertIn("now-moved>=4000", src, name)
+            self.assertNotIn("v.currentTime=t+0.3", src, name)
             # Reconexão não fica 12s presa esperando sinal.
             self.assertIn(
                 "startupLimit:failureCount?Math.min(profile.timeoutMs,7000)"
