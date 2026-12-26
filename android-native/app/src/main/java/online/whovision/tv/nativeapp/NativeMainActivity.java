@@ -76,7 +76,7 @@ public final class NativeMainActivity extends Activity {
     private final android.util.LruCache<String,Long> pageTimes=new android.util.LruCache<>(48);
     private final java.util.concurrent.ConcurrentHashMap<String,FutureTask<JSONObject>> vodFlights=new java.util.concurrent.ConcurrentHashMap<>();
     private volatile long catalogScopeEpoch;
-    private String catalogScope(){return session==null?"":NativeArtwork.identity(session.code,profile,session.playlist,session.mode,session.revision,session.parentalUnlocked()?"u":"f",String.valueOf(catalogScopeEpoch));}
+    private String catalogScope(){NativeApi.Session current=session;return current==null?"":NativeArtwork.identity(current.code,profile,current.playlist,current.mode,current.revision,current.parentalUnlocked()?"u":"f",String.valueOf(catalogScopeEpoch));}
     private void clearCatalogCache(){cancelGroupedRetry();homeRefreshAttempts=0;pendingHomeScroll=null;pendingHomeOffset=0;if(homeRetry!=null){main.removeCallbacks(homeRetry);homeRetry=null;}stopLivePages();fallbackArt.evictAll();artAttempt.clear();artRetries.clear();artWaiters.clear();pages.evictAll();pageTimes.evictAll();catalogScopeEpoch++;if(images!=null&&session!=null)images.scope(artScope(session));cachedHome=null;cachedHomeAt=0;catalogTotal=-1;cacheCreated=System.currentTimeMillis();}
     private void putPage(String key,JSONObject page){pages.put(key,page);pageTimes.put(key,System.currentTimeMillis());}
     // First page + categories survive relaunch (same revision/profile/
@@ -652,6 +652,7 @@ public final class NativeMainActivity extends Activity {
         final String[] families={"movie","series","live"};
         final java.util.concurrent.atomic.AtomicReferenceArray<JSONObject> first=new java.util.concurrent.atomic.AtomicReferenceArray<>(3);
         final java.util.concurrent.atomic.AtomicReferenceArray<JSONObject> highlights=new java.util.concurrent.atomic.AtomicReferenceArray<>(2);
+        final JSONObject[] previousHome=readHome(); // exact authorized revision/profile/PIN only
         final java.util.concurrent.CountDownLatch ready=new java.util.concurrent.CountDownLatch(5);
         final java.util.concurrent.atomic.AtomicInteger completed=new java.util.concurrent.atomic.AtomicInteger();
         for(int i=0;i<3;i++){final int n=i;final String family=families[i];catalogIo.submit(()->{
@@ -666,6 +667,7 @@ public final class NativeMainActivity extends Activity {
         for(int i=0;i<2;i++){final int n=i;final String kind=i==0?"movie":"series";homeIo.submit(()->{
             try{
                 JSONObject page=fetchHomeKind(s,kind);
+                page=NativeEntrySyncPlan.preferHome(page,previousHome==null?null:previousHome[n],kind);
                 if(!NativeEntrySyncPlan.homeReady(page))return;
                 highlights.set(n,page);
                 main.post(()->{if(!entryValid(s,epoch,scope))return;
@@ -711,7 +713,7 @@ public final class NativeMainActivity extends Activity {
             try{
                 if(!entryValid(s,epoch,scope)||t.optBoolean("adult")&&!s.parentalUnlocked())return;
                 JSONObject guide=entryCache.get(s,t,"epg",300000);
-                if(!NativeEntrySyncPlan.guideReady(guide)){guide=api.epgSchedule(s,t);if(entryValid(s,epoch,scope)&&NativeEntrySyncPlan.guideReady(guide)){entryCache.putScoped(s,t,"epg",guide,System.currentTimeMillis(),unlocked);guide=entryCache.get(s,t,"epg",300000);}}
+                if(!NativeEntrySyncPlan.guideReady(guide)){long started=System.currentTimeMillis();guide=api.epgSchedule(s,t);if(entryValid(s,epoch,scope)&&NativeEntrySyncPlan.guideReady(guide)){entryCache.putScoped(s,t,"epg",guide,started,unlocked);guide=entryCache.get(s,t,"epg",300000);}}
                 if(entryValid(s,epoch,scope)&&NativeEntrySyncPlan.guideReady(guide))guideReady.incrementAndGet();
             }catch(Exception ignored){}finally{detailsDone.countDown();}
         });

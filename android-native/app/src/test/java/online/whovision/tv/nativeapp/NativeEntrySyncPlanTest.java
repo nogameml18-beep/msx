@@ -57,6 +57,23 @@ public final class NativeEntrySyncPlanTest {
         assertTrue(NativeEntrySyncPlan.synopsisReady(new JSONObject().put("overview","Sinopse real")));
         assertFalse(NativeEntrySyncPlan.detailsReady(new JSONObject().put("overview","Sinopse real").put("cast",new JSONArray())));
         assertFalse(NativeEntrySyncPlan.guideReady(new JSONObject().put("programs",new JSONArray())));
-        assertTrue(NativeEntrySyncPlan.guideReady(new JSONObject().put("programs",new JSONArray().put(new JSONObject().put("title","Guia real")))));
+        assertFalse(NativeEntrySyncPlan.guideReady(new JSONObject().put("programs",new JSONArray().put(new JSONObject().put("title","Guia sem horários")))));
+        JSONObject invalid=new JSONObject().put("title","Guia inválido").put("start",200).put("end",100);
+        assertFalse(NativeEntrySyncPlan.guideReady(new JSONObject().put("programs",new JSONArray().put(invalid))));
+        JSONObject real=new JSONObject().put("title","Guia real").put("start",100).put("end",200);
+        assertTrue(NativeEntrySyncPlan.guideReady(new JSONObject().put("programs",new JSONArray().put(invalid).put(real))));
+        assertFalse(NativeEntrySyncPlan.validProgramme(new JSONObject().put("title"," ").put("start",100).put("end",200)));
+        assertTrue(NativeEntrySyncPlan.guideReady(new JSONObject().put("programs",new JSONArray()).put("days",new JSONArray().put(new JSONObject().put("programs",new JSONArray().put(real))))));
+    }
+    @Test public void previousPopulatedHomeSurvivesTransientColdResponseWithinExactScope()throws Exception{
+        JSONObject prior=home("series"),empty=page("series",0,330477).put("cache","cold").put("refreshing",true);
+        JSONObject retained=NativeEntrySyncPlan.preferHome(empty,prior,"series");
+        assertEquals(10,NativeApi.ranked(retained,"top","series").length());
+        assertEquals("stale",retained.optString("cache"));
+        assertTrue(NativeEntrySyncPlan.homeReady(retained));
+        assertEquals(10,NativeApi.ranked(NativeEntrySyncPlan.preferHome(null,prior,"series"),"top","series").length());
+        assertSame(empty,NativeEntrySyncPlan.preferHome(empty,null,"series"));
+        JSONObject newHome=home("series").put("marker","new");
+        assertSame(newHome,NativeEntrySyncPlan.preferHome(newHome,prior,"series"));
     }
 }

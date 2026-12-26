@@ -33,11 +33,31 @@ final class NativeEntrySyncPlan {
         for(int i=0;i<2;i++)if(NativeApi.array(pages[i],"items").length()>0&&NativeApi.ranked(home[i],"top",i==0?"movie":"series").length()==0)return false;
         return true;
     }
+    /** Caller supplies prior only after matching the authorized revision/profile/policy. */
+    static JSONObject preferHome(JSONObject fresh,JSONObject prior,String kind){
+        if(prior==null)return fresh;
+        if(fresh==null)fresh=NativeApi.json("items",new JSONArray(),"_error",true);
+        return NativeApi.retainPopulatedHome(fresh,prior,kind);
+    }
+    static boolean validProgramme(JSONObject row){
+        if(row==null)return false;
+        String title=row.optString("title","").trim();
+        long start=row.optLong("start",0),end=row.optLong("end",0);
+        return !title.isEmpty()&&!"-".equals(title)&&!"null".equalsIgnoreCase(title)&&!"[]".equals(title)&&start>0&&end>start;
+    }
+    static JSONArray programmes(JSONObject source){
+        if(source==null)return new JSONArray();
+        for(String key:new String[]{"programs","items","epg"}){
+            JSONArray rows=source.optJSONArray(key);if(rows==null)continue;
+            for(int i=0;i<rows.length();i++)if(validProgramme(rows.optJSONObject(i)))return rows;
+        }
+        return new JSONArray();
+    }
     static boolean guideReady(JSONObject data){
         if(data==null)return false;
-        if(NativeApi.array(data,"programs","items","epg").length()>0)return true;
+        if(programmes(data).length()>0)return true;
         JSONArray days=NativeApi.array(data,"days");
-        for(int i=0;i<days.length();i++){JSONObject d=days.optJSONObject(i);if(d!=null&&NativeApi.array(d,"programs","items","epg").length()>0)return true;}
+        for(int i=0;i<days.length();i++){JSONArray rows=programmes(days.optJSONObject(i));if(rows.length()>0)return true;}
         return false;
     }
     static boolean synopsisReady(JSONObject data){return !NativeDetailMetadata.synopsis(data).isEmpty();}

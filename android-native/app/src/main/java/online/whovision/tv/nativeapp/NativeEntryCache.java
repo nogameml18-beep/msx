@@ -40,6 +40,10 @@ final class NativeEntryCache {
                 if(prior!=null&&previousAt>requestAt){data=NativeDetailMetadata.merge(data,prior);requestAt=previousAt;}
                 else data=NativeDetailMetadata.merge(prior,data);
             }
+            if("epg".equals(type)){
+                JSONObject previous=new JSONObject(epgPrefs.getString(pinned,"{}"));
+                if(previous.optLong("requestAt",0)>requestAt)return;
+            }
             JSONObject safe="epg".equals(type)?guide(data):meta(data);
             if(safe.length()==0)return;
             JSONObject envelope=NativeApi.json("at",System.currentTimeMillis(),"requestAt",requestAt,"data",safe);
@@ -66,11 +70,11 @@ final class NativeEntryCache {
     }
     private static JSONArray programs(JSONArray rows){
         JSONArray out=new JSONArray();if(rows==null)return out;
-        for(int i=0;i<Math.min(rows.length(),1000);i++){JSONObject p=rows.optJSONObject(i);if(p!=null)out.put(NativeApi.json("title",p.optString("title"),"start",p.optLong("start"),"end",p.optLong("end"),"description",p.optString("description")));}return out;
+        for(int i=0;i<Math.min(rows.length(),1000);i++){JSONObject p=rows.optJSONObject(i);if(NativeEntrySyncPlan.validProgramme(p))out.put(NativeApi.json("title",p.optString("title"),"start",p.optLong("start"),"end",p.optLong("end"),"description",p.optString("description")));}return out;
     }
     private static JSONObject guide(JSONObject data)throws Exception{
-        JSONArray rows=NativeApi.array(data,"items","epg","programs"),days=NativeApi.array(data,"days"),safeDays=new JSONArray();
-        for(int i=0;i<Math.min(days.length(),7);i++){JSONObject d=days.optJSONObject(i);if(d!=null)safeDays.put(NativeApi.json("offset",d.optInt("offset"),"date",d.optString("date"),"programs",programs(d.optJSONArray("programs"))));}
+        JSONArray rows=NativeEntrySyncPlan.programmes(data),days=NativeApi.array(data,"days"),safeDays=new JSONArray();
+        for(int i=0;i<Math.min(days.length(),7);i++){JSONObject d=days.optJSONObject(i);if(d!=null)safeDays.put(NativeApi.json("offset",d.optInt("offset"),"date",d.optString("date"),"programs",programs(NativeEntrySyncPlan.programmes(d))));}
         return NativeApi.json("programs",programs(rows),"days",safeDays);
     }
     synchronized void clear(){prefs.edit().clear().apply();epgPrefs.edit().clear().apply();}
