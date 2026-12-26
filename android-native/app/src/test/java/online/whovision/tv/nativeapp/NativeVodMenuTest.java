@@ -44,4 +44,21 @@ public class NativeVodMenuTest {
         assertEquals(-1L,NativeVodMenu.retryDelay(403,0,1));
         assertEquals(-1L,NativeVodMenu.retryDelay(429,600000,1));
     }
+    @Test public void validatedUnknownVariantsRemainSelectableWithoutInventingTracks() {
+        assertEquals("Outra fonte · Idioma não informado",NativeVodMenu.alternateLabel(false,"","","","Mesmo título"));
+        assertEquals("4K · Idioma não informado",NativeVodMenu.alternateLabel(false,"","","4K","Mesmo título"));
+        assertEquals("Outra fonte · Resolução não informada",NativeVodMenu.alternateLabel(true,"","","","Mesmo título"));
+        assertEquals("Dublada · Resolução não informada",NativeVodMenu.alternateLabel(true,"dub","","","Mesmo título"));
+        assertEquals("Dublada · FHD",NativeVodMenu.alternateLabel(false,"dub","","FHD","Mesmo título"));
+        assertEquals("FHD · Dublada",NativeVodMenu.alternateLabel(true,"dub","","FHD","Mesmo título"));
+    }
+    @Test public void failedLookupIsExplicitAndDoesNotRetryDenialOrUnsupportedEndpoint(){
+        assertTrue(NativeVodMenu.lookupFailure(403).contains("acesso"));
+        assertTrue(NativeVodMenu.lookupFailure(409).contains("catálogo"));
+        assertTrue(NativeVodMenu.lookupFailure(501).contains("não disponibiliza"));
+        assertFalse(NativeVodMenu.lookupRetryable(403));
+        assertFalse(NativeVodMenu.lookupRetryable(409));
+        assertEquals(-1L,NativeVodMenu.retryDelay(501,0,1));
+        assertEquals(30000L,NativeVodMenu.retryDelay(429,0,1));
+    }
 }

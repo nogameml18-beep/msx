@@ -40,6 +40,25 @@ final class NativeVodMenu {
           n.matches(".*(?<![A-Z0-9])HDR(?:10)?(?![A-Z0-9]).*")?"HDR":"";
         return q.isEmpty()?hdr:hdr.isEmpty()?q:q+" · "+hdr;
     }
+    /** Every validated alternate ref remains selectable, even without provider labels.
+     * These are catalog descriptions, never claimed decoder tracks or resolutions. */
+    static String alternateLabel(boolean qualityMenu,String audio,String subtitles,String quality,String name){
+        String edition=languageEdition(audio,subtitles,""),q=catalogQuality(quality,name);
+        if(qualityMenu)return q.isEmpty()?(edition.isEmpty()?"Outra fonte · Resolução não informada":edition+" · Resolução não informada")
+            :edition.isEmpty()?q:q+" · "+edition;
+        return edition.isEmpty()?(q.isEmpty()?"Outra fonte · Idioma não informado":q+" · Idioma não informado")
+            :q.isEmpty()?edition:edition+" · "+q;
+    }
+    static boolean lookupRetryable(int http){
+        return http==0||http==408||http==429||http==500||http==502||http==503||http==504;
+    }
+    static String lookupFailure(int http){
+        if(http==401||http==403||http==406)return "Não foi possível confirmar o acesso às versões.";
+        if(http==409||http==404)return "Lista alterada ou título indisponível. Volte ao catálogo.";
+        if(http==429)return "Consulta temporariamente limitada. Aguarde antes de tentar novamente.";
+        if(http==501)return "Esta lista não disponibiliza consulta de versões.";
+        return "Não foi possível consultar outras fontes agora.";
+    }
     static String measuredResolution(int width,int height){
         if(height<=0)return "";
         if(width>0&&width<height)return width+"×"+height;
@@ -55,7 +74,7 @@ final class NativeVodMenu {
         return NativeTrackLabels.preferenceLanguage("auto".equals(mode)?device:mode);
     }
     static long retryDelay(int http,long retryAfter,int attempts){
-        if(attempts>=3||!(http==429||http>=500||http==0)||retryAfter>120000)return -1;
-        return Math.max(retryAfter,attempts<=1?2000:4000);
+        if(attempts>=3||!lookupRetryable(http)||retryAfter>120000)return -1;
+        return Math.max(http==429&&retryAfter<=0?30000L:retryAfter,attempts<=1?2000:4000);
     }
 }

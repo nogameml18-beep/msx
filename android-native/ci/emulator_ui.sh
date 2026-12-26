@@ -83,8 +83,10 @@ if [[ -n "${WV_LEGACY_PREVIEW_APK:-}" && "$result" -eq 0 ]]; then
   adb shell pm path online.whovision.tv.nativepreview5 | grep -q '^package:'
   adb shell dumpsys package online.whovision.tv.nativepreview4 | grep 'versionCode=31' > /tmp/wv-preview4-after
   diff -u /tmp/wv-preview4-before /tmp/wv-preview4-after
-  adb shell dumpsys package online.whovision.tv.nativepreview5 | grep 'versionCode=38'
-  echo 'SIDE_BY_SIDE_APPROVED old=nativepreview4:31 new=nativepreview5:38'
+  expected_code=$(sed -nE 's/^[[:space:]]*versionCode[[:space:]]+([0-9]+)[[:space:]]*$/\1/p' android-native/app/build.gradle)
+  [[ "$expected_code" =~ ^[0-9]+$ ]]
+  adb shell dumpsys package online.whovision.tv.nativepreview5 | grep -E "versionCode=${expected_code}([[:space:]]|$)"
+  echo "SIDE_BY_SIDE_APPROVED old=nativepreview4:31 new=nativepreview5:${expected_code}"
 fi
 exit "$result"
 

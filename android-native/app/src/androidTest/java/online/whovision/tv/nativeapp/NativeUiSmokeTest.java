@@ -132,6 +132,37 @@ public final class NativeUiSmokeTest {
         new NativeTokenStore(target).clear();
     }
 
+    @Test public void premiumOtaShowsOneRealPercentThenVerificationAndReady()throws Exception{
+        final java.util.concurrent.atomic.AtomicReference<NativeUpdateDialog> shown=new java.util.concurrent.atomic.AtomicReference<>();
+        try{
+            instrumentation.runOnMainSync(()->{
+                NativeUpdateDialog card=new NativeUpdateDialog(activity,NativeUpdatePresentation.Stage.DOWNLOAD,
+                    "2.0.25","2.0.26",100000000,null,null,null,"Cancelar",null,null);
+                shown.set(card);card.show();card.update(NativeUpdatePresentation.Stage.DOWNLOAD,68000000,100000000);
+            });
+            assertTrue(ui.wait(Until.hasObject(By.text("Baixando atualização")),5000));
+            assertEquals("Exactly one genuine percentage",1,ui.findObjects(By.text("68%")).size());
+            UiObject2 value=ui.findObject(By.text("68%"));assertNotNull(value);
+            android.graphics.Rect bounds=value.getVisibleBounds();
+            assertTrue("Download value fits screen",bounds.width()>0&&bounds.height()>0&&bounds.left>=0&&bounds.top>=0&&
+                bounds.right<=ui.getDisplayWidth()&&bounds.bottom<=ui.getDisplayHeight());
+            instrumentation.runOnMainSync(()->shown.get().update(NativeUpdatePresentation.Stage.VERIFY,100000000,100000000));
+            assertTrue(ui.wait(Until.hasObject(By.text("Verificando segurança")),5000));
+            assertFalse(ui.hasObject(By.text("68%")));assertFalse(ui.hasObject(By.text("100%")));
+            instrumentation.runOnMainSync(()->{
+                shown.get().dialog.dismiss();
+                NativeUpdateDialog card=new NativeUpdateDialog(activity,NativeUpdatePresentation.Stage.READY,
+                    "2.0.25","2.0.26",100000000,null,null,null,"Continuar",null,null);
+                shown.set(card);card.show();
+            });
+            assertTrue(ui.wait(Until.hasObject(By.text("Atualização pronta")),5000));
+            assertTrue(ui.hasObject(By.textContains("assinatura verificados")));
+            assertFalse(ui.hasObject(By.text("100%")));
+        }finally{
+            if(shown.get()!=null)instrumentation.runOnMainSync(()->shown.get().dialog.dismiss());
+        }
+    }
+
     @Test public void privateOtaPromptIsOptionalAndDeclineIsPerVersion()throws Exception{
         android.content.SharedPreferences prefs=target.getSharedPreferences("wv_native_update",Context.MODE_PRIVATE);
         prefs.edit().clear().commit();
@@ -143,7 +174,7 @@ public final class NativeUiSmokeTest {
         String signer=NativeUpdatePolicy.signerSha(certs);
         int next=BuildConfig.VERSION_CODE+1;
         JSONObject offer=NativeApi.json("channel",NativeUpdatePolicy.CHANNEL,"packageName",target.getPackageName(),
-            "versionCode",next,"versionName","2.0.99-fixture","apkUrl",NativeUpdatePolicy.APK,
+            "versionCode",next,"versionName","2.0.99-native-preview-debug","apkUrl",NativeUpdatePolicy.APK,
             "sha256","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "signerSha256",signer,"sizeBytes",1024,"available",true,"updateAvailable",true,"mandatory",false);
         AtomicReference<NativeUpdater> ref=new AtomicReference<>();
@@ -164,7 +195,9 @@ public final class NativeUiSmokeTest {
             assertEquals(0,prefs.getInt("declined",0));
             instrumentation.runOnMainSync(()->{safeScreen.set(true);ref.get().showWhenReady();});
             assertTrue(ui.wait(Until.hasObject(By.text("Nova versão do WhoVision")),5000));
-            assertTrue(ui.hasObject(By.textContains("2.0.99-fixture")));
+            assertTrue(ui.hasObject(By.textContains("2.0.99")));
+            assertFalse("Build suffix is display-only",ui.hasObject(By.textContains("2.0.99-native-preview-debug")));
+            assertEquals("2.0.99-native-preview-debug",offer.optString("versionName"));
             UiObject2 positive=ui.findObject(By.res("android","button1")),negative=ui.findObject(By.res("android","button2"));
             assertNotNull(positive);assertNotNull(negative);
             assertTrue("Atualizar agora".equalsIgnoreCase(positive.getText()));

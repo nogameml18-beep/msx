@@ -49,6 +49,12 @@ final class NativeRecoveryPolicy {
     static boolean retryVodHttp(int status,boolean alreadyRetried){
         return !alreadyRetried&&(status==404||status==410||status==408||status==500||status==502||status==503||status==504);
     }
+    static boolean chooseVodAlternative(int status){
+        return status==404||status==410||status==408||status==500||status==502||status==503||status==504;
+    }
+    static boolean retryVodHttp(int status,boolean alreadyRetried,long explicitWait){
+        return explicitWait<=0&&retryVodHttp(status,alreadyRetried);
+    }
     static String vodHttpMessage(int status){
         String prefix="HTTP "+status+" · ";
         if(status==401||status==403||status==406)return prefix+"A fonte recusou o acesso. Volte ao catálogo e confirme a autorização da lista.";
