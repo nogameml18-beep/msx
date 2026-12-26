@@ -38,13 +38,13 @@ if [[ -n "${WV_LEGACY_PREVIEW_APK:-}" ]]; then
   adb shell dumpsys package online.whovision.tv.nativepreview4 | grep 'versionCode=31' > /tmp/wv-preview4-before
 fi
 # Clear only this test's synthetic screenshot files before executing the fixture.
-for screen in home films categories details series live sports player search profile settings premiumlogin startupintro; do
+for screen in home films categories details series live livefullscreen livezoom livepip sports player search profile settings premiumlogin startupintro; do
   adb shell rm -f "/data/local/tmp/wv-native-ui-$screen.png"
 done
 case "${WV_TEST_SUITE:-all}" in
-  journey) extra=(-Pandroid.testInstrumentationRunnerArguments.class=online.whovision.tv.nativeapp.NativeUiSmokeTest); screens=(profile home films categories details series live sports settings search premiumlogin startupintro);;
+  journey) extra=(-Pandroid.testInstrumentationRunnerArguments.class=online.whovision.tv.nativeapp.NativeUiSmokeTest); screens=(profile home films categories details series live livefullscreen livezoom sports settings search premiumlogin startupintro);;
   player) extra=(-Pandroid.testInstrumentationRunnerArguments.class=online.whovision.tv.nativeapp.NativePlayerSmokeTest,online.whovision.tv.nativeapp.NativeAlternateLiveEngineSmokeTest); screens=(player);;
-  all) extra=(); screens=(home films categories details series live sports player search premiumlogin startupintro);;
+  all) extra=(); screens=(home films categories details series live livefullscreen livezoom sports player search premiumlogin startupintro);;
   *) exit 2;;
 esac
 set +e
@@ -71,6 +71,10 @@ for screen in "${screens[@]}"; do
   fi
   adb shell rm -f "/data/local/tmp/wv-native-ui-$screen.png" || true
 done
+if adb shell test -f /data/local/tmp/wv-native-ui-livepip.png; then
+  timeout 12s adb pull /data/local/tmp/wv-native-ui-livepip.png android-native/app/build/native-ui-screenshots/livepip.png >/dev/null || true
+  adb shell rm -f /data/local/tmp/wv-native-ui-livepip.png || true
+fi
 if [[ "$result" -eq 0 && "$missing" -ne 0 ]]; then
   echo "Native UI test passed, but $missing expected PNG captures are missing."
   exit 3

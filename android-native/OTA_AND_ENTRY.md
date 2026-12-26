@@ -1,4 +1,4 @@
-# Android Native preview 2.0.26 (prepared, not published)
+# Android Native preview 2.0.27 (prepared, not published)
 - Native profile selection is a compact WhoVision-branded avatar grid, on entry and via the header avatar. The pencil enters profile editing; real existing cloud operations are preserved.
 - On a new authorized revision, the native app waits if the server explicitly reports partial indexing, then prepares initial Home/live/movie/series pages and available metadata/art/EPG. It stores bounded revision-scoped data and does not download the entire large catalog or all artwork into a TV. Cached data is used on subsequent authorized openings; new data is refreshed in background. No locally invented content or completeness claim is made.
 - Subscription notice uses only actual app/playlist validity, when the earlier known expiry is at most 3 days away, with account and acknowledge actions.
@@ -37,6 +37,13 @@ A fluidez final precisa ser homologada em aparelho físico, inclusive Fire OS.
 
 ### Prévia 2.0.21 — VOD
 Controles de transporte reorganizados, seleção real de áudio/legendas, histórico local instantâneo com sincronização, identidade de capas e ações contextuais de episódios.
+
+### Prévia 2.0.27 — apresentação do Ao Vivo
+
+- Tela cheia compacta com ações, EPG e reprodução originais preservados; a prévia Media3 já autorizada pode transferir o mesmo player, seletor, MediaItem e conexão para fullscreen, sem uma nova autorização.
+- PiP oficial do Android com vídeo sozinho, aspecto real e redimensionamento do sistema quando disponível. Sem segunda prévia competindo pela reprodução; motores alternativos seguem seu fluxo original.
+- Zoom automático limitado ao aspecto real; imagem inteira, preencher e 110/120/130/150 manuais sem deformação.
+- Teste do caminho real com fixture sintética, contador de autorizações, superfície e PiP.
 
 ### Prévia 2.0.26 — fontes VOD e recuperação
 
