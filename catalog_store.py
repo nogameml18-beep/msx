@@ -634,6 +634,9 @@ class CatalogStore:
                 ) WITHOUT ROWID;
             """)
         with self.connect() as db:
+            from vod_grouped_index import schema
+            schema(db)
+        with self.connect() as db:
             db.execute('CREATE INDEX IF NOT EXISTS cat_provider_age ON catalog_provider_metadata(version,seq) WHERE '+_ADULT_META_CANDIDATE)
         if 'kind_epoch' not in cols:
             # The bootstrap schema handles new databases. Serialize upgrades of
@@ -677,11 +680,15 @@ class CatalogStore:
             # MSX) são reconstruídos uma vez, sem mudar revisão/IDs.
             db.execute('DELETE FROM catalog_series_cards WHERE version=?',(key,))
             db.execute('DELETE FROM catalog_series_ready WHERE version=?',(key,))
+            db.execute('DELETE FROM catalog_vod_group_ready WHERE version=?',(key,))
+            db.execute('DELETE FROM catalog_vod_group_members WHERE version=?',(key,))
             if changed:
                 db.execute("""UPDATE catalog_items SET kind=(SELECT kind FROM wv_kind_changes WHERE seq=catalog_items.seq)
                     WHERE version=? AND seq IN (SELECT seq FROM wv_kind_changes)""",(key,))
                 db.execute('DELETE FROM catalog_series_cards WHERE version=?',(key,))
                 db.execute('DELETE FROM catalog_series_ready WHERE version=?',(key,))
+            db.execute('DELETE FROM catalog_vod_group_ready WHERE version=?',(key,))
+            db.execute('DELETE FROM catalog_vod_group_members WHERE version=?',(key,))
                 db.execute('DELETE FROM catalog_groups WHERE version=?',(key,))
                 db.execute("""INSERT INTO catalog_groups(version,kind,category,count)
                     SELECT version,kind,category,COUNT(*) FROM catalog_items WHERE version=? GROUP BY kind,category""",(key,))
@@ -1056,6 +1063,8 @@ class CatalogStore:
                 with db:
                     require_stage(db)
                     self._build_series_cards(db,key)
+                from vod_grouped_index import build_stage
+                build_stage(self,db,key,owner,require_stage,self.series_budget_guard)
                 if before_publish:before_publish(db)
                 with db:
                     require_stage(db)
