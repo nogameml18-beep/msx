@@ -57,7 +57,8 @@ public final class NativeUiSmokeTest {
     private final java.util.concurrent.atomic.AtomicInteger artworkRequests=new java.util.concurrent.atomic.AtomicInteger();
     private volatile String lastFixtureRoute="";
     private volatile String fixtureInstallationProof="";
-    private volatile boolean holdActivationCheck,slowStartupStatus,holdPartialIndex;
+    private volatile boolean holdActivationCheck,slowStartupStatus,holdPartialIndex,holdLivePage;
+    private final java.util.concurrent.atomic.AtomicInteger failedLivePages=new java.util.concurrent.atomic.AtomicInteger();
     private final java.util.concurrent.atomic.AtomicInteger startupStatusFailure=new java.util.concurrent.atomic.AtomicInteger();
     private final java.util.concurrent.atomic.AtomicInteger catalogWhilePartial=new java.util.concurrent.atomic.AtomicInteger();
     private volatile boolean updatedHome;
@@ -308,7 +309,7 @@ public final class NativeUiSmokeTest {
             return NativeApi.json("total",category.isEmpty()?16:12,"catalog_total",288,"categories",groups,"items",items,"next",category.isEmpty()?12:null);
         }
         if(path.equals("/api/device/catalog/summary"))return NativeApi.json("groups",new JSONArray().put(NativeApi.json("kind","live","id","ação|test","name","Ação","count",12,"cat_key","chave-categoria")).put(NativeApi.json("kind","live","id","esportes","name","Futebol e esportes","count",1,"cat_key","esportes-real")));
-        if(path.equals("/api/device/catalog/page")){if("Busca teste".equalsIgnoreCase(b.optString("query")))return NativeApi.json("items",new JSONArray().put(row("live",91,"Canal Encontrado HD")).put(row("live",92,"Canal Encontrado FHD")));if("esportes".equals(b.optString("category")))return NativeApi.json("count",1,"items",new JSONArray().put(row("live",42,"Canal esportivo de teste")));if(b.optInt("after",0)==12)return NativeApi.json("total",14,"count",2,"items",new JSONArray().put(row("live",101,"Canal de teste 1 HD")).put(row("live",13,"Canal de teste 13")));JSONArray first=rows("live");first.put(0,row("live",1,"Canal de teste 1 UHD"));return NativeApi.json("total",14,"count",12,"next",12,"items",first);}
+        if(path.equals("/api/device/catalog/page")){if(holdLivePage&&"live".equals(b.optString("kind"))){failedLivePages.incrementAndGet();throw new NativeApi.ApiError(500,"");}if("Busca teste".equalsIgnoreCase(b.optString("query")))return NativeApi.json("items",new JSONArray().put(row("live",91,"Canal Encontrado HD")).put(row("live",92,"Canal Encontrado FHD")));if("esportes".equals(b.optString("category")))return NativeApi.json("count",1,"items",new JSONArray().put(row("live",42,"Canal esportivo de teste")));if(b.optInt("after",0)==12)return NativeApi.json("total",14,"count",2,"items",new JSONArray().put(row("live",101,"Canal de teste 1 HD")).put(row("live",13,"Canal de teste 13")));JSONArray first=rows("live");first.put(0,row("live",1,"Canal de teste 1 UHD"));return NativeApi.json("total",14,"count",12,"next",12,"items",first);}
         if(path.equals("/api/device/catalog/play")&&NativeEmbeddedLive.hasTestSource()){liveGrants.incrementAndGet();return NativeApi.json("url","https://fixture.invalid/live/presentation.mp4");}
         if(path.equals("/api/device/catalog/epg"))return NativeApi.json("programs",new JSONArray().put(NativeApi.json("title","Guia de teste","start",1700000000,"end",4102444800L)));
         if(path.equals("/api/device/movie/details")||path.equals("/api/device/msx/series/details")){if(b.optBoolean("artwork_only")){artworkRequests.incrementAndGet();return NativeApi.json("poster","https://image.tmdb.org/t/p/w342/wv_fixture_recovered_series.jpg","poster_source","tmdb_fallback");}if(b.optInt("seq")==998){
@@ -805,6 +806,24 @@ public final class NativeUiSmokeTest {
             ui.wait(Until.hasObject(By.text("Quem está assistindo?")),35000));
         assertEquals("No token rotation when the previous bearer may still be valid",1,macOpens.get());
         assertEquals(TOKEN,new NativeTokenStore(target).read());assertNull(failure.get());
+    }
+
+    @Test public void returningEntryDoesNotOpenProfileWhileLiveCatalogueReturns500() {
+        assertTrue(ui.wait(Until.hasObject(By.text("Quem está assistindo?")),35000));
+        instrumentation.runOnMainSync(activity::finish);instrumentation.waitForIdleSync();
+        holdLivePage=true;
+        activity=(NativeMainActivity)instrumentation.startActivitySync(new Intent(target,NativeMainActivity.class)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TASK));
+        try{
+            assertTrue(ui.wait(Until.hasObject(By.text("Sincronizando seu conteúdo")),17000));
+            long deadline=android.os.SystemClock.elapsedRealtime()+22000;
+            while(failedLivePages.get()<3&&android.os.SystemClock.elapsedRealtime()<deadline)android.os.SystemClock.sleep(100);
+            assertTrue("Automatic retry of failed Live/Sport page",failedLivePages.get()>=3);
+            assertFalse("Never enter profile/Home on stale cache while required page fails",ui.hasObject(By.text("Quem está assistindo?")));
+            assertFalse(ui.hasObject(By.text("TOP 10 FILMES")));
+        }finally{holdLivePage=false;}
+        assertTrue("Ready pages allow automatic entrance",ui.wait(Until.hasObject(By.text("Quem está assistindo?")),35000));
+        assertEquals(1,macOpens.get());assertNull(failure.get());
     }
 
     @Test public void newRevisionWaitsForCompleteIndexDespiteWarmPreviousCache()throws Exception{

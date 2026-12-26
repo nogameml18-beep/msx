@@ -18,7 +18,12 @@ class StartupPipeline(unittest.TestCase):
 
     def test_authorized_prefetch_starts_before_intro_finishes(self):
         main = (JAVA / "NativeMainActivity.java").read_text()
-        self.assertIn("prefetchReturningEntry(s,epoch)", main)
+        self.assertIn("if(startupChecking)connect(false)", main)
+        entry = main.split("private void beginEntrySync(NativeApi.Session s){", 1)[1].split("private void renderEntrySync()", 1)[0]
+        self.assertIn("prepareEntryPages(complete,epoch)", entry)
+        self.assertNotIn("openPreparedEntry()", entry)
+        self.assertIn("if(!entryGateReady)", main)
+        self.assertIn("if(completed.get()!=6", main)
         for method in ("showActivation(String state)", "showAuthenticatedWait(String note)",
                        "renderEntrySync()", "showProfilePicker()"):
             body = main.split("private void " + method + "{", 1)[1].split("\n    }", 1)[0]
