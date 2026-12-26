@@ -163,7 +163,7 @@ final class NativeUpdater {
         NativeUpdateDialog card=new NativeUpdateDialog(activity,NativeUpdatePresentation.Stage.OFFER,BuildConfig.VERSION_NAME,offer.name,
             offer.size,offer.notes,null,"Atualizar agora","Continuar",()->{if(owner(bearer))download(offer,bearer);},decline);
         AlertDialog d=card.dialog;
-        d.setOnDismissListener(dialog->{if(offerDialog==d){offerDialog=null;shownOffer=null;shownOwner="";}});
+        d.setOnDismissListener(dialog->{if(offerDialog==d){offerDialog=null;shownOffer=null;shownOwner="";if(busy)showStatus();}});
         offerDialog=d;shownOffer=offer;shownOwner=bearer;card.show();
     }
     private void download(Update update,String bearer){

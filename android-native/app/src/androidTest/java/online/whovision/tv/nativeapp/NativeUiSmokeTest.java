@@ -174,7 +174,7 @@ public final class NativeUiSmokeTest {
         String signer=NativeUpdatePolicy.signerSha(certs);
         int next=BuildConfig.VERSION_CODE+1;
         JSONObject offer=NativeApi.json("channel",NativeUpdatePolicy.CHANNEL,"packageName",target.getPackageName(),
-            "versionCode",next,"versionName","2.0.99-fixture","apkUrl",NativeUpdatePolicy.APK,
+            "versionCode",next,"versionName","2.0.99-native-preview-debug","apkUrl",NativeUpdatePolicy.APK,
             "sha256","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "signerSha256",signer,"sizeBytes",1024,"available",true,"updateAvailable",true,"mandatory",false);
         AtomicReference<NativeUpdater> ref=new AtomicReference<>();
@@ -195,7 +195,9 @@ public final class NativeUiSmokeTest {
             assertEquals(0,prefs.getInt("declined",0));
             instrumentation.runOnMainSync(()->{safeScreen.set(true);ref.get().showWhenReady();});
             assertTrue(ui.wait(Until.hasObject(By.text("Nova versão do WhoVision")),5000));
-            assertTrue(ui.hasObject(By.textContains("2.0.99-fixture")));
+            assertTrue(ui.hasObject(By.textContains("2.0.99")));
+            assertFalse("Build suffix is display-only",ui.hasObject(By.textContains("2.0.99-native-preview-debug")));
+            assertEquals("2.0.99-native-preview-debug",offer.optString("versionName"));
             UiObject2 positive=ui.findObject(By.res("android","button1")),negative=ui.findObject(By.res("android","button2"));
             assertNotNull(positive);assertNotNull(negative);
             assertTrue("Atualizar agora".equalsIgnoreCase(positive.getText()));

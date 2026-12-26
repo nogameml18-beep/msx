@@ -15,6 +15,14 @@ final class NativeUpdatePresentation {
         if(bytes<1024L*1024)return String.format(Locale.forLanguageTag("pt-BR"),"%.0f KB",bytes/1024d);
         return String.format(Locale.forLanguageTag("pt-BR"),"%.1f MB",bytes/(1024d*1024d));
     }
+    /** Private preview suffix is an implementation detail, not part of the display label.
+     * The updater still retains the exact server version name and policy metadata. */
+    static String displayVersion(String raw){
+        if(raw==null)return "";
+        String value=raw.trim();
+        return value.matches("[0-9]+\\.[0-9]+\\.[0-9]+-native-preview-debug")
+            ?value.substring(0,value.length()-"-native-preview-debug".length()):value;
+    }
     static String notes(String raw){
         if(raw==null)return "";
         String clean=raw.replace("\r\n","\n").replace('\r','\n').replaceAll("[\\p{Cc}&&[^\\n\\t]]","").trim();

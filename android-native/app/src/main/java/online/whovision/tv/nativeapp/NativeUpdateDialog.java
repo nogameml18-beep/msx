@@ -44,12 +44,12 @@ final class NativeUpdateDialog {
         title=text(NativeUpdatePresentation.title(stage),22,WHITE,true);add(body,title,12);
         description=text(NativeUpdatePresentation.detail(stage),14,MUTED,false);
         version=text("",13,WHITE,true);
-        String from=current==null?"":current.trim(),to=next==null?"":next.trim();
+        String from=NativeUpdatePresentation.displayVersion(current),to=NativeUpdatePresentation.displayVersion(next);
         if(!to.isEmpty())version.setText("Versão  "+to+(stage==NativeUpdatePresentation.Stage.OFFER&&!from.isEmpty()?"\nInstalada  "+from:""));
         extra=text("",14,MUTED,false);
         String content=stage==NativeUpdatePresentation.Stage.OFFER?NativeUpdatePresentation.notes(notes):message;
         if(stage==NativeUpdatePresentation.Stage.OFFER&&total>0){
-            String tail="Download  "+NativeUpdatePresentation.size(total);
+            String tail="Download  "+NativeUpdatePresentation.size(total)+" · Prévia privada";
             content=content==null||content.isEmpty()?tail:tail+"\n\n"+content;
         }
         if(content!=null&&!content.trim().isEmpty())extra.setText(content);

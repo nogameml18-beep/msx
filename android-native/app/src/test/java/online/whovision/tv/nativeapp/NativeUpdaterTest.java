@@ -80,6 +80,15 @@ public final class NativeUpdaterTest {
         assertTrue(NativeUpdatePresentation.detail(NativeUpdatePresentation.Stage.READY).contains("assinatura verificados"));
         assertFalse(NativeUpdatePresentation.detail(NativeUpdatePresentation.Stage.DOWNLOAD).contains("assinatura"));
     }
+    @Test public void previewSuffixIsOnlyRemovedFromDisplay()throws Exception{
+        String raw="2.0.26-native-preview-debug";
+        JSONObject metadata=offer().put("versionName",raw);
+        assertEquals("2.0.26",NativeUpdatePresentation.displayVersion(metadata.optString("versionName")));
+        assertEquals(raw,metadata.optString("versionName"));
+        assertTrue(valid(metadata));
+        assertEquals("2.0.99-fixture",NativeUpdatePresentation.displayVersion("2.0.99-fixture"));
+        assertEquals("2.0.26",NativeUpdatePresentation.displayVersion("2.0.26"));
+    }
     @Test public void releaseNotesRemainConciseAndPlainText(){
         assertEquals("Melhorias\nCorreções",NativeUpdatePresentation.notes("  Melhorias\r\n\nCorreções"+(char)1+"  "));
         assertEquals("",NativeUpdatePresentation.notes(null));
