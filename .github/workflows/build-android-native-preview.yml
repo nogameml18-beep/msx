@@ -2,7 +2,7 @@ name: Android native preview
 
 on:
   pull_request:
-    branches: [android-tv-apk-v1, feat/native-preview5-premium-vod-menus-224, feat/native-preview5-sync-complete-225, fix/native-preview5-vod-recovery-226]
+    branches: [android-tv-apk-v1, feat/native-preview5-premium-vod-menus-224, feat/native-preview5-sync-complete-225, fix/native-preview5-vod-recovery-226, fix/native-preview5-live-premium-227]
     paths:
       - 'android-native/**'
       - '.github/workflows/build-android-native-preview.yml'

@@ -162,7 +162,8 @@ public final class NativePlayerSmokeTest {
             assertTrue("Seletor recebe foco local",waitPlayer(instrumentation,5000,()->{
                 View overlay=screen.trackDialogDecorForTest();
                 return overlay!=null&&overlay.isAttachedToWindow()&&overlay.hasFocus()
-                    &&screen.getCurrentFocus() instanceof android.widget.Button;
+                    &&screen.getCurrentFocus() instanceof android.widget.Button
+                    &&String.valueOf(screen.getCurrentFocus().getContentDescription()).startsWith("Áudio:");
             }));
             instrumentation.runOnMainSync(()->{
                 View original=screen.getCurrentFocus();
@@ -191,7 +192,7 @@ public final class NativePlayerSmokeTest {
             assertTrue("Fixture avançando antes de trocar áudio",waitPlayer(instrumentation,8000,()->player.get().isPlaying()&&player.get().getCurrentPosition()>=2500));
             instrumentation.runOnMainSync(()->{
                 playingItem.set(player.get().getCurrentMediaItem());beforeTrackChange[0]=player.get().getCurrentPosition();
-                View audio=findByDescription(screen.getWindow().getDecorView(),"Áudios e legendas");assertNotNull(audio);assertTrue(audio.performClick());
+                assertNotNull("Modal stays mounted while playback advances",screen.trackDialogDecorForTest());
             });
             choose(instrumentation,screen,"Áudio: Inglês",false);
             assertTrue("Actual English audio selected by explicit override",waitPlayer(instrumentation,8000,()->
@@ -201,16 +202,9 @@ public final class NativePlayerSmokeTest {
                 player.get().getPlayWhenReady()&&player.get().isPlaying()&&java.util.Objects.equals(playingItem.get(),player.get().getCurrentMediaItem())
                 &&player.get().getCurrentPosition()>=beforeTrackChange[0]-500&&player.get().getCurrentPosition()<20000));
             instrumentation.runOnMainSync(()->player.get().pause());
-            instrumentation.runOnMainSync(()->{
-                View subtitle=findByDescription(screen.getWindow().getDecorView(),"Áudios e legendas");
-                assertNotNull(subtitle);assertTrue(subtitle.performClick());
-            });
             choose(instrumentation,screen,"Legendas: Inglês",false);
             assertTrue("Actual English subtitle selected by explicit override",waitPlayer(instrumentation,8000,()->
                 selectedOverride(player.get(),androidx.media3.common.C.TRACK_TYPE_TEXT,"en","eng")));
-            instrumentation.runOnMainSync(()->{
-                View subtitle=findByDescription(screen.getWindow().getDecorView(),"Áudios e legendas");assertNotNull(subtitle);assertTrue(subtitle.performClick());
-            });
             choose(instrumentation,screen,"Legendas: Português",false);
             assertTrue("Actual Portuguese subtitle selected by explicit override",waitPlayer(instrumentation,8000,()->
                 selectedOverride(player.get(),androidx.media3.common.C.TRACK_TYPE_TEXT,"pt","por")));
@@ -220,10 +214,7 @@ public final class NativePlayerSmokeTest {
                     if(cue.text!=null&&cue.text.toString().contains("Legenda de teste"))return true;
                 return false;
             }));
-            instrumentation.runOnMainSync(()->{
-                player.get().pause();View subtitle=findByDescription(screen.getWindow().getDecorView(),"Áudios e legendas");
-                assertNotNull(subtitle);assertTrue(subtitle.performClick());
-            });
+            instrumentation.runOnMainSync(()->player.get().pause());
             choose(instrumentation,screen,"Legendas: Desligadas",false);
             assertTrue("Off disables the actual text track and clears cues",waitPlayer(instrumentation,8000,()->{
                 if(!player.get().getTrackSelectionParameters().disabledTrackTypes.contains(androidx.media3.common.C.TRACK_TYPE_TEXT))return false;
@@ -231,15 +222,10 @@ public final class NativePlayerSmokeTest {
                     if(g.getType()==androidx.media3.common.C.TRACK_TYPE_TEXT&&g.isSelected())return false;
                 return player.get().getCurrentCues().cues.isEmpty();
             }));
-            instrumentation.runOnMainSync(()->{
-                View audio=findByDescription(screen.getWindow().getDecorView(),"Áudios e legendas");assertNotNull(audio);assertTrue(audio.performClick());
-            });
+            assertEquals("off",prefs.vodSubtitleMode());
             choose(instrumentation,screen,"Legendas: Automáticas",false);
             assertEquals("auto",prefs.vodSubtitleMode());
             assertTrue(waitPlayer(instrumentation,8000,()->!player.get().getTrackSelectionParameters().disabledTrackTypes.contains(androidx.media3.common.C.TRACK_TYPE_TEXT)));
-            instrumentation.runOnMainSync(()->{
-                View audio=findByDescription(screen.getWindow().getDecorView(),"Áudios e legendas");assertNotNull(audio);assertTrue(audio.performClick());
-            });
             choose(instrumentation,screen,"Áudio: Automático",false);
             assertEquals("",prefs.vodAudioLanguage());
             assertTrue("Automatic mode removes audio override",waitPlayer(instrumentation,8000,()->{
@@ -247,6 +233,11 @@ public final class NativePlayerSmokeTest {
                     if(override.getType()==androidx.media3.common.C.TRACK_TYPE_AUDIO)return false;
                 return true;
             }));
+            instrumentation.runOnMainSync(()->{
+                View conclude=trackRow(screen.trackDialogDecorForTest(),"Voltar");
+                assertNotNull("Concluir remains available",conclude);assertTrue(conclude.performClick());
+            });
+            assertTrue("Concluir closes only the modal",waitPlayer(instrumentation,5000,()->screen.trackDialogDecorForTest()==null&&!screen.isFinishing()&&player.get()!=null));
         }finally{
             prefs.rememberVodAudioLanguage(null);prefs.rememberVodSubtitleMode("");
             if(activity!=null){final NativePlayerActivity closing=activity;instrumentation.runOnMainSync(closing::finish);instrumentation.waitForIdleSync();}
@@ -267,9 +258,9 @@ public final class NativePlayerSmokeTest {
         }
         NativePlaybackPrefs prefs=new NativePlaybackPrefs(target,"preview","principal");
         try{
-            for(String file:new String[]{"wv-tracks-multi.mkv","wv-tracks-multi.ts","wv-tracks-master.m3u8"}){
+            for(String file:new String[]{"wv-tracks-multi.mkv","wv-tracks-multi.ts","wv-tracks-master.m3u8","wv-dash.mpd"}){
                 android.util.Log.i("WV_TrackTest","Testing actual container "+file);
-                boolean hasText=!file.endsWith(".ts");prefs.rememberVodAudioLanguage(null);
+                boolean hasText=!file.endsWith(".ts")&&!file.endsWith(".mpd");prefs.rememberVodAudioLanguage(null);
                 NativePlayerActivity.installTestMediaFile(file);
                 NativePlayerActivity activity=null;
                 try{
@@ -297,11 +288,9 @@ public final class NativePlayerSmokeTest {
                     // Both languages come from the actual stream or manifest.
                     choose(instrumentation,screen,"Áudio: Português",true);
                     assertTrue("Áudio PT da fonte "+file,waitPlayer(instrumentation,8000,()->selectedOverride(player.get(),androidx.media3.common.C.TRACK_TYPE_AUDIO,"pt","por")));
-                    instrumentation.runOnMainSync(()->findByDescription(screen.getWindow().getDecorView(),"Áudios e legendas").performClick());
                     choose(instrumentation,screen,"Áudio: Inglês",true);
                     assertTrue("Áudio EN da fonte "+file,waitPlayer(instrumentation,8000,()->selectedOverride(player.get(),androidx.media3.common.C.TRACK_TYPE_AUDIO,"en","eng")));
                     if(hasText){
-                        instrumentation.runOnMainSync(()->findByDescription(screen.getWindow().getDecorView(),"Áudios e legendas").performClick());
                         choose(instrumentation,screen,"Legendas: Português",true);
                         assertTrue("Legenda real da fonte "+file,waitPlayer(instrumentation,8000,()->selectedOverride(player.get(),androidx.media3.common.C.TRACK_TYPE_TEXT,"pt","por")));
                         instrumentation.runOnMainSync(()->{player.get().seekTo(2000);player.get().play();});
@@ -323,6 +312,93 @@ public final class NativePlayerSmokeTest {
             for(String asset:assets)new File(target.getCacheDir(),asset).delete();
         }
     }
+    @Test public void duplicateLanguagesAndAuthorizedExternalSubtitlesUseRealTracks() throws Exception {
+        Instrumentation instrumentation=InstrumentationRegistry.getInstrumentation();Context target=instrumentation.getTargetContext();
+        byte[] fixture;
+        try(InputStream in=instrumentation.getContext().getAssets().open("wv-vod-tracks-fixture.mp4");ByteArrayOutputStream out=new ByteArrayOutputStream()){
+            byte[] bytes=new byte[4096];int n;while((n=in.read(bytes))!=-1)out.write(bytes,0,n);fixture=out.toByteArray();
+        }
+        java.nio.ByteBuffer b=java.nio.ByteBuffer.wrap(fixture);
+        int moov=mp4Child(b,0,fixture.length,"moov"),end=moov+b.getInt(moov),audio=0;
+        for(int at=moov+8;at+8<=end;at+=b.getInt(at)){
+            if(!mp4Type(b,at).equals("trak"))continue;
+            int mdia=mp4Child(b,at+8,at+b.getInt(at),"mdia");
+            int mediaEnd=mdia+b.getInt(mdia),hdlr=mp4Child(b,mdia+8,mediaEnd,"hdlr");
+            if(!"soun".equals(mp4Fourcc(b,hdlr+16)))continue;
+            int mdhd=mp4Child(b,mdia+8,mediaEnd,"mdhd");
+            b.putShort(mdhd+(b.get(mdhd+8)==1?40:28),(short)((16<<10)|(15<<5)|18));audio++;
+        }
+        assertEquals(2,audio);
+        String url="https://fixture.invalid/duplicate.mp4";
+        JSONObject grant=NativeApi.json("subtitle_tracks",new JSONArray()
+            .put(NativeApi.json("url","https://fixture.invalid/one.srt","language","es","label","Externa SRT"))
+            .put(NativeApi.json("url","https://fixture.invalid/two.vtt","language","fr","label","Externa VTT"))
+            .put(NativeApi.json("url","https://fixture.invalid/broken.srt","language","de")));
+        java.util.List<NativeSubtitleSources.Prepared> prepared=NativeSubtitleSources.prepare(grant,(u,deadline)->{
+            if(u.endsWith("broken.srt"))throw new IOException("fixture unavailable");
+            return (u.endsWith(".srt")?"1\n00:00:01,000 --> 00:00:10,000\nSRT externa real\n":"WEBVTT\n\n00:00:01.000 --> 00:00:10.000\nVTT externa real\n").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        },1_000_000_000L);
+        assertEquals(2,prepared.size());
+        NativeApi fake=new NativeApi((path,body,bearer)->new JSONObject());
+        NativeApi.Session session=new NativeApi.Session("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            NativeApi.json("status","active","catalog_mode","m3u","code","TRACKTEST228","expires",4102444800L));
+        NativeLiveSession.install(fake,session,new JSONArray().put(NativeApi.json("kind","movie","seq",1,"name","Fixture")),0);
+        NativeLiveSession.Holder holder=NativeLiveSession.get();
+        holder.vodGrant=new NativeApi.LiveGrant(url,"auto",false,prepared,false);
+        NativePlayerActivity.installTestVodSource(()->new androidx.media3.datasource.ByteArrayDataSource(fixture));
+        NativePlaybackPrefs prefs=new NativePlaybackPrefs(target,"TRACKTEST228","principal");
+        prefs.rememberVodAudioLanguage(null);prefs.rememberVodSubtitleMode("");
+        NativePlayerActivity activity=null;
+        try{
+            activity=(NativePlayerActivity)instrumentation.startActivitySync(new Intent(target,NativePlayerActivity.class)
+                .putExtra("title","Fixture").putExtra("url",url).putExtra("live",false).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            final NativePlayerActivity screen=activity;AtomicReference<Player> player=new AtomicReference<>();
+            AtomicReference<java.util.List<MediaTrackHelper.Choice>> choices=new AtomicReference<>();
+            assertTrue("Both same-language audio groups and external subtitles actually exposed",waitPlayer(instrumentation,15000,()->{
+                PlayerView pv=findPlayer(screen.getWindow().getDecorView());Player x=pv==null?null:pv.getPlayer();player.set(x);
+                if(x==null||x.getPlaybackState()!=Player.STATE_READY)return false;
+                choices.set(MediaTrackHelper.choices(x.getCurrentTracks(),androidx.media3.common.C.TRACK_TYPE_AUDIO));
+                return choices.get().size()==2&&MediaTrackHelper.choices(x.getCurrentTracks(),androidx.media3.common.C.TRACK_TYPE_TEXT).size()==4;
+            }));
+            assertNotEquals(choices.get().get(0).getKey(),choices.get().get(1).getKey());
+            assertNotEquals(choices.get().get(0).getTitle(),choices.get().get(1).getTitle());
+            AtomicReference<androidx.media3.common.MediaItem> item=new AtomicReference<>();
+            instrumentation.runOnMainSync(()->{
+                player.get().pause();player.get().seekTo(3000);item.set(player.get().getCurrentMediaItem());
+                assertTrue(findByDescription(screen.getWindow().getDecorView(),"Áudios e legendas").performClick());
+            });
+            for(MediaTrackHelper.Choice choice:choices.get()){
+                choose(instrumentation,screen,"Áudio: "+choice.getTitle(),true);
+                assertTrue(waitPlayer(instrumentation,8000,()->{
+                    androidx.media3.common.TrackSelectionOverride o=player.get().getTrackSelectionParameters().overrides.get(choice.getGroup().getMediaTrackGroup());
+                    return o!=null&&o.trackIndices.contains(choice.getIndex())&&player.get().getCurrentMediaItem().equals(item.get());
+                }));
+            }
+            for(String label:new String[]{"SRT","VTT"}){
+                AtomicReference<String> title=new AtomicReference<>();
+                instrumentation.runOnMainSync(()->{
+                    for(MediaTrackHelper.Choice c:MediaTrackHelper.choices(player.get().getCurrentTracks(),androidx.media3.common.C.TRACK_TYPE_TEXT))
+                        if(c.getTitle().contains("Externa "+label))title.set(c.getTitle());
+                });
+                assertNotNull("Authorized external track "+label,title.get());
+                choose(instrumentation,screen,"Legendas: "+title.get(),true);
+                instrumentation.runOnMainSync(()->{player.get().seekTo(3000);player.get().play();});
+                assertTrue("Actual decoded cue "+label,waitPlayer(instrumentation,8000,()->{
+                    for(androidx.media3.common.text.Cue cue:player.get().getCurrentCues().cues)
+                        if(cue.text!=null&&cue.text.toString().contains(label+" externa real"))return true;
+                    return false;
+                }));
+                instrumentation.runOnMainSync(()->player.get().pause());
+            }
+            choose(instrumentation,screen,"Legendas: Desligadas",true);
+            assertTrue(waitPlayer(instrumentation,5000,()->player.get().getTrackSelectionParameters().disabledTrackTypes.contains(androidx.media3.common.C.TRACK_TYPE_TEXT)&&player.get().getCurrentCues().cues.isEmpty()));
+        }finally{
+            if(activity!=null){final NativePlayerActivity closing=activity;instrumentation.runOnMainSync(closing::finish);instrumentation.waitForIdleSync();}
+            NativePlayerActivity.installTestVodSource(null);NativeLiveSession.clear(holder);
+            prefs.rememberVodAudioLanguage(null);prefs.rememberVodSubtitleMode("");
+        }
+    }
+
     private static View trackRow(View v,String prefix){
         if(v==null)return null;
         CharSequence desc=v.getContentDescription();
@@ -344,6 +420,9 @@ public final class NativePlayerSmokeTest {
             +" enabled="+v.isEnabled()+" visibleRect="+visible+":"+r+" scroll="+v.getScrollX()+","+v.getScrollY();
     }
     private void choose(Instrumentation instrumentation,NativePlayerActivity screen,String startsWith,boolean accessibility){
+        AtomicReference<View> originalPanel=new AtomicReference<>();
+        instrumentation.runOnMainSync(()->originalPanel.set(screen.trackDialogDecorForTest()));
+        assertNotNull("Mounted track panel",originalPanel.get());
         boolean ready=waitPlayer(instrumentation,5000,()->{
             View decor=screen.trackDialogDecorForTest();View row=trackRow(decor,startsWith);
             android.graphics.Rect visible=new android.graphics.Rect();
@@ -381,17 +460,17 @@ public final class NativePlayerSmokeTest {
             });
             fail("Diálogo focado e alvo plenamente visível: "+debug[0]);
         }
-        if(!waitPlayer(instrumentation,5000,()->screen.trackDialogDecorForTest()==null)){
-            final String[] details={""};
-            instrumentation.runOnMainSync(()->{
-                View current=screen.trackDialogDecorForTest(), row=trackRow(current,startsWith);
-                PlayerView pv=findPlayer(screen.getWindow().getDecorView());Player player=pv==null?null:pv.getPlayer();
-                details[0]=" modal="+trackViewState(current)+" row="+trackViewState(row)+" focus="+trackViewState(screen.getCurrentFocus())
-                    +(player==null?"":" state="+player.getPlaybackState()+" groups="+player.getCurrentTracks().getGroups().size());
-            });
-            android.util.Log.e("WV_TrackTest","Touch did not close: "+startsWith+details[0]);
-            fail("Diálogo fechado: "+startsWith+details[0]);
-        }
+        assertTrue("Selecting a track retains the identical mounted panel and row focus: "+startsWith,
+            waitPlayer(instrumentation,5000,()->{
+                View modal=screen.trackDialogDecorForTest();
+                View row=trackRow(modal,startsWith);
+                return modal==originalPanel.get()&&modal.hasFocus()&&row!=null&&row.hasFocus();
+            }));
+        if(!startsWith.contains("Automát"))assertTrue("Checkmark reflects real renderer state: "+startsWith,
+            waitPlayer(instrumentation,8000,()->{
+                View row=trackRow(screen.trackDialogDecorForTest(),startsWith);
+                return row!=null&&row.isSelected()&&String.valueOf(row.getContentDescription()).contains("selecionada");
+            }));
     }
     private void activateTrackTarget(View decor,View row,android.graphics.Rect visible,
                                      android.graphics.Rect overlayRect,String startsWith,boolean accessibility){
@@ -885,8 +964,13 @@ public final class NativePlayerSmokeTest {
             AtomicReference<View> opened=new AtomicReference<>(), focused=new AtomicReference<>();
             instrumentation.runOnMainSync(()->{
                 View controls=findByDescription(activity.getWindow().getDecorView(),"Áudios e legendas");assertNotNull(controls);controls.performClick();
-                opened.set(activity.trackDialogDecorForTest());focused.set(activity.getCurrentFocus());
+                opened.set(activity.trackDialogDecorForTest());
             });
+            assertTrue("Initially focused actual audio row",waitPlayer(instrumentation,5000,()->{
+                View f=activity.getCurrentFocus();
+                if(f==null||!String.valueOf(f.getContentDescription()).startsWith("Áudio:"))return false;
+                focused.set(f);return true;
+            }));
             assertTrue("Verified group fetches dubbed version inline, without replacing modal or inventing a Portuguese track",
                 waitPlayer(instrumentation,10000,()->{
                     View modal=activity.trackDialogDecorForTest();
