@@ -207,6 +207,120 @@ class GroupedVodTests(unittest.TestCase):
         self.assertNotIn('_relay_logo',annotate_home(self.store,'owner',rev,seed)[0])
         self.assertEqual(annotate_home(self.store,'owner',rev,seed,relay_art=True)[0]['_relay_logo'],'https://covers.example/series.jpg')
 
+    def test_visited_provider_identity_joins_only_certified_exact_sources_and_rolls_back(self):
+        from vod_grouped_index import certify_provider_identity,record_provider_identity
+        rows=[
+            ('movie','Cinema','Família (1991)',''),
+            ('movie','Cinema','Família',''),
+            ('movie','Cinema','Família (2019)',''),
+            ('movie','Adultos XXX','Família',''),
+        ]
+        rev=self.load(rows)
+        def proof(seq,year='1991',tmdb='123',declared=True):
+            item=self.store.item_metadata('owner',rev,seq,kind='movie')
+            doc={'name':'Família','releaseDate':year+'-01-01','tmdb_id':tmdb}
+            return certify_provider_identity(item,doc,{'stream_id':seq} if declared else {},str(seq))
+        first,bad=proof(2);self.assertFalse(bad);self.assertIsNotNone(first)
+        self.assertTrue(record_provider_identity(self.store,'owner',rev,2,first))
+        self.assertEqual(len(variants(self.store,'owner',rev,'movie',2)['items']),1)
+        known,_=proof(1);self.assertTrue(record_provider_identity(self.store,'owner',rev,1,known))
+        joined=variants(self.store,'owner',rev,'movie',1)
+        self.assertEqual([r['seq'] for r in joined['items']],[1,2])
+        self.assertEqual(joined['variants_count'],2)
+        epoch=joined['vod_identity_epoch'];self.assertGreater(epoch,0)
+        self.assertEqual([r['seq'] for r in variants(self.store,'owner',rev,'movie',3)['items']],[3])
+        absent,_=proof(2,declared=False);self.assertIsNone(absent)
+        adult,_=proof(4);self.assertIsNone(adult)
+        self.assertFalse(record_provider_identity(self.store,'other',rev,2,first))
+        self.assertFalse(record_provider_identity(self.store,'owner','old-revision',2,first))
+        self.assertFalse(record_provider_identity(self.store,'owner',rev,2,first))
+        self.assertEqual(variants(self.store,'owner',rev,'movie',1)['vod_identity_epoch'],epoch)
+        # A later matching external ID may add an independent IMDb alias
+        # without revoking the existing certified TMDB link.
+        extended=dict(first,imdb='tt1234567')
+        self.assertTrue(record_provider_identity(self.store,'owner',rev,2,extended))
+        self.assertEqual(variants(self.store,'owner',rev,'movie',1)['variants_count'],2)
+        # Even without a new date, an explicit changed ID invalidates a
+        # previously certified physical source.
+        changed,bad=certify_provider_identity(self.store.item_metadata('owner',rev,2,kind='movie'),
+                    {'name':'Família','tmdb_id':'456'},{'stream_id':2},'2')
+        self.assertFalse(bad);self.assertIsNotNone(changed)
+        self.assertTrue(record_provider_identity(self.store,'owner',rev,2,changed))
+        split=variants(self.store,'owner',rev,'movie',1)
+        self.assertEqual([r['seq'] for r in split['items']],[1])
+        self.assertEqual([r['seq'] for r in variants(self.store,'owner',rev,'movie',2)['items']],[2])
+        self.assertGreater(split['vod_identity_epoch'],epoch)
+        self.assertFalse(record_provider_identity(self.store,'owner',rev,2,first))
+        # The stored row, not merely the caller's transformed title,
+        # is authoritative even when the numeric locator happens to match.
+        unrelated,_=certify_provider_identity({'kind':'movie','name':'Different'},
+            {'name':'Different','year':'2019','tmdb_id':123},{'stream_id':3},'3')
+        self.assertTrue(record_provider_identity(self.store,'owner',rev,3,unrelated))
+        self.assertEqual(variants(self.store,'owner',rev,'movie',3)['variants_count'],1)
+        self.assertEqual(self.store.vod_browse('owner',rev,'movie')['total'],4)
+
+    def test_visited_identity_requires_physical_id_title_and_year_not_poster_fallback(self):
+        from vod_grouped_index import certify_provider_identity
+        item={'kind':'movie','name':'Obra (2021)','_provider_metadata':{}}
+        info={'name':'Obra','releaseDate':'2021-01-01','tmdb_id':123}
+        for changed,raw,expected,conflict in (
+            (dict(info,name='Outra'),{'stream_id':9},'9',True),
+            (dict(info,releaseDate='2022-01-01'),{'stream_id':9},'9',True),
+            (dict(info),{'stream_id':10},'9',True),
+            (dict(info),{},'9',False),
+            ({'name':'Obra','releaseDate':'2021-01-01','poster':'https://image.tmdb.org/t/p/w185/foo.jpg'},{'stream_id':9},'9',False),
+            (dict(info,name=''),{'stream_id':9},'9',False)):
+            proof,bad=certify_provider_identity(item,changed,raw,expected)
+            self.assertIsNone(proof);self.assertEqual(bad,conflict)
+        series={'kind':'series','name':'Obra','_provider_metadata':{'series_id':'7'}}
+        self.assertIsNone(certify_provider_identity(series,info,{},'7',episode_member=False)[0])
+        self.assertIsNotNone(certify_provider_identity(series,info,{},'7',episode_member=True)[0])
+
+    def test_visited_identity_survives_reopen_and_deferred_index_without_new_requests(self):
+        from vod_grouped_index import certify_provider_identity,record_provider_identity
+        rows=[('movie','Cinema','Fixture (2021)',''),('movie','Cinema','Fixture [4K]','')]
+        rev=self.load(rows,owner='legacy')
+        for seq in (1,2):
+            item=self.store.item_metadata('legacy',rev,seq,kind='movie')
+            proof,bad=certify_provider_identity(item,{'name':'Fixture','year':'2021','tmdb_id':123},{'stream_id':seq},str(seq))
+            self.assertFalse(bad)
+            self.assertTrue(record_provider_identity(self.store,'legacy',rev,seq,proof))
+        reopened=CatalogStore(self.store.path)
+        with self.assertRaises(Pending):browse(reopened,'legacy',rev,'movie',None)
+        for _ in range(100):
+            try:
+                self.assertEqual(browse(reopened,'legacy',rev,'movie',None)['total'],1)
+                self.assertEqual(variants(reopened,'legacy',rev,'movie',1)['variants_count'],2)
+                break
+            except Pending:time.sleep(.02)
+        else:self.fail('background rebuild missed persisted proof')
+
+    def test_visited_identity_concurrent_details_and_busy_budget_are_bounded(self):
+        from vod_grouped_index import certify_provider_identity,record_provider_identity
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        from unittest.mock import patch
+        rev=self.load([('movie','Cinema','Obra (2021)',''),('movie','Cinema','Obra',''),('movie','Cinema','Obra [4K]','')])
+        proofs=[]
+        for seq in (1,2,3):
+            item=self.store.item_metadata('owner',rev,seq,kind='movie')
+            proofs.append(certify_provider_identity(item,{'name':'Obra','year':'2021','tmdb_id':123},{'stream_id':seq},str(seq))[0])
+        with self.store.connect() as lock:
+            lock.execute('BEGIN IMMEDIATE')
+            start=time.monotonic()
+            self.assertFalse(record_provider_identity(self.store,'owner',rev,1,proofs[0]))
+            self.assertLess(time.monotonic()-start,1.0)
+        gate=Barrier(2)
+        def write(seq):
+            gate.wait()
+            return record_provider_identity(self.store,'owner',rev,seq,proofs[seq-1])
+        with ThreadPoolExecutor(max_workers=2) as pool:self.assertTrue(all(pool.map(write,(1,2))))
+        self.assertEqual(variants(self.store,'owner',rev,'movie',1)['variants_count'],2)
+        with patch('vod_grouped_index.MAX_IDENTITY_PROOFS',2):
+            self.assertFalse(record_provider_identity(self.store,'owner',rev,3,proofs[2]))
+            self.assertEqual(variants(self.store,'owner',rev,'movie',1)['variants_count'],2)
+            self.assertEqual(variants(self.store,'owner',rev,'movie',3)['variants_count'],1)
+
     def test_old_algorithm_marker_retrofit_keeps_raw_revision(self):
         rev=self.load([('movie','A','Filme','year="2021"'),('movie','B','Filme (2021)','')])
         with self.store.connect() as db:

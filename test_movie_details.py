@@ -487,6 +487,63 @@ https://different.example.org/movie/fixtureUser/fixturePass/1869.mp4
                 self.assertEqual(conflict['cast'],[])
 
 
+    def test_visited_m3u_details_persist_verified_identity_and_incrementally_rollback(self):
+        import io,time
+        _,device,_=self.post('/api/device/register',{})
+        owner=device['code']
+        with server.connect() as db:
+            db.execute('UPDATE devices SET expires=4000000000 WHERE code=?',(owner,))
+        manifest=b"""#EXTM3U
+#EXTINF:-1 group-title="Cinema",Family fixture (1991)
+https://provider.example.org/movie/fixtureUser/fixturePass/1868.mp4
+#EXTINF:-1 group-title="Legendados",Family fixture [L]
+https://provider.example.org/movie/fixtureUser/fixturePass/1869.mp4
+#EXTINF:-1 group-title="Cinema",Family fixture (2019)
+https://provider.example.org/movie/fixtureUser/fixturePass/1870.mp4
+"""
+        catalog=server.CATALOG_V3
+        with catalog.store.connect() as db:db.execute('INSERT INTO catalog_vod_group_optin VALUES (?)',(owner,))
+        revision=catalog.store.import_stream(owner,io.BytesIO(manifest))['version']
+        saved='https://provider.example.org/get.php?username=fixtureUser&password=fixturePass&type=m3u_plus&output=mpegts'
+        with catalog.store.connect() as db:
+            db.execute('INSERT INTO m3u_refresh_sources VALUES (?,?,?)',(owner,revision,catalog.vault.seal(saved,'m3u:'+owner+':'+revision)))
+        payload={'token':device['token'],'version':revision}
+        seen=[];identity={'1868':123,'1869':123}
+        def request(source,action,**params):
+            ident=params['vod_id'];seen.append(ident)
+            self.assertEqual(action,'get_vod_info');self.assertEqual(params['max_bytes'],512*1024)
+            return None,{'info':{'name':'Family fixture','releasedate':'1991-01-01','tmdb_id':identity[ident],
+                'plot':'Real provider synopsis','cast':'Real Actor'},'movie_data':{'stream_id':int(ident)}}
+        def variants(seq):
+            status,response,_=self.post('/api/device/catalog/vod-variants',{**payload,'kind':'movie','seq':seq})
+            self.assertEqual(status,200,response)
+            return response
+        with patch.object(catalog.direct,'_request',side_effect=request),patch.object(server.MOVIE_METADATA,'movie',return_value=None):
+            self.assertEqual(self.post('/api/device/movie/details',{**payload,'seq':2})[0],200)
+            self.assertEqual(variants(2)['variants_count'],1)
+            status,details,_=self.post('/api/device/movie/details',{**payload,'seq':1})
+            self.assertEqual(status,200)
+            data=variants(1)
+            self.assertEqual(details['vod_identity_epoch'],data['vod_identity_epoch'])
+            self.assertEqual([r['seq'] for r in data['items']],[1,2])
+            self.assertGreater(data['vod_identity_epoch'],0)
+            self.assertEqual(variants(3)['variants_count'],1)
+            self.assertEqual(seen,['1869','1868'])
+            with catalog.store.connect() as db:
+                proof=db.execute('SELECT tmdb,provider_id,year,blocked FROM catalog_vod_identity_proofs ORDER BY seq').fetchall()
+                self.assertEqual([tuple(row) for row in proof],[('123','1868','1991',0),('123','1869','1991',0)])
+            with catalog._m3u_detail_lock:
+                key=next(k for k in catalog._m3u_detail_cache if k[2]==2)
+                _,stale,info=catalog._m3u_detail_cache[key]
+                catalog._m3u_detail_cache[key]=(time.monotonic()-1,stale,info)
+            identity['1869']=456
+            self.assertEqual(self.post('/api/device/movie/details',{**payload,'seq':2})[0],200)
+            split=variants(1)
+            self.assertEqual(split['variants_count'],1)
+            self.assertEqual(variants(2)['variants_count'],1)
+            self.assertGreater(split['vod_identity_epoch'],data['vod_identity_epoch'])
+            self.assertEqual(seen,['1869','1868','1869'])
+
     def test_series_provider_id_and_episode_membership_or_public_exact_fallback(self):
         import io,time
         _,device,_=self.post('/api/device/register',{})

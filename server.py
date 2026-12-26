@@ -18029,7 +18029,7 @@ class Handler(BaseHTTPRequestHandler):
         # may provide a metadata-only Xtream record even when M3U lacks facts.
         # Never use it for artwork-only, title search or an unlicensed entry.
         if not artwork_only and not legacy and published['mode']=='m3u' and not adult and (not known.get('overview') or not known.get('cast')):
-            info,private=catalog.m3u_vod_details(owner,revision,item['seq'],item)
+            info,private=catalog.m3u_vod_details(owner,revision,item['seq'],item,authorized=lambda:verify_current()==200)
             if adult_metadata(info):
                 if policy.configured:self.parental_require(policy,True)
                 if family:return self.send(403,{'error':'Categoria protegida'})
@@ -18300,6 +18300,12 @@ class Handler(BaseHTTPRequestHandler):
 
         status=verify_current()
         if status!=200:return self.send(status,{'error':messages[status]})
+        if not legacy and published['mode']=='m3u':
+            from vod_grouped_index import identity_epoch
+            with catalog.store.connect() as proof_db:
+                active=catalog.store._active(proof_db,owner)
+                if not active or active['id']!=revision:return self.send(409,{'error':messages[409]})
+                result['vod_identity_epoch']=identity_epoch(proof_db,active['storage_id'])
         return self.send(200,result,headers={'Cache-Control':'no-store'})
 
     def send_episode_response(self,rows,version=None,*,vod_groups=False):
