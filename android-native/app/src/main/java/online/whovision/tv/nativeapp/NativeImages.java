@@ -206,8 +206,12 @@ final class NativeImages {
         try{if(scope!=active)return;ByteArrayOutputStream bytes=new ByteArrayOutputStream();bitmap.compress(logo?Bitmap.CompressFormat.PNG:Bitmap.CompressFormat.JPEG,92,bytes);if(bytes.size()>MAX_BYTES)return;synchronized(FILE_LOCK){if(scope!=active||!scope.hash.equals(readMarker())||cache.getUsableSpace()<32L*1024*1024)return;File f=new File(cache,key);if(f.isFile())return;try(FileOutputStream out=new FileOutputStream(f)){bytes.writeTo(out);}trimAfterWrite(bytes.size());}}catch(Exception ignored){}
     }
     /** Queue every cover (deduped) so the next open is instant. */
-    void warm(java.util.List<String> candidates) {
-        Scope scope = active;
+    void warm(java.util.List<String> candidates){warm(active,candidates);}
+    void warmForScope(String expected,java.util.List<String> candidates){
+        Scope scope=active;if(scope==null||!scope.hash.equals(hash(expected)))return;
+        warm(scope,candidates);
+    }
+    private void warm(Scope scope,java.util.List<String> candidates) {
         if (scope == null || candidates == null) return;
         for (String candidate : NativeParity.warmupOrder(candidates)) {
             String src = allowed(candidate);
@@ -243,6 +247,41 @@ final class NativeImages {
             try{visibleIo.execute(()->{try{if(scope!=active)return;Bitmap b=loadShared(key,src,scope);if(b!=null&&scope==active){ram.put(key,b);success.incrementAndGet();}}finally{done.countDown();}});}catch(java.util.concurrent.RejectedExecutionException ignored){done.countDown();}
         }
         try{done.await(Math.max(1,budgetMs),java.util.concurrent.TimeUnit.MILLISECONDS);}catch(InterruptedException interrupted){Thread.currentThread().interrupt();}
+        return success.get();
+    }
+
+    /** A warm target is a real role-specific card, not a guessed URL. */
+    static final class WarmTarget {
+        final java.util.List<String> candidates;final NativeArtwork.Role role;
+        WarmTarget(java.util.List<String> urls,NativeArtwork.Role role){candidates=urls;this.role=role;}
+    }
+    int warmInitialTargets(java.util.List<WarmTarget> targets,String expected,long budgetMs){
+        Scope scope=active;if(scope==null||closed||!scope.hash.equals(hash(expected))||targets==null||targets.isEmpty())return 0;
+        int count=Math.min(NativeEntrySyncPlan.MAX_ART,targets.size());
+        CountDownLatch done=new CountDownLatch(count);
+        java.util.concurrent.atomic.AtomicInteger success=new java.util.concurrent.atomic.AtomicInteger();
+        for(int n=0;n<count;n++){
+            WarmTarget target=targets.get(n);
+            try{visibleIo.execute(()->{
+                try{
+                    if(scope!=active||target==null||target.candidates==null)return;
+                    for(String candidate:target.candidates){
+                        if(scope!=active||Thread.currentThread().isInterrupted())return;
+                        String src=allowed(candidate,target.role==NativeArtwork.Role.BACKDROP);if(src.isEmpty())continue;
+                        String key=hash(scope.hash+"|"+src),failureKey=key+"|"+String.valueOf(target.role);
+                        if(failures.isFailed(failureKey,System.currentTimeMillis()))continue;
+                        Bitmap bitmap=ram.get(key);
+                        if(bitmap==null&&BuildConfig.DEBUG&&testArtwork!=null&&src.contains("/wv_fixture_"))bitmap=testArtwork.draw(src);
+                        if(bitmap==null)bitmap=loadShared(key,src,scope);
+                        if(bitmap!=null&&scope==active&&NativeArtwork.acceptable(target.role,bitmap.getWidth(),bitmap.getHeight())){
+                            ram.put(key,bitmap);success.incrementAndGet();return;
+                        }
+                        if(scope==active)failures.markFailed(failureKey,System.currentTimeMillis());
+                    }
+                }finally{done.countDown();}
+            });}catch(RejectedExecutionException ignored){done.countDown();}
+        }
+        try{done.await(Math.max(1,budgetMs),TimeUnit.MILLISECONDS);}catch(InterruptedException stop){Thread.currentThread().interrupt();}
         return success.get();
     }
 
