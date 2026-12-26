@@ -188,9 +188,9 @@ button.danger{color:var(--red);border-color:#75465c;background:#362332}
 .accessField.accessUrl{grid-template-columns:minmax(0,1fr) auto}.accessField.accessUrl .sourceValue{grid-column:1/-1;grid-row:2;white-space:nowrap;overflow-x:auto;overflow-wrap:normal;word-break:normal;max-width:100%;padding:5px 0;scrollbar-width:thin}.accessField.accessUrl button{grid-row:1;min-height:36px!important}
 .playlistActions{display:grid!important;grid-template-columns:repeat(auto-fit,minmax(105px,1fr));gap:6px}.playlistActions button{font-size:.77rem;padding:7px 6px;white-space:normal}.playlistActions [data-delete-playlist]{color:#ffb7c6;border-color:#744455;background:#2d1b27}
 .resellerNetwork{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:12px}.resellerPremium{display:grid;gap:12px;padding:14px;border:1px solid #494057;background:linear-gradient(135deg,#231c32,#161620 70%);border-radius:16px;min-width:0}
-.resellerTop{display:flex;align-items:center;gap:9px;min-width:0}.resellerTop strong{min-width:0;overflow-wrap:anywhere;flex:1;font-size:1.06rem}.resellerAvatar{display:grid;place-items:center;width:40px;height:40px;flex:0 0 40px;border-radius:12px;background:#35264d;color:#e5cbff;font-weight:800}
+.resellerTop{display:flex;align-items:center;gap:9px;min-width:0;flex-wrap:wrap}.resellerTop strong{min-width:0;overflow-wrap:anywhere;flex:1;font-size:1.06rem}.resellerAvatar{display:grid;place-items:center;width:40px;height:40px;flex:0 0 40px;border-radius:12px;background:#35264d;color:#e5cbff;font-weight:800}
 .resellerBalance{display:grid;grid-template-columns:repeat(auto-fit,minmax(116px,1fr));gap:7px}.resellerBalance>div{padding:10px;border:1px solid #3b314d;border-radius:10px;background:#15131e;display:grid;gap:2px;min-width:0}.resellerBalance b{font-size:1.25rem;overflow-wrap:anywhere;color:#e5d2ff}.resellerBalance small{font-size:.72rem}
-.resellerMainActions{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:7px}.resellerMainActions a{display:flex;justify-content:center;align-items:center;min-height:44px;text-decoration:none;border:1px solid #8462bb;background:#51338a;border-radius:9px;color:white;font-weight:700;padding:7px 12px}.resellerCreditActions{display:grid;grid-template-columns:repeat(auto-fit,minmax(90px,1fr));gap:6px}.resellerCreditActions button{font-size:.78rem;padding:6px}
+.resellerMainActions{display:flex;flex-wrap:wrap;gap:7px;min-width:0}.resellerMainActions>*{flex:1 1 auto;min-width:0}.resellerMainActions details{position:relative}.resellerMainActions summary{cursor:pointer;display:flex;justify-content:center;align-items:center;min-height:44px;border:1px solid #8462bb;border-radius:9px;padding:7px 12px}.resellerMainActions details a{margin-top:6px}.resellerMainActions a{display:flex;justify-content:center;align-items:center;min-height:44px;text-decoration:none;border:1px solid #8462bb;background:#51338a;border-radius:9px;color:white;font-weight:700;padding:7px 12px}.resellerCreditActions{display:grid;grid-template-columns:repeat(auto-fit,minmax(90px,1fr));gap:6px}.resellerCreditActions button{font-size:.78rem;padding:6px}
 .resellerLinks{display:flex;gap:8px;flex-wrap:wrap}.resellerLinks a{text-decoration:none;border:1px solid #41374e;padding:10px 12px;border-radius:9px;color:#d8c2f3;background:#191622;font-size:.82rem}
 /* Janela de sincronização premium: vidro fosco, entrada/saída suaves, sem cobrir a navegação. */
 #syncCenter{position:fixed;z-index:25;right:calc(16px + env(safe-area-inset-right,0px));bottom:calc(18px + env(safe-area-inset-bottom,0px));width:min(390px,calc(100vw - 32px));border:1px solid #a987e066;border-radius:20px;background:linear-gradient(150deg,#3a2563d9,#1b1729e6 62%,#14121fee);-webkit-backdrop-filter:blur(18px) saturate(1.5);backdrop-filter:blur(18px) saturate(1.5);box-shadow:0 18px 54px #05030d99,inset 0 1px 0 #ffffff1f;padding:14px 16px;max-height:min(65dvh,560px);overflow:auto;overscroll-behavior:contain;scrollbar-width:none;transition:opacity .38s ease,transform .45s cubic-bezier(.22,1,.36,1),width .38s ease,bottom .45s cubic-bezier(.22,1,.36,1),right .45s cubic-bezier(.22,1,.36,1),padding .38s ease;animation:syncIn .5s cubic-bezier(.22,1,.36,1)}
@@ -304,6 +304,28 @@ small{font-size:.86rem;line-height:1.45}.sectionLabel{font-size:.72rem;letter-sp
 .pinClient:disabled{opacity:.55}
 .clientPremium[data-pinned="true"]{border-color:#8f6fe8;box-shadow:0 10px 30px #7c4dff33}
 @media(max-width:355px){.clientHead{gap:7px}.clientStatus{padding:4px 7px}}
+/* Inicio padrao ativos (conteudo da referencia, identidade WhoVision) */
+.homeSearch{flex:1;min-width:0;max-width:520px}.homeSearch input{border-radius:999px;padding-left:16px}
+#bellBtn{position:relative;display:grid;place-items:center;width:44px;height:44px;min-height:44px;padding:0;border-radius:50%;flex:none}
+#bellBadge{position:absolute;top:-4px;right:-4px;min-width:19px;height:19px;border-radius:999px;background:#e5484d;color:#fff;font-size:.68rem;font-weight:800;display:grid;place-items:center;padding:0 5px}
+.homeHero{background:radial-gradient(circle at 100% 0%,#4a2d7a 0,transparent 55%),linear-gradient(150deg,#221a38,#151824 70%);border-color:#5d448a}
+.homeBig{font-size:clamp(2.6rem,7vw,4rem);font-weight:800;line-height:1.05;letter-spacing:-.04em}
+.homeBar{height:9px;border-radius:99px;background:#2a2438;overflow:hidden;margin:14px 0}.homeBar span{display:block;height:100%;background:linear-gradient(90deg,#57c98a,#92e4b3);border-radius:99px}
+.homeTri{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}.homeTri>div{border-left:3px solid #57c98a;padding-left:12px;min-width:0}
+.homeTri>div:nth-child(2){border-color:#e0a458}.homeTri>div:nth-child(3){border-color:#e5484d}
+.homeTri strong{display:block;font-size:1.7rem}.homeGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}
+.homeMini{background:#12141f;border:1px solid var(--line);border-radius:14px;padding:16px;min-width:0}
+.homeMini strong{display:block;font-size:2rem;line-height:1.15;margin:4px 0}
+.homeAlert{background:#3a2a14;border:1px solid #8a6428;color:#ffe2b0;border-radius:14px;padding:16px}
+.homeTable{width:100%;border-collapse:collapse}.homeTable th,.homeTable td{padding:11px 8px;border-bottom:1px solid var(--line);text-align:left}
+.homeTable td:nth-child(2),.homeTable td:nth-child(3),.homeTable th:nth-child(2),.homeTable th:nth-child(3){text-align:right}
+.homeBars{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px;align-items:end;height:170px;margin-top:14px}
+.homeBarCol{display:grid;gap:6px;justify-items:center;align-content:end;height:100%}.homeBarCol i{display:block;width:min(52px,80%);background:linear-gradient(180deg,#b28aff,#7447cc);border-radius:8px 8px 3px 3px;min-height:4px}
+.navShort{display:none}
+@media(max-width:700px){.navFull{display:none}.navShort{display:inline}.homeSearch{display:none}.account{display:none}.appHead{gap:6px;padding-inline:10px}#bellBtn{width:40px;height:40px;min-height:40px}.mobileBrand{font-size:1.05rem}
+ #nav button.activate{flex:0 0 64px;background:linear-gradient(150deg,#8b5cf6,#6d36b9);border-radius:18px;transform:translateY(-14px);min-height:60px;box-shadow:0 10px 24px #6d36b966}
+ .homeTri{gap:6px}.homeTri strong{font-size:1.35rem}}
+
 """
 
 BODY = """
@@ -320,9 +342,9 @@ BODY = """
 <button type="button" data-nav="clients"><span class="navIcon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M6 16c0-3 6-3 6 0m2-6h4m-4 4h4"/></svg></span>Clientes</button>
 <button type="button" data-nav="activate" class="activate"><span class="navIcon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><path d="M12 4v16M4 12h16"/></svg></span>Ativar</button>
 <button type="button" data-nav="resellers"><span class="navIcon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><path d="M3 10h18L18 4H6zM5 10v10h14V10m-9 10v-5h4v5"/></svg></span>Revendas</button>
-<button type="button" data-nav="settings" aria-label="Configurações"><span class="navIcon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M4.9 4.9l2.1 2.1m10 10 2.1 2.1m0-14.2-2.1 2.1m-10 10-2.1 2.1"/></svg></span><span class="navFull">Configurações</span><span class="navShort">Ajustes</span></button>
+<button type="button" data-nav="settings" aria-label="Configurações"><span class="navIcon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M4.9 4.9l2.1 2.1m10 10 2.1 2.1m0-14.2-2.1 2.1m-10 10-2.1 2.1"/></svg></span><span class="navFull">Configurações</span><span class="navShort">Mais</span></button>
 </nav>
-<header class="appHead"><div class="brand mobileBrand">__WV_BRAND_MARK__<span class="brandText">Who<b>Vision</b></span></div><div class="topContext"><span class="contextMark" aria-hidden="true">◈</span><span>Área de trabalho <b id="currentPage"></b></span></div><div class="account"><span id="accountRole" class="accountRole"></span><small class="identity" id="accountEmail"></small></div><button type="button" id="helpBtn" aria-label="Ajudas e Links" title="Ajudas e Links">?</button><button type="button" id="profileBtn" aria-label="Meu perfil" title="Meu perfil"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6 8-6s8 2 8 6"/></svg></button></header>
+<header class="appHead"><div class="brand mobileBrand">__WV_BRAND_MARK__<span class="brandText">Who<b>Vision</b></span></div><div class="topContext"><span class="contextMark" aria-hidden="true">◈</span><span>Área de trabalho <b id="currentPage"></b></span></div><label class="homeSearch"><span hidden>Buscar</span><input id="homeSearch" type="search" placeholder="Buscar MAC, cliente, usuário" autocomplete="off"></label><button type="button" id="bellBtn" aria-label="Notificações"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 8-3 8h18s-3-1-3-8M10 21a2 2 0 0 0 4 0"/></svg><span id="bellBadge" hidden></span></button><div class="account"><span id="accountRole" class="accountRole"></span><small class="identity" id="accountEmail"></small></div><button type="button" id="helpBtn" aria-label="Ajudas e Links" title="Ajudas e Links">?</button><button type="button" id="profileBtn" aria-label="Meu perfil" title="Meu perfil"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6 8-6s8 2 8 6"/></svg></button></header>
 <main id="page" aria-label="Área de trabalho"></main><p id="toast" role="status" aria-live="polite"></p>
 </div>
 <aside id="syncCenter" hidden aria-label="Sincronização de listas"></aside><dialog id="operation" aria-labelledby="operationTitle"></dialog>
@@ -376,7 +398,7 @@ const dateNow=()=>Math.floor(Date.now()/1000);
 const expiryDateBrt=x=>Number(x)>0?new Date((Number(x)-10800)*1000).toISOString().slice(0,10):'';
 const monthlyCreditText=days=>(days/30).toLocaleString('pt-BR',{maximumFractionDigits:6})+' crédito'+(Math.abs(days)===30?'':'s');
 const seen=d=>Math.max(Number(d.last_seen_at||0),Number(d.seen||0));
-let page='home',account=null,devices=[],archivedDevices=[],trashPage=1,groups=[],wallet=null,network=[],summary=null,selectedClientCode=null;
+let page='home',account=null,devices=[],archivedDevices=[],trashPage=1,groups=[],wallet=null,network=[],summary=null,homeData=null,homeFetchTimer=0,selectedClientCode=null;
 let filter='all',query='',groupFilter='',clientPage=1,historyPage=1,resellerView='network',historyFilter='',operationFilter='all',period='30d';
 let version=0,toastTimer=0,searchFrame=0,activationDraft=null,renewals=new Map(),pinBusy=new Set();
 let settingsData=null,settingsOwner='',detailFromList=false,pendingFocusClient=null;
@@ -796,19 +818,62 @@ function monitoringCard(){
   '<div class="monitoringEmpty"><strong>Carregando monitoramento…</strong><small>Consultando quem está assistindo agora.</small></div></div></section>';
 }
 function drawHome(){
- const raw=summary?.credits;
- const balance=account.role==='admin'?'Ilimitado':Number.isFinite(raw)?num(raw):'—';
- const counts={all:devices.length,active:0,soon:0,expired:0,blocked:0,pending:0};
- for(const d of devices){const state=status(d);counts[state]++;if(soon(d))counts.soon++}
- const metrics=[['all','Total de clientes'],['active','Ativos'],['soon','Vencendo em 3 dias'],['expired','Vencidos'],['blocked','Bloqueados'],['pending','Pendentes']];
- const recent=devices.filter(d=>seen(d)>0).slice().sort((a,b)=>seen(b)-seen(a)).slice(0,6);
- $('page').innerHTML='<div class="stack">'+heading('Início','','<div class="inline">'+btn('+ Ativar mensal','id="quickActivate"',true)+btn('Instalar','id="installPanel" data-install aria-label="Instalar WhoVision Web"')+'</div>')+
-  '<div class="dashboardOverview"><section class="card balance"><div><span class="sectionLabel">CARTEIRA DA CONTA</span><h2>Saldo de créditos</h2></div><strong>'+esc(balance)+'</strong><small class="planChip"><span aria-hidden="true">●</span> Plano mensal · 30 dias</small></section>'+
-  '<section class="dashboardStats" aria-label="Situação dos clientes"><div class="sectionHead"><h2>Clientes</h2></div>'+
-  '<div class="metrics">'+metrics.map(([f,n])=>'<button class="metric" type="button" data-filter="'+f+'" aria-label="'+n+': '+num(counts[f])+'"><span class="metricTop"><span class="metricLabel">'+n+'</span>'+metricIcon(f)+'</span><strong>'+num(counts[f])+'</strong></button>').join('')+'</div></section></div>'+
-  '<div class="dashboardLower"><section class="card accessCard"><div class="sectionHead"><h2>Últimos acessos</h2></div><div class="recent">'+(recent.map(d=>'<button type="button" data-recent="'+esc(d.code)+'"><span><b>'+esc(d.name||'Sem nome')+'</b><br><small>'+esc(mac(d))+' · '+esc(time(seen(d)))+'</small></span><span class="badge">'+esc(platform(d))+'</span></button>').join('')||empty('Nenhum acesso registrado.'))+'</div></section>'+platformDistribution()+'</div>'+monitoringCard()+'</div>';
+ const h=homeData||{};
+ const tvs=h.tvs||{cadastradas:devices.length,funcionando:devices.filter(d=>status(d)==='active').length,vencem_7d:0,vencidas:devices.filter(d=>status(d)==='expired').length,pct_em_dia:devices.length?Math.round(100*devices.filter(d=>status(d)==='active').length/devices.length):100};
+ const f=h.fatura||{ativos:0,em_teste:0,anuais:0,total_cents:null,due_date:null};
+ const brl=c=>c===null||c===undefined?'—':(c/100).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
+ const due=f.due_date?f.due_date.split('-').reverse().join('/'):'—';
+ const precisa=h.precisa||[];
+ const badge=$('bellBadge');if(badge){badge.hidden=!precisa.length;badge.textContent=precisa.length}
+ const months=['jan','fev','mar','abr','mai','jun','jul','ago','set','out','nov','dez'];
+ const acts=h.ativacoes_6m||[];const maxAct=Math.max(1,...acts.map(a=>a.count));
+ const byCode={};for(const d of devices)byCode[d.code]=d;
+ const mini=(label,value,hint)=>'<article class="homeMini"><small>'+esc(label)+'</small><strong>'+esc(value)+'</strong><small>'+esc(hint)+'</small></article>';
+ $('page').innerHTML='<div class="stack">'+
+  heading('Início','Suas TVs e as das suas sub-revendas. Atualizado '+new Date((h.updated_at||dateNow())*1000).toLocaleString('pt-BR')+'.',
+   '<div class="inline">'+btn('+ Ativar','id="quickActivate"',true)+btn('Instalar','id="installPanel" data-install aria-label="Instalar WhoVision Web"')+'</div>')+
+  '<section class="card homeHero"><small>TVs funcionando agora</small><div class="homeBig">'+num(tvs.funcionando)+'</div>'+
+  '<div class="inline" style="justify-content:space-between"><span>de <b>'+num(tvs.cadastradas)+'</b> TVs cadastradas</span><span class="badge" data-status="active">'+num(tvs.pct_em_dia)+'% em dia</span></div>'+
+  '<div class="homeBar" role="img" aria-label="'+num(tvs.pct_em_dia)+'% em dia"><span style="width:'+Math.min(100,Math.max(0,tvs.pct_em_dia))+'%"></span></div>'+
+  '<div class="homeTri"><div><small>Funcionando</small><strong>'+num(tvs.funcionando)+'</strong></div>'+
+  '<div><small>Vencem em 7 dias</small><strong>'+num(tvs.vencem_7d)+'</strong></div>'+
+  '<div><small>Vencidas</small><strong>'+num(tvs.vencidas)+'</strong></div></div></section>'+
+  '<section class="card"><div class="sectionHead"><div><h2>Para a fatura</h2><small>Contagem de agora; fecha no vencimento</small></div></div>'+
+  '<div class="homeGrid metrics" style="margin-top:14px">'+mini('Ativos',num(f.ativos),'entram na cobrança')+
+  mini('Em teste',num(f.em_teste),'ainda sem 12 h de uso; não é cobrado')+
+  mini('Anuais com crédito',num(f.anuais),'pagas com crédito; fora da fatura')+'</div></section>'+
+  (precisa.length?'<section class="card"><h2>Precisa de você</h2><div class="inline" style="justify-content:space-between;margin-top:10px"><span><b style="font-size:1.6rem;color:var(--violet)">'+num(precisa.length)+'</b> sub-revendas com créditos acabando (menos de 5)</span>'+btn('Colocar','id="homeColocar"')+'</div></section>':'')+
+  (f.total_cents!==null&&f.due_date?'<div class="homeAlert" role="alert">⚠ Sua fatura vence em '+esc(due)+': valor previsto de '+esc(brl(f.total_cents))+' ('+num(f.ativos)+' ativos até agora). Sem pagamento até o vencimento, as TVs da sua revenda e das suas sub-revendas são bloqueadas no dia seguinte.</div>':'')+
+  '<section class="card"><div class="inline" style="justify-content:space-between"><span>Ativos até agora</span><strong style="font-size:2rem">'+num(f.ativos)+'</strong></div>'+
+  '<p class="subtle">Valor previsto '+esc(brl(f.total_cents))+', vence '+esc(due)+'.</p>'+
+  '<button type="button" id="homeCalc" aria-expanded="false" style="background:transparent;border-color:transparent;color:var(--violet)">Entenda o cálculo dos ativos</button>'+
+  '<p id="homeCalcBody" class="subtle" hidden>Fatura = ativos × preço por ativo'+(f.unit_cents?' ('+esc(brl(f.unit_cents))+' por ativo)':'')+(f.min_cents?(', com mínimo de '+esc(brl(f.min_cents))+' por mês'):'')+(f.courtesy?'. Cortesia ativa: não paga os ativos':'')+'. TVs em teste sem 12 h de uso e anuais pagas com crédito ficam fora da fatura. A contagem fecha no vencimento.</p></section>'+
+  '<section class="card"><h2>Mais números</h2><div class="homeGrid" style="margin-top:14px">'+
+  mini('Online agora',num(h.online_10min||0),'usaram nos últimos 10 min')+
+  mini('Ativações no mês',num(h.ativacoes_mes||0),'neste mês')+
+  mini('Fatura prevista até agora',brl(f.total_cents),num(f.ativos)+' ativos; vence '+due)+'</div></section>'+
+  '<section class="card"><div class="sectionHead"><h2>Sub-revendas com mais TVs</h2><button type="button" id="homeVerTodas" style="background:transparent;border-color:transparent;color:var(--violet)">Ver todas</button></div>'+
+  ((h.top_sub||[]).length?'<table class="homeTable"><thead><tr><th>Revenda</th><th>TVs</th><th>Limite</th></tr></thead><tbody>'+
+   h.top_sub.map(r=>'<tr><td>'+esc(r.name)+'</td><td>'+num(r.tvs)+'</td><td>'+(r.limite?num(r.limite):'—')+'</td></tr>').join('')+'</tbody></table>':empty('Nenhuma sub-revenda ainda.'))+'</section>'+
+  '<section class="card"><h2>Meu plano</h2><table class="homeTable"><tbody>'+
+  '<tr><td>TVs por ativo</td><td><b>'+num(h.plano?.tvs_ativo||0)+'</b> TVs ('+(h.plano?.limite?('máximo '+num(h.plano.limite)):'sem máximo')+')</td></tr>'+
+  '<tr><td>TVs por crédito anual</td><td><b>'+num(h.plano?.tvs_anual||0)+'</b></td></tr>'+
+  '<tr><td>Trabalha com</td><td>'+esc(h.plano?.trabalha||'—')+'</td></tr>'+
+  '<tr><td>Créditos anuais</td><td>'+(h.plano?.creditos_anuais===null||h.plano?.creditos_anuais===undefined?'<b>Ilimitado</b>':'<b>'+num(h.plano.creditos_anuais)+'</b> (1 crédito = 1 TV por 1 ano)')+'</td></tr>'+
+  '</tbody></table></section>'+
+  (acts.length?'<section class="card"><div class="sectionHead"><h2>Ativações por mês</h2><small>últimos 6 meses</small></div><div class="homeBars">'+
+   acts.map(a=>'<div class="homeBarCol"><b>'+num(a.count)+'</b><i style="height:'+Math.max(4,Math.round(110*a.count/maxAct))+'px"></i><small>'+months[Number(a.month.slice(5,7))-1]+'</small></div>').join('')+'</div></section>':'')+
+  '<section class="card"><div class="sectionHead"><h2>Últimos cadastros</h2><button type="button" id="homeVerTodos" style="background:transparent;border-color:transparent;color:var(--violet)">Ver todos</button></div>'+
+  ((h.ultimos||[]).length?'<table class="homeTable"><thead><tr><th>MAC</th><th>Cliente</th><th>Revenda</th></tr></thead><tbody>'+
+   h.ultimos.map(r=>'<tr><td><button type="button" data-recent="'+esc(r.code)+'" style="background:transparent;border-color:transparent;color:var(--violet);padding:2px;min-height:32px">'+esc(byCode[r.code]?mac(byCode[r.code]):r.code)+'</button></td><td>'+esc(r.name||'Sem nome')+'</td><td>'+esc(r.group_name)+'</td></tr>').join('')+'</tbody></table>':empty('Nenhum cadastro recente.'))+'</section>'+
+  monitoringCard()+'</div>';
  $('quickActivate').onclick=()=>{activationDraft=null;show('activate')};
+ const colocar=$('homeColocar');if(colocar)colocar.onclick=()=>show('resellers');
+ const vt=$('homeVerTodas');if(vt)vt.onclick=()=>show('resellers');
+ const vto=$('homeVerTodos');if(vto)vto.onclick=()=>openClients('all');
+ const calc=$('homeCalc');if(calc)calc.onclick=()=>{const b=$('homeCalcBody');b.hidden=!b.hidden;calc.setAttribute('aria-expanded',String(!b.hidden))};
  startMonitoring();
+ if(!homeData&&!homeFetchTimer){homeFetchTimer=setTimeout(()=>{homeFetchTimer=0;if(page!=='home'||!account||$('operation').open)return;api('billing-overview?view=receivables').then(ov=>{homeData=ov?.dashboard?.home||null;if(homeData&&page==='home'&&!$('operation').open)drawHome()}).catch(()=>{})},1200)}
 }
 function sortPinned(rows){
  // Fixados do próprio usuário primeiro, na ordem em que foram fixados;
@@ -2000,10 +2065,10 @@ async function loadNetwork(epoch){
   $('funds').innerHTML='<div class="pageHead"><div><h2>'+num(network.length)+' '+(network.length===1?'revenda':'revendas')+'</h2><small>'+num(network.filter(w=>w.enabled).length)+' ativas</small></div>'+
    (writable?btn(account.role==='admin'?'+ Novo Master':'+ Nova Revenda','id="newReseller"',true):'')+'</div><div class="resellerNetwork">'+(network.map(w=>{
     const direct=account.role==='admin'||Number(w.parent_id)===Number(account.group_id);
-    return '<article class="resellerPremium"><div class="resellerTop"><span class="resellerAvatar" aria-hidden="true">'+esc(String(w.name||'?').slice(0,1).toUpperCase())+'</span><strong>'+esc(w.name)+'</strong><span class="badge">'+esc(w.hierarchy_label||(w.parent_id==null?'Master':'Revenda'))+'</span><span class="badge" data-status="'+(w.enabled?'active':'blocked')+'">'+(w.enabled?'Ativa':'Suspensa')+'</span></div>'+
-     '<div class="resellerBalance"><div><small>Créditos mensais</small><b>'+num(w.monthly_credits??w.balance)+'</b></div>'+
+    return '<article class="resellerPremium"><div class="resellerTop"><span class="resellerAvatar" aria-hidden="true">'+esc(String(w.name||'?').slice(0,1).toUpperCase())+'</span><strong>'+esc(w.name)+'</strong><span class="badge">'+esc(w.hierarchy_label||(w.parent_id==null?'Master':'Revenda'))+'</span><span class="badge" data-status="'+(w.enabled?'active':'blocked')+'">'+(w.enabled?'Em dia':'Suspensa')+'</span></div>'+
+     '<div class="resellerBalance"><div><small>Ativos</small><b>'+num(w.ativos??w.monthly_active??0)+'</b></div><div><small>Em teste ou anuais</small><b>'+num(w.teste_anuais??((w.trial_active||0)+(w.annual_active||0)))+'</b></div><div><small>Máx. de ativos</small><b>'+(w.monthly_limit===null||w.monthly_limit===undefined?'∞ sem limite':num(w.monthly_limit))+'</b></div><div><small>Créditos anuais</small><b>'+num(w.balance)+'</b></div><div><small>Fatura prevista</small><b>'+(w.fatura_cents===null||w.fatura_cents===undefined?'—':(w.fatura_cents/100).toLocaleString('pt-BR',{style:'currency',currency:'BRL'}))+'</b></div>'+
      (w.monthly_day_wallet?.enabled?'<div><small>Pré-pago mensal</small><b>'+esc(monthlyCreditText(w.monthly_day_wallet.available_days))+'</b><small>'+num(w.monthly_day_wallet.available_days)+' dias</small></div>':'')+'</div>'+
-     (direct?'<div class="resellerMainActions"><a href="/admin/reseller?group_id='+encodeURIComponent(w.group_id)+'">Gerenciar</a>'+
+     (direct?'<div class="resellerMainActions"><a href="/admin/reseller?group_id='+encodeURIComponent(w.group_id)+'">Gerenciar</a><a href="/admin/reseller?group_id='+encodeURIComponent(w.group_id)+'">Abrir</a><a href="/admin/reseller?group_id='+encodeURIComponent(w.group_id)+'&tab='+encodeURIComponent('Árvore')+'">Ver árvore</a><details><summary aria-label="Mais opções">···</summary><a href="/admin/reseller?group_id='+encodeURIComponent(w.group_id)+'&tab=Clientes">TVs</a><a href="/admin/reseller?group_id='+encodeURIComponent(w.group_id)+'&tab='+encodeURIComponent('Provedor e DNS')+'">Provedor e DNS</a><a href="/admin/reseller?group_id='+encodeURIComponent(w.group_id)+'&tab=Financeiro">Financeiro</a><a href="/admin/reseller?group_id='+encodeURIComponent(w.group_id)+'&action=transfer">Passar créditos</a><a href="/admin/reseller?group_id='+encodeURIComponent(w.group_id)+'&tab=Financeiro">Bloquear</a><a href="/admin/reseller?group_id='+encodeURIComponent(w.group_id)+'&tab=Dados">Apagar</a></details>'+
        (account.role==='admin'&&w.enabled?btn('Entrar','data-delegate="'+esc(w.group_id)+'"'):'')+'</div><div class="resellerCreditActions">'+
        btn('+ Mensais','data-move="transfer" aria-label="Adicionar créditos mensais" data-wallet="'+esc(w.group_id)+'"')+
        btn('− Mensais','data-move="collect" aria-label="Recolher créditos mensais" data-wallet="'+esc(w.group_id)+'"')+
@@ -2079,7 +2144,9 @@ async function loadHistory(epoch){
   for(const [id,fn] of [['historyOwner',v=>historyFilter=v],['historyKind',v=>operationFilter=v],['historyPeriod',v=>period=v]])if($(id))$(id).onchange=()=>{fn($(id).value);historyPage=1;draw()}
  }catch(err){if(epoch===version&&$('funds'))$('funds').textContent=err.message}
 }
+document.addEventListener('keydown',e=>{if(e.target.id==='homeSearch'&&e.key==='Enter'){openClients('all',e.target.value)}});
 document.addEventListener('click',e=>{
+ if(e.target.closest&&e.target.closest('#bellBtn')){show('resellers');return}
  const b=e.target.closest('button');if(!b||b.disabled)return;
  if(b.hasAttribute('data-install')){installPanelApp();return}
  if(b.dataset.nav){show(b.dataset.nav);return}

@@ -42,3 +42,28 @@ assert "dashboard" in ov and ov["dashboard"]["tvs_status"]["cadastradas"]>=4
 # init idempotent (boot tolerante)
 credits.init(d);credits.init(d)
 print("test_ativos OK")
+# home snapshot (padrao Inicio ativos)
+home=credits.home_snapshot(d,1,now)
+assert home["tvs"]["cadastradas"]>=4 and "fatura" in home and "precisa" in home
+assert len(home["ativacoes_6m"])==6 and home["plano"]["creditos_anuais"] is not None
+ov2=credits.billing_overview(d,None,time.strftime('%Y-%m',time.gmtime(now)),now)
+assert ov2["dashboard"]["home"]["tvs"]["cadastradas"]>=4
+print("test_home OK")
+# Regras de ativos: >=12h + usou app; desativada conta; arquivada fora; anual fora
+d2=db()
+cases=[("A1",now-13*3600,now-3600,'monthly',0,0),("A2",now-3600,now-60,'monthly',0,0),
+       ("A3",now-30*3600,None,'monthly',0,0),("A4",now-30*3600,now-3600,'monthly',1,0),
+       ("A5",now-30*3600,now-3600,'monthly',0,1),("A6",now-30*3600,now-3600,'annual',0,0),
+       ("A7",now-30*3600,now-3600,'trial',0,0)]
+for code,reg,used,cat,blocked,arch in cases:
+    d2.execute("INSERT INTO devices VALUES(?,?,?,?,?)",(code,code,now-86400,blocked,now))
+    d2.execute("INSERT INTO client_meta VALUES(?,?,?,?)",(code,2,cat,arch))
+    d2.execute("INSERT INTO billing_device_usage VALUES(?,?,?)",(code,reg,used))
+bw=credits.billable_network(d2,2,now)
+assert bw["billable"]==2 and bw["registered"]==4,bw  # A1 + A4(desativada); A2<12h, A3 nunca usou fora
+# restauracao em ate 30 dias mantem cadastro original; depois de 30d reinicia
+credits.archive_billing_device(d2,"A1",now-10*86400);credits.restore_billing_device(d2,"A1",now)
+assert d2.execute("SELECT registered_at FROM billing_device_usage WHERE code='A1'").fetchone()[0]==now-13*3600
+credits.archive_billing_device(d2,"A1",now-31*86400);credits.restore_billing_device(d2,"A1",now)
+assert d2.execute("SELECT registered_at,first_used_at FROM billing_device_usage WHERE code='A1'").fetchone()[:]==(now,None)
+print("test_regras_ativos OK")
