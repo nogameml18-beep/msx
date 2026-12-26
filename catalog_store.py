@@ -687,6 +687,8 @@ class CatalogStore:
                     WHERE version=? AND seq IN (SELECT seq FROM wv_kind_changes)""",(key,))
                 db.execute('DELETE FROM catalog_series_cards WHERE version=?',(key,))
                 db.execute('DELETE FROM catalog_series_ready WHERE version=?',(key,))
+                db.execute('DELETE FROM catalog_vod_group_ready WHERE version=?',(key,))
+                db.execute('DELETE FROM catalog_vod_group_members WHERE version=?',(key,))
                 db.execute('DELETE FROM catalog_groups WHERE version=?',(key,))
                 db.execute("""INSERT INTO catalog_groups(version,kind,category,count)
                     SELECT version,kind,category,COUNT(*) FROM catalog_items WHERE version=? GROUP BY kind,category""",(key,))
@@ -1256,7 +1258,12 @@ class CatalogStore:
                 adults=self._metadata_adult_counts(db,a['storage_id'],group_series=group_series) if group_series else adults
                 for row in groups:
                     if not row['adult']:row['count']=max(0,row['count']-adults.get((row['kind'],row['category']),0))
-            result={'version':a['id'],'count':count,'groups':groups}
+            live_counts=dict(db.execute("""SELECT CASE WHEN lower(i.url) LIKE '%.m3u8%' THEN 'hls' WHEN lower(i.url) LIKE '%.ts%' THEN 'ts' ELSE 'other' END,COUNT(*) FROM catalog_items i WHERE i.version=? AND i.kind='live' GROUP BY 1""",(a['storage_id'],)))
+            ts_count=int(live_counts.get('ts',0));hls_count=int(live_counts.get('hls',0))
+            dominant='hls' if hls_count>ts_count else 'ts' if ts_count else 'unknown'
+            result={'version':a['id'],'count':count,'groups':groups,
+                    'live_format':{'dominant':dominant,'ts':ts_count,'hls':hls_count,
+                                   'mixed':bool(ts_count and hls_count)}}
             if group_series:
                 result['raw_count']=count
                 result['count']=sum(g['count'] for g in groups if not g.get('adult'))
