@@ -1131,7 +1131,7 @@ class XtreamDirect:
 
     def _xmltv_programs(self,owner,revision,source,item,now=None,diagnostics=None,*,cached_only=False):
         raw=item.get('_provider_metadata',{})
-        tvg_id=next((str(raw[k]).strip()[:512] for k in ('epg_channel_id','tvg_id','tvg-id') if isinstance(raw.get(k),(str,int)) and str(raw[k]).strip()),'')
+        tvg_id=next((str(raw[k]).strip()[:512] for k in ('epg_channel_id','tvg_id','tvg-id','epg-channel-id','epg_id','xmltv_id') if isinstance(raw.get(k),(str,int)) and str(raw[k]).strip()),'')
         names=tuple(dict.fromkeys(v[:512] for v in (raw.get('tvg_name'),raw.get('tvg-name'),raw.get('name'),item['name']) if isinstance(v,str) and v.strip()))
         # Categoria por emissora da lista ('⚡ GLOBO SUL') declara a
         # rede da afiliada sem nome da rede no canal.
@@ -1179,14 +1179,18 @@ class XtreamDirect:
                 return self._guide_epoch(int(value.timestamp()))
             return None
         results={}
-        for entry in self._guide_listings(data)[:256]:
-            start=entry_stamp(entry,('start_timestamp','start_ts','begin_timestamp'),('start','start_time','begin'))
-            end=entry_stamp(entry,('stop_timestamp','end_timestamp','stop_ts','end_ts'),('end','stop','end_time','stop_time'))
-            title=self._guide_text(entry.get('title') or entry.get('name'))
-            if not title or start is None or end is None or end<=start or end<=now:continue
-            results.setdefault((start,end),{'title':title,'description':self._guide_text(entry.get('description') or entry.get('desc')),
-                'start':start,'end':end,'start_label':str(entry.get('start') or '')[:40],
-                'end_label':str(entry.get('end') or entry.get('stop') or '')[:40]})
+        def add(payload):
+            nonlocal provider_zone
+            provider_zone=self._guide_provider_zone(payload) or provider_zone
+            for entry in self._guide_listings(payload)[:8192]:
+                start=entry_stamp(entry,('start_timestamp','start_ts','begin_timestamp'),('start','start_time','begin'))
+                end=entry_stamp(entry,('stop_timestamp','end_timestamp','stop_ts','end_ts'),('end','stop','end_time','stop_time'))
+                title=self._guide_text(entry.get('title') or entry.get('name'))
+                if not title or start is None or end is None or end<=start or end<=now:continue
+                results.setdefault((start,end),{'title':title,'description':self._guide_text(entry.get('description') or entry.get('desc')),
+                    'start':start,'end':end,'start_label':str(entry.get('start') or '')[:40],
+                    'end_label':str(entry.get('end') or entry.get('stop') or '')[:40]})
+        add(data)
         # Expired short results or only future programmes cannot represent the
         # actual current channel. One shared XMLTV feed lookup can fill gaps.
         diagnostics={}
@@ -1194,13 +1198,20 @@ class XtreamDirect:
             for row in self._xmltv_programs(owner,revision,source,item,now,
                                             diagnostics=diagnostics):
                 if row['end']>now:results.setdefault((row['start'],row['end']),labels(row,timezone.utc))
+        # A provider may expose the actual schedule only in its standard
+        # full guide. Try it once when the short endpoint replied but no
+        # current programme was found in either authorized source. A
+        # transport failure (including 429) does not trigger extra probes.
+        if data is not None and not any(row['start']<=now<row['end'] for row in results.values()):
+            if diagnostics.get('cause') not in ('429','busy'):
+                add(query('get_simple_data_table',stream_id=item['id']))
         rows=sorted(results.values(),key=lambda row:(row['start'],row['end']))[:8]
         if not rows:
             # Diagnostico seguro (sem URL/credencial): canal sem
             # guia nao fica invisivel no log do servidor.
-            _LOG.warning('epg_match channel=%r feeds=%s tvg_id=%r rank=%s '
+            _LOG.warning('epg_match channel_ref=%r feeds=%s tvg_id=%r rank=%s '
                          'rows=0 reason=%s cause=%s status=%s source=xtream',
-                         str(item.get('name') or '')[:60],
+                         hashlib.sha256(f'{owner}:{revision}:{ident}'.encode()).hexdigest()[:12],
                          diagnostics.get('feeds',1),
                          bool(diagnostics.get('tvg_id')),
                          diagnostics.get('rank',0),
@@ -1399,9 +1410,9 @@ class XtreamDirect:
         # Drawer Programacao Hoje/Amanha tambem loga o reason seguro
         # (sem URL/credencial), como preview/grade/fullscreen.
         _log=_LOG.info if programs else _LOG.warning
-        _log('epg_match channel=%r feeds=%s tvg_id=%r rank=%s rows=%s '
+        _log('epg_match channel_ref=%r feeds=%s tvg_id=%r rank=%s rows=%s '
              'reason=%s cause=%s status=%s source=xtream_day',
-             str(item.get('name') or '')[:60],
+             hashlib.sha256(f'{owner}:{revision}:{ident}'.encode()).hexdigest()[:12],
              diagnostics.get('feeds',1),bool(diagnostics.get('tvg_id')),
              diagnostics.get('rank',0),len(programs),
              'ok' if programs else diagnostics.get('reason','no_match'),

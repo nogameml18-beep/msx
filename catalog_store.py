@@ -191,7 +191,7 @@ def parse_extinf(line, source_url=None, *, default_group='Sem categoria'):
             if art:
                 fields[field]=art
                 break
-    return name,group,logo,attrs.get('tvg-id',''),fields
+    return name,group,logo,next((attrs[k] for k in ('tvg-id','epg-id','epg-channel-id','xmltv-id','tvg_id','epg_channel_id') if attrs.get(k)),''),fields
 
 HLS = re.compile(r'^#EXT-X-(?:TARGETDURATION|MEDIA-SEQUENCE|STREAM-INF|PLAYLIST-TYPE|ENDLIST)')
 def playlist_revision_hash(owner,revision):
@@ -324,12 +324,13 @@ def m3u_epg_sources(header, source_url=None):
         key,double,single,bare=match.groups()
         if key.lower() not in ('url-tvg','x-tvg-url','tvg-url','epg-url','xmltv-url','url-epg','x-epg-url'):continue
         value=next(x for x in (double,single,bare) if x is not None)
-        for raw in re.split(r',|;(?=\s*https?://)',value,flags=re.I):
+        for raw in re.split(r',|;(?=\s*(?:https?://|/|\.))',value,flags=re.I):
             url=provider_url(raw,source_url)
             if url and url not in urls:urls.append(url)
-            if len(urls)>=8:return urls
+            if len(urls)>=8:break
+        if len(urls)>=8:break
     derived=xtream_xmltv_source(source_url)
-    if derived and derived not in urls and len(urls)<8:urls.append(derived)
+    if derived and derived not in urls and len(urls)<9:urls.append(derived)
     return urls
 
 

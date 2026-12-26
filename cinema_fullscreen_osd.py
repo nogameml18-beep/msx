@@ -592,22 +592,33 @@ body #settingsModal .playerbar button{
 /* pos-300 OSD/Diagnostico: rotulos contidos, sem scrollbar,
    uma unica area rolavel opaca no Diagnostico. */
 body.wvPhoneDevice #play.wvFsTarget .wvLiveActions{
- scrollbar-width:none!important;contain:paint}
+ scrollbar-width:none!important}
 body.wvPhoneDevice #play.wvFsTarget .wvLiveActions::-webkit-scrollbar{display:none!important;width:0;height:0}
 body.wvPhoneDevice #play.wvFsTarget .wvLiveControl{overflow:hidden}
 body.wvPhoneDevice #play.wvFsTarget .wvLiveControlLabel{
- white-space:nowrap!important;overflow:hidden!important;
- text-overflow:ellipsis!important;min-height:15px!important}
+ white-space:normal!important;overflow:hidden!important;
+ overflow-wrap:break-word!important;min-height:26px!important}
 body.wvPhoneDevice #play.wvFsTarget #wvLiveDiagnostics{
- overflow:hidden!important;background:#120d1d!important;contain:paint}
+ overflow:hidden!important;background:#120d1d!important;
+ top:12px!important;bottom:110px!important;height:auto!important;
+ display:flex!important;flex-direction:column!important}
 body.wvPhoneDevice #play.wvFsTarget #wvLiveDiagnostics .wvLiveStats{
  overflow-y:auto!important;-webkit-overflow-scrolling:touch;
- overscroll-behavior:contain;min-height:0;contain:paint;
+ overscroll-behavior:contain;flex:1 1 auto!important;
+ min-height:120px!important;max-height:none!important;
  scrollbar-width:none}
 body.wvPhoneDevice #play.wvFsTarget #wvLiveDiagnostics .wvLiveStats::-webkit-scrollbar{display:none;width:0}
 body.wvPhoneDevice #play.wvFsTarget #wvLiveDiagnostics .wvLiveStats dt,
 body.wvPhoneDevice #play.wvFsTarget #wvLiveDiagnostics .wvLiveStats dd{
  min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* pos-305: Top10 sem ghosting/sobreposicao ao rolar no iPhone. */
+body.wvHome #catalog #content .wvHomeView .homeRankings .rankRail.rail{
+ overflow-x:auto!important;overflow-y:hidden!important;
+ background:#06070c!important;scrollbar-width:none!important}
+body.wvHome #catalog #content .wvHomeView .homeRankings .rankRail.rail::-webkit-scrollbar{display:none!important;width:0;height:0}
+body.wvHome #catalog #content .wvHomeView .homeRankings .rankRail.rail .tile{
+ overflow:hidden!important;background:#06070c!important}
 
 </style>
 """

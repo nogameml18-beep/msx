@@ -904,8 +904,8 @@ class CatalogJobs:
                 limit=min(65536,budget('M3U_MAX_LINE_BYTES'))
                 first=stream.readline(limit+1)
                 if len(first)>limit:raise ValueError('Cabeçalho M3U inválido')
-                header=clean_provider_text(first.decode('utf-8'))
-                if not re.match(r'^#EXTM3U(?:\s|$)',header):raise ValueError('Cabeçalho M3U inválido')
+                header=clean_provider_text(first.decode('utf-8-sig',errors='replace')).strip()
+                if not re.match(r'^#EXTM3U(?:\s|$)',header,re.I):raise ValueError('Cabeçalho M3U inválido')
                 candidates=m3u_epg_sources(header,getattr(stream,'source_url',None) or source)
             valid=[]
             for url in candidates:
@@ -954,7 +954,7 @@ class CatalogJobs:
         with self.store.connect() as db:
             row=db.execute('SELECT feeds FROM catalog_direct_epg WHERE owner=? AND revision=?',(owner,revision)).fetchone()
             feeds=json.loads(self.vault.open(row[0],'direct-guide-feeds:'+owner+':'+revision)) if row and row[0] else []
-        return list(dict.fromkeys(feeds+[default]))[:8]
+        return list(dict.fromkeys(feeds[:8]+[default])) if default not in feeds else list(dict.fromkeys(feeds))[:9]
 
     def _warm_direct_sources(self,owner,revision,source,valid):
         with self.store.connect() as db:
@@ -972,15 +972,22 @@ class CatalogJobs:
                     db.execute('INSERT OR IGNORE INTO catalog_direct_epg VALUES (?,?,?,NULL)',
                         (owner,revision,self.vault.seal(legacy,'direct-guide:'+owner+':'+revision)))
                     row=db.execute('SELECT source,feeds FROM catalog_direct_epg WHERE owner=? AND revision=?',(owner,revision)).fetchone()
-        if row and row[1] is None and valid():
+        retry_key=(owner,revision,'direct-header',hashlib.sha256(str(row[0]).encode()).hexdigest() if row else '')
+        with self._guide_lock:
+            header_due=self._guide_retry.get(retry_key,0)<=time.monotonic()
+            if header_due:
+                self._guide_retry[retry_key]=time.monotonic()+600
+                self._guide_retry.move_to_end(retry_key)
+                while len(self._guide_retry)>128:self._guide_retry.popitem(last=False)
+        if row and header_due and valid() and (row[1] is None or not json.loads(self.vault.open(row[1],'direct-guide-feeds:'+owner+':'+revision))):
             original=self.vault.open(row[0],'direct-guide:'+owner+':'+revision)
             try:
                 with self._open_xmltv(original) as stream:
                     limit=min(65536,budget('M3U_MAX_LINE_BYTES'))
                     first=stream.readline(limit+1)
                     if len(first)>limit:raise ValueError('Cabeçalho M3U inválido')
-                    header=clean_provider_text(first.decode('utf-8'))
-                    if not re.match(r'^#EXTM3U(?:\s|$)',header):raise ValueError('Cabeçalho M3U inválido')
+                    header=clean_provider_text(first.decode('utf-8-sig',errors='replace')).strip()
+                    if not re.match(r'^#EXTM3U(?:\s|$)',header,re.I):raise ValueError('Cabeçalho M3U inválido')
                     candidates=m3u_epg_sources(header,getattr(stream,'source_url',None) or original)
                 feeds=[]
                 for url in candidates:
@@ -1023,6 +1030,14 @@ class CatalogJobs:
                             storage=active['storage_id']
                             row=db.execute('SELECT source FROM catalog_epg_sources WHERE version=?',(storage,)).fetchone()
                             feeds=json.loads(self.vault.open(row[0],'epg:'+owner+':'+revision)) if row else None
+                            if feeds is not None and len(feeds)<9:
+                                original=db.execute('SELECT source FROM m3u_refresh_sources WHERE owner=? AND revision=?',(owner,revision)).fetchone()
+                                if original:
+                                    derived=xtream_xmltv_source(self.vault.open(original[0],'m3u:'+owner+':'+revision))
+                                    if derived and derived not in feeds:
+                                        try:validate_url(derived)
+                                        except ValueError:pass
+                                        else:feeds.append(derived)
                         else:feeds=None
                     if active['mode']=='xtream':
                         direct=self.direct_source(owner)
@@ -1075,7 +1090,9 @@ class CatalogJobs:
             hint=network_hint(category)
             record=db.execute('SELECT source FROM catalog_epg_sources WHERE version=?',(storage,)).fetchone()
             sources=json.loads(self.vault.open(record[0],'epg:'+owner+':'+revision)) if record else None
-            if sources is not None and not sources:
+            if sources is not None and len(sources)<9:
+                # Legacy stored header may lack the derived account XMLTV even
+                # when it already contains one or more explicit feeds.
                 # Legacy empty marker: an Xtream get.php list imported
                 # before derivation existed still has its own xmltv.php.
                 # Derive from the stored source only; never refetch the list.
@@ -1086,7 +1103,7 @@ class CatalogJobs:
                     if derived:
                         try:validate_url(derived)
                         except ValueError:derived=''
-                    if derived:sources=[derived]
+                    if derived and derived not in sources:sources.append(derived)
         if sources is None and not cached_only:sources=self._recover_guide_sources(owner,revision,storage)
         elif sources is not None and not sources and not cached_only:
             # Marcador [] legado nao perpetua: reler so a linha do
@@ -1114,10 +1131,10 @@ class CatalogJobs:
         # Vazio sobe para WARNING (nivel padrao) com o motivo, para
         # Band/SBT sem guia nao ficar invisivel no Railway.
         _log=_LOG.info if rows else _LOG.warning
-        _log('epg_match channel=%r feeds=%s tvg_id=%r rank=%s rows=%s '
+        _log('epg_match channel_ref=%r feeds=%s tvg_id=%r rank=%s rows=%s '
              'reason=%s cause=%s status=%s cached_only=%s',
-             str(names[0] if names else '')[:60],
-             diagnostics.get('feeds',0),(tvg_id or '')[:80],
+             hashlib.sha256(f'{owner}:{revision}:{seq}'.encode()).hexdigest()[:12],
+             diagnostics.get('feeds',0),bool(tvg_id),
              diagnostics.get('rank',0),len(rows),
              diagnostics.get('reason','no_source' if not sources else '?'),
              diagnostics.get('cause','') or '-',
