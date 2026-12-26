@@ -20,7 +20,7 @@ class Preview5OtaTests(unittest.TestCase):
         self.tmp=tempfile.TemporaryDirectory()
         self.root=Path(self.tmp.name)/'private';self.root.mkdir()
         self.binary=(b'preview5 signed-release fixture; not a real APK\n'*100)
-        self.sha=hashlib.sha256(self.binary).hexdigest();self.signer='a'*64
+        self.sha=hashlib.sha256(self.binary).hexdigest();self.signer=ota.STAGE_SIGNER_SHA256
         self.env={'WV_PREVIEW5_OTA_ENABLED':'1','WV_PREVIEW5_OTA_ROOT':str(self.root),
             'WV_PREVIEW5_OTA_VERSION_CODE':'37','WV_PREVIEW5_OTA_VERSION_NAME':'2.0.24-native-preview-debug',
             'WV_PREVIEW5_OTA_SHA256':self.sha,'WV_PREVIEW5_OTA_SIGNER_SHA256':self.signer,
@@ -159,6 +159,79 @@ class Preview5OtaTests(unittest.TestCase):
             self.assertFalse(self.offer()[1]['available'])
         with patch.dict(os.environ,{'WV_PREVIEW5_OTA_SIZE_BYTES':str(ota.MAX_SIZE+1)}):
             self.assertFalse(self.offer()[1]['available'])
+
+    def test_operator_staging_is_private_and_does_not_activate_or_replace(self):
+        import secrets
+        secret=secrets.token_urlsafe(32)
+        candidate=b'private fixture for next version'
+        sha=hashlib.sha256(candidate).hexdigest()
+        env={'WV_PREVIEW5_STAGE_ENABLED':'1','WV_PREVIEW5_STAGE_EXPIRES_UNIX':str(int(time.time())+3600),
+             'WV_PREVIEW5_OTA_SIGNER_SHA256':ota.STAGE_SIGNER_SHA256,'WV_PREVIEW5_STAGE_VERSION_CODE':'38',
+             'WV_PREVIEW5_STAGE_VERSION_NAME':'2.0.25','WV_PREVIEW5_STAGE_SHA256':sha,
+             'WV_PREVIEW5_STAGE_SIZE_BYTES':str(len(candidate)),
+             'WV_PREVIEW5_STAGE_TOKEN_SHA256':hashlib.sha256(secret.encode()).hexdigest()}
+        self.root.chmod(0o700)
+        headers={'Authorization':'Bearer '+secret,'Content-Type':'application/octet-stream'}
+        def stage(body=candidate,**changes):
+            return self.request('POST',ota.STAGE_PATH,body,dict(headers,**changes))[0]
+        self.assertEqual(stage(),404)
+        with patch.dict(os.environ,env):
+            self.assertEqual(stage(Authorization='Bearer '+self.token),401)
+            self.assertEqual(self.request('GET',ota.STAGE_PATH)[0],404)
+            self.assertEqual(stage(**{'Origin':'https://evil.invalid'}),403)
+            self.assertEqual(stage(candidate[:-1]),400)
+            self.assertEqual(stage(b'X'*len(candidate)),422)
+            self.assertEqual(stage(),201)
+            new=self.root/('preview5-38-'+sha+'.apk')
+            self.assertEqual(new.read_bytes(),candidate)
+            self.assertEqual(stage(),200)
+            self.assertEqual(self.offer()[1]['versionCode'],37)
+            self.assertEqual(self.download()[:2],(200,self.binary))
+            self.assertEqual(self.request('GET','/downloads/native/'+new.name)[0],404)
+            new.write_bytes(b'Z'*len(candidate))
+            self.assertEqual(stage(),503)
+            self.assertEqual(new.read_bytes(),b'Z'*len(candidate))
+            self.assertEqual(self.apkdir.read_bytes(),self.binary)
+
+    def test_stage_requires_short_live_enrollment_and_permanent_signer(self):
+        env={'WV_PREVIEW5_STAGE_ENABLED':'1','WV_PREVIEW5_STAGE_VERSION_CODE':'38',
+             'WV_PREVIEW5_STAGE_VERSION_NAME':'2.0.25','WV_PREVIEW5_STAGE_SHA256':'a'*64,
+             'WV_PREVIEW5_STAGE_SIZE_BYTES':'16','WV_PREVIEW5_STAGE_TOKEN_SHA256':'b'*64}
+        now=int(time.time())
+        with patch.dict(os.environ,env):
+            self.assertIsNone(ota.staging_config())
+            for expiry in ('0',str(now-1),str(now+3601),'x'):
+                with patch.dict(os.environ,{'WV_PREVIEW5_STAGE_EXPIRES_UNIX':expiry}):
+                    self.assertIsNone(ota.staging_config())
+            with patch.dict(os.environ,{'WV_PREVIEW5_STAGE_EXPIRES_UNIX':str(now+100)}):
+                self.assertIsNotNone(ota.staging_config())
+                with patch.dict(os.environ,{'WV_PREVIEW5_OTA_SIGNER_SHA256':'b'*64}):
+                    self.assertIsNone(ota.staging_config())
+                with patch.object(ota.time,'time',return_value=now+101):
+                    self.assertIsNone(ota.staging_config())
+
+    def test_operator_stage_chunks_publish_only_after_full_verified_hash(self):
+        import secrets
+        secret=secrets.token_urlsafe(32);candidate=b'abcdxyz'
+        sha=hashlib.sha256(candidate).hexdigest();self.root.chmod(0o700)
+        env={'WV_PREVIEW5_STAGE_ENABLED':'1','WV_PREVIEW5_STAGE_EXPIRES_UNIX':str(int(time.time())+3600),
+             'WV_PREVIEW5_OTA_SIGNER_SHA256':ota.STAGE_SIGNER_SHA256,'WV_PREVIEW5_STAGE_VERSION_CODE':'38',
+             'WV_PREVIEW5_STAGE_VERSION_NAME':'2.0.25','WV_PREVIEW5_STAGE_SHA256':sha,
+             'WV_PREVIEW5_STAGE_SIZE_BYTES':str(len(candidate)),
+             'WV_PREVIEW5_STAGE_TOKEN_SHA256':hashlib.sha256(secret.encode()).hexdigest()}
+        def send(offset,body):
+            return self.request('POST',ota.STAGE_PATH,body,{'Authorization':'Bearer '+secret,
+                'Content-Type':'application/octet-stream','X-WV-Stage-Offset':str(offset)})
+        with patch.dict(os.environ,env),patch.object(ota,'STAGE_CHUNK',4):
+            self.assertEqual(send(4,b'xyz')[0],409)
+            status,data,_=send(0,b'abcd')
+            self.assertEqual((status,json.loads(data)['staged']),(200,False))
+            dest=self.root/('preview5-38-'+sha+'.apk')
+            self.assertFalse(dest.exists())
+            self.assertEqual(send(0,b'abcd')[0],200)
+            self.assertEqual(send(4,b'xyz')[0],201)
+            self.assertEqual(dest.read_bytes(),candidate)
+            self.assertEqual(send(4,b'xyz')[0],200)
 
     def test_concurrent_slot_limit_and_stream_recheck(self):
         with ota.download_slot(),ota.download_slot():

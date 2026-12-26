@@ -18681,6 +18681,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_HEAD(self):
         path=urlsplit(self.path).path
+        if path==preview5_ota.STAGE_PATH:
+            return preview5_ota.staging_route(self,local=not RAILWAY and not PUBLIC and not PUBLIC_ORIGINS)
         if path in (preview5_ota.VERSION_PATH,preview5_ota.DOWNLOAD_PATH):
             return preview5_ota.routes(self,path,connect,digest,local=not RAILWAY and not PUBLIC and not PUBLIC_ORIGINS)
         if path.startswith('/msx/'):return self.do_GET()
@@ -19340,6 +19342,8 @@ class Handler(BaseHTTPRequestHandler):
             path=urlsplit(self.path).path
             gate=boot_gate(path)
             if gate:return self.send(gate[0],gate[1],headers={'Retry-After':'2'})
+            if path==preview5_ota.STAGE_PATH:
+                return preview5_ota.staging_route(self,local=not RAILWAY and not PUBLIC and not PUBLIC_ORIGINS)
             if path in (preview5_ota.VERSION_PATH,preview5_ota.DOWNLOAD_PATH):
                 return preview5_ota.routes(self,path,connect,digest,local=not RAILWAY and not PUBLIC and not PUBLIC_ORIGINS)
             if self.host_gate(path):return
@@ -20229,6 +20233,8 @@ class Handler(BaseHTTPRequestHandler):
         gate=boot_gate(urlsplit(self.path).path)
         if gate:return self.send(gate[0],gate[1],headers={'Retry-After':'2'})
         path=urlsplit(self.path).path
+        if path==preview5_ota.STAGE_PATH:
+            return preview5_ota.staging_route(self,local=not RAILWAY and not PUBLIC and not PUBLIC_ORIGINS)
         if path in (preview5_ota.VERSION_PATH,preview5_ota.DOWNLOAD_PATH):
             return preview5_ota.routes(self,path,connect,digest,local=not RAILWAY and not PUBLIC and not PUBLIC_ORIGINS)
         if self.host_gate(urlsplit(self.path).path):return
