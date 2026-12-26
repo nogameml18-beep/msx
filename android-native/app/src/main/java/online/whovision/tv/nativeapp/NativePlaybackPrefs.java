@@ -34,6 +34,11 @@ final class NativePlaybackPrefs {
         String safe=NativeTrackLabels.preferenceLanguage(language);
         if(safe.isEmpty())p.edit().remove(key+"vodAudioLanguage").apply();else set("vodAudioLanguage",safe);
     }
+    String vodSubtitleMode(){return get("vodSubtitleMode","");}
+    void rememberVodSubtitleMode(String mode){
+        String safe="off".equals(mode)||"auto".equals(mode)?mode:NativeTrackLabels.preferenceLanguage(mode);
+        if(safe.isEmpty())p.edit().remove(key+"vodSubtitleMode").apply();else set("vodSubtitleMode",safe);
+    }
     int skipOpeningSeconds(){
         try{return NativeEpisodeActions.manualSeconds(Integer.parseInt(get("skipOpening","60")));}
         catch(NumberFormatException invalid){return 60;}

@@ -231,6 +231,12 @@ public final class NativePlayerSmokeTest {
             instrumentation.runOnMainSync(()->{
                 View audio=findByDescription(screen.getWindow().getDecorView(),"Áudios e legendas");assertNotNull(audio);assertTrue(audio.performClick());
             });
+            choose(instrumentation,screen,"Legendas: Automáticas",false);
+            assertEquals("auto",prefs.vodSubtitleMode());
+            assertTrue(waitPlayer(instrumentation,8000,()->!player.get().getTrackSelectionParameters().disabledTrackTypes.contains(androidx.media3.common.C.TRACK_TYPE_TEXT)));
+            instrumentation.runOnMainSync(()->{
+                View audio=findByDescription(screen.getWindow().getDecorView(),"Áudios e legendas");assertNotNull(audio);assertTrue(audio.performClick());
+            });
             choose(instrumentation,screen,"Áudio: Automático",false);
             assertEquals("",prefs.vodAudioLanguage());
             assertTrue("Automatic mode removes audio override",waitPlayer(instrumentation,8000,()->{
@@ -239,7 +245,7 @@ public final class NativePlayerSmokeTest {
                 return true;
             }));
         }finally{
-            prefs.rememberVodAudioLanguage(null);
+            prefs.rememberVodAudioLanguage(null);prefs.rememberVodSubtitleMode("");
             if(activity!=null){final NativePlayerActivity closing=activity;instrumentation.runOnMainSync(closing::finish);instrumentation.waitForIdleSync();}
             NativeLiveSession.clear(holder);
             NativePlayerActivity.installTestMedia(false);fixture.delete();
@@ -309,7 +315,7 @@ public final class NativePlayerSmokeTest {
                 }
             }
         }finally{
-            prefs.rememberVodAudioLanguage(null);
+            prefs.rememberVodAudioLanguage(null);prefs.rememberVodSubtitleMode("");
             NativePlayerActivity.installTestMedia(false);
             for(String asset:assets)new File(target.getCacheDir(),asset).delete();
         }
@@ -680,6 +686,7 @@ public final class NativePlayerSmokeTest {
                 }
                 if(path.contains("profile-cloud"))return NativeApi.json("account","fedcba9876543210fedcba9876543210","records",new org.json.JSONArray());
                 if(path.endsWith("/player-presence"))return NativeApi.json("ok",true);
+                if(path.endsWith("/catalog/vod-variants"))return NativeApi.json("vod_groups",false);
                 throw new AssertionError("Unexpected fixture route "+path);
             }catch(NativeApi.ApiError rejected){throw rejected;}
             catch(Throwable invalid){contract.set(invalid);throw new IOException(invalid);}
@@ -793,9 +800,10 @@ public final class NativePlayerSmokeTest {
             "variant_quality","4K","variants_count",3,"_wv_grouped",true,"alignment","unknown");
         JSONArray items=new JSONArray().put(first).put(second).put(broken);
         java.util.List<Integer> grants=java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+        java.util.concurrent.atomic.AtomicInteger discoveries=new java.util.concurrent.atomic.AtomicInteger();
         NativeApi fake=new NativeApi((path,body,bearer)->{
             if(path.endsWith("/catalog/vod-variants")){
-                assertEquals(revision,body.optString("version"));
+                discoveries.incrementAndGet();assertEquals(revision,body.optString("version"));
                 int seq=body.optInt("seq");
                 JSONObject anchor=seq==91?first:seq==92?second:broken;
                 return NativeApi.json("version",revision,"vod_groups",true,"work_key",work,"anchor",anchor,"items",items,"next",JSONObject.NULL);
@@ -810,7 +818,8 @@ public final class NativePlayerSmokeTest {
         });
         NativeApi.Session session=new NativeApi.Session("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
             NativeApi.json("status","active","catalog_v3",true,"revision",revision,"catalog_mode","m3u","code","VODTEST223","expires",4102444800L));
-        NativeLiveSession.install(fake,session,new JSONArray().put(first),0);
+        JSONObject raw=new JSONObject(first.toString());raw.remove("work_key");raw.remove("_wv_grouped");raw.remove("variants_count");
+        NativeLiveSession.install(fake,session,new JSONArray().put(raw),0);
         NativePlayerActivity.installTestVodSource(()->new androidx.media3.datasource.DataSource(){
             private androidx.media3.datasource.ByteArrayDataSource delegate;
             public void addTransferListener(androidx.media3.datasource.TransferListener listener){}
@@ -841,6 +850,25 @@ public final class NativePlayerSmokeTest {
                 Player player=findPlayer(activity.getWindow().getDecorView()).getPlayer();
                 return player.getPlaybackState()==Player.STATE_READY&&!player.getPlayWhenReady()&&Math.abs(player.getCurrentPosition()-4000)<1000;
             }));
+            assertTrue("Raw current item prefetches metadata before opening any menu",waitPlayer(instrumentation,8000,()->discoveries.get()>0));
+            instrumentation.runOnMainSync(()->findByDescription(activity.getWindow().getDecorView(),"Qualidade").performClick());
+            variantClick(instrumentation,activity,"Qualidade: 180p");
+            assertTrue("Actual video track override and unchanged paused position",waitPlayer(instrumentation,8000,()->{
+                Player p=findPlayer(activity.getWindow().getDecorView()).getPlayer();
+                for(androidx.media3.common.TrackSelectionOverride o:p.getTrackSelectionParameters().overrides.values())
+                    if(o.getType()==androidx.media3.common.C.TRACK_TYPE_VIDEO)
+                        return !p.getPlayWhenReady()&&Math.abs(p.getCurrentPosition()-4000)<1000;
+                return false;
+            }));
+            instrumentation.runOnMainSync(()->findByDescription(activity.getWindow().getDecorView(),"Qualidade").performClick());
+            variantClick(instrumentation,activity,"Qualidade: Automática");
+            assertTrue("Automatic quality removes specific rendition override",waitPlayer(instrumentation,8000,()->{
+                Player p=findPlayer(activity.getWindow().getDecorView()).getPlayer();
+                for(androidx.media3.common.TrackSelectionOverride o:p.getTrackSelectionParameters().overrides.values())
+                    if(o.getType()==androidx.media3.common.C.TRACK_TYPE_VIDEO)return false;
+                return true;
+            }));
+            assertEquals("Reopening quality reuses metadata cache",1,discoveries.get());
             AtomicReference<View> opened=new AtomicReference<>(), focused=new AtomicReference<>();
             instrumentation.runOnMainSync(()->{
                 View controls=findByDescription(activity.getWindow().getDecorView(),"Áudios e legendas");assertNotNull(controls);controls.performClick();
@@ -850,13 +878,13 @@ public final class NativePlayerSmokeTest {
                 waitPlayer(instrumentation,10000,()->{
                     View modal=activity.trackDialogDecorForTest();
                     return modal==opened.get()&&trackRow(modal,"Áudio: Inglês")!=null&&trackRow(modal,"Áudio: Português")==null
-                        &&trackRow(modal,"Versão: HD")!=null&&String.valueOf(trackRow(modal,"Versão: HD").getContentDescription()).contains("selecionada")
-                        &&trackRow(modal,"Versão: FHD · Dublada")!=null&&activity.getCurrentFocus()==focused.get();
+                        &&trackRow(modal,"Versão: Dublada · FHD")!=null
+                        &&trackRow(modal,"Versão: 4K")==null&&activity.getCurrentFocus()==focused.get();
                 }));
-            variantClick(instrumentation,activity,"Versão: FHD · Dublada");
+            variantClick(instrumentation,activity,"Versão: Dublada · FHD");
             variantClick(instrumentation,activity,"Versão: Tentar posição atual");
             assertTrue("New actual VOD source committed only after decode, position and pause retained",awaitVodVariant(instrumentation,activity,92,4000));
-            instrumentation.runOnMainSync(()->findByDescription(activity.getWindow().getDecorView(),"Áudios e legendas").performClick());
+            instrumentation.runOnMainSync(()->findByDescription(activity.getWindow().getDecorView(),"Qualidade").performClick());
             variantClick(instrumentation,activity,"Versão: 4K");
             variantClick(instrumentation,activity,"Versão: Tentar posição atual");
             assertTrue("Broken variant actually authorized",waitPlayer(instrumentation,8000,()->grants.contains(93)));
