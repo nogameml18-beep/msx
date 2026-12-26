@@ -50,7 +50,7 @@ h1{font-size:clamp(1.65rem,3vw,2rem);letter-spacing:-.04em}h2{letter-spacing:-.0
 .profileHead{display:grid;gap:2px}.profileHead strong{font-size:1.05rem}
 .profileLogout{display:flex;align-items:center;gap:8px;justify-content:center;width:100%}
 main{width:min(1340px,100%);padding:26px clamp(18px,3vw,40px) 48px}
-.stack{gap:18px}.pageHead{align-items:center}.pageHead p{font-size:.92rem}
+.stack{gap:18px}.crumb{color:var(--muted)}.stepNum{width:34px;height:34px;border:1px solid var(--line);border-radius:50%;display:grid;place-items:center;font-weight:700}.macSegs{display:flex;align-items:center;gap:6px}.macSegs input{text-align:center;text-transform:uppercase;font-family:ui-monospace,Consolas,monospace;font-size:1.05rem;padding:14px 4px;min-width:0}.macSegs span{color:var(--muted)}.pageHead{align-items:center}.pageHead p{font-size:.92rem}
 .card{border-radius:18px;padding:clamp(14px,2vw,23px);box-shadow:0 3px 12px #05070d26}
 .dashboardOverview{display:grid;grid-template-columns:minmax(190px,.85fr) minmax(0,2.15fr);gap:14px;align-items:stretch}
 .balance{display:flex;flex-direction:column;justify-content:space-between;gap:20px;min-width:0;min-height:180px;background:linear-gradient(145deg,#292044,#1a182a 65%);border-color:#5d448a}
@@ -383,10 +383,10 @@ window.addEventListener('load',async()=>{
 });
 const labels={active:'Ativo',soon:'A vencer',expired:'Vencido',blocked:'Bloqueado',pending:'Pendente'};
 const platforms={android_mobile:'Android Mobile',android_tv:'Android TV',msx_lg:'LG',msx_samsung:'Samsung',msx_roku:'Roku (MSX)',msx:'MSX',msx_generic:'MSX',msx_fire_tv:'Fire TV'};
-const pageTitles={home:'Visão geral',clients:'Clientes',activate:'Ativação mensal',resellers:'Revendas',settings:'Configurações',help:'Ajudas e Links'};
+const pageTitles={home:'Visão geral',clients:'Clientes',activate:'Ativar cliente',resellers:'Revendas',settings:'Configurações',help:'Ajudas e Links'};
 const choice=[['all','Todos'],['active','Ativos'],['soon','A vencer'],['expired','Vencidos'],['blocked','Bloqueados'],['pending','Pendentes']];
 const operationTypes=[['all','Todas as operações'],['credit_add','Créditos adicionados'],['credit_remove','Créditos recolhidos'],['activation_monthly','Ativações'],['renewal','Renovações'],['monthly_credit_add','Créditos mensais adicionados'],['monthly_credit_renewal','Débito mensal de 30 dias'],['monthly_expiry_adjust','Ajuste de validade']];
-const historyName={activation_annual:'Ativação (histórico)',activation_monthly:'Ativação mensal',renewal:'Renovação',credit_add:'Crédito adicionado',credit_remove:'Crédito recolhido',monthly_credit_add:'Recarga mensal',monthly_credit_renewal:'Débito mensal',monthly_expiry_adjust:'Ajuste de vencimento'};
+const historyName={activation_annual:'Ativação (histórico)',activation_monthly:'Ativação (1 ano)',renewal:'Renovação',credit_add:'Crédito adicionado',credit_remove:'Crédito recolhido',monthly_credit_add:'Recarga mensal',monthly_credit_renewal:'Débito mensal',monthly_expiry_adjust:'Ajuste de vencimento'};
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const num=x=>Number(x||0).toLocaleString('pt-BR');
 const date=x=>Number(x)>0?new Date(Number(x)*1000).toLocaleDateString('pt-BR'):'Sem validade';
@@ -918,10 +918,10 @@ function clientCard(d){
   '<div class="clientFacts"><div class="clientMacFact"><small>MAC</small><div><b class="mono">'+esc(mac(d))+'</b>'+btn('Copiar','data-client-action="copy-mac" class="copyMac" aria-label="Copiar MAC"')+'</div></div>'+
   '<div><small>LISTAS</small><b class="clientListNumber" data-client-lists>'+esc(count)+'</b></div>'+
   '<div><small>APARELHO</small><b>'+esc(detailPlatform(d))+'</b>'+(d.platform_observed_at?'<small title="Versão informada em sessão autenticada">'+esc(d.app_version||date(d.platform_observed_at))+'</small>':'')+'</div></div>'+
-  '<div class="clientValidity"><small>Validade: '+esc(date(d.expires))+'</small>'+(Number(d.sub_count)>0?'<span class="badge" data-status="active">'+num(d.sub_count)+'/'+num(d.max_sub_devices||4)+' sub-dispositivos'+(Number(d.sub_online)>0?' · '+num(d.sub_online)+' online':'')+'</span>':'')+(d.category==='trial'?'<span class="badge" data-status="active">Teste grátis</span>':d.category==='monthly'?'<span class="badge">Mensal · 30 dias</span>':'')+(soon(d)?'<span class="badge" data-status="soon">A vencer</span>':'')+'</div>'+
+  '<div class="clientValidity"><small>Validade: '+esc(date(d.expires))+'</small>'+(Number(d.sub_count)>0?'<span class="badge" data-status="active">'+num(d.sub_count)+'/'+num(d.max_sub_devices||4)+' sub-dispositivos'+(Number(d.sub_online)>0?' · '+num(d.sub_online)+' online':'')+'</span>':'')+(d.category==='trial'?'<span class="badge" data-status="active">Teste grátis</span>':d.category==='monthly'?'<span class="badge">Ativo · 1 ano</span>':'')+(soon(d)?'<span class="badge" data-status="soon">A vencer</span>':'')+'</div>'+
   '<div class="clientPrimaryActions"><button type="button" class="primary premiumEdit" data-client-action="detail" aria-label="Editar cliente">'+editIcon+' Editar cliente</button>'+
   '<button type="button" class="clientTrashAction" data-client-action="archive" aria-label="Excluir cliente" title="Mover para lixeira">'+trashIcon+'</button></div>'+
-  '<div class="clientQuickActions">'+btn('Renovar','data-client-action="renew"')+btn('Listas','data-client-action="m3u"')+btn('Mensagem','data-client-action="whatsapp"')+'</div></article>';
+  '<div class="clientQuickActions">'+btn('Listas','data-client-action="m3u"')+btn('Mensagem','data-client-action="whatsapp"')+'</div></article>';
 }
 function redrawRowsKeepingPlace(code){
  const y=window.scrollY;drawRows();window.scrollTo(0,y);
@@ -1000,12 +1000,12 @@ function detailPlatform(d){
 }
 function clientIdentityMarkup(d){
  const state=soon(d)?'soon':status(d);
- const plan={monthly:'Mensal · 30 dias',annual:'Anual (histórico)',trial:'Teste grátis',unclassified:'Não definido'}[d.category]||'Não definido';
- return '<div class="detailHeroTop"><span class="detailAvatar" aria-hidden="true">'+esc(String(d.name||'?').trim().slice(0,1).toUpperCase()||'?')+'</span><div class="detailHeroName"><span class="pageKicker">FICHA DO CLIENTE</span><h1>'+esc(d.name||'Sem nome')+'</h1><div class="inline"><span class="badge" data-status="'+state+'">'+labels[state]+'</span><small>'+esc(group(d))+'</small></div></div><div class="detailHeroAction">'+btn(d.expires?'Renovar (+30 dias)':'Ativar mensal','data-client-action="renew"',true)+btn('Mensagem','data-client-action="whatsapp"')+'</div></div>'+
+ const plan={monthly:'Ativo · 1 ano',annual:'Anual (histórico)',trial:'Teste grátis',unclassified:'Não definido'}[d.category]||'Não definido';
+ return '<div class="detailHeroTop"><span class="detailAvatar" aria-hidden="true">'+esc(String(d.name||'?').trim().slice(0,1).toUpperCase()||'?')+'</span><div class="detailHeroName"><span class="pageKicker">FICHA DO CLIENTE</span><h1>'+esc(d.name||'Sem nome')+'</h1><div class="inline"><span class="badge" data-status="'+state+'">'+labels[state]+'</span><small>'+esc(group(d))+'</small></div></div><div class="detailHeroAction">'+(d.expires&&d.expires>Date.now()/1000?'':btn('Ativar cliente (1 ano)','data-client-action="renew"',true))+btn('Mensagem','data-client-action="whatsapp"')+'</div></div>'+
  '<div class="detailFacts"><div><small>MAC do dispositivo</small><div class="inline"><b class="mono">'+esc(mac(d))+'</b>'+btn('Copiar','data-client-action="copy-mac" class="copyMac" aria-label="Copiar MAC"')+'</div></div>'+
  '<div><small>Plataforma</small><b id="detailPlatformValue">'+esc(detailPlatform(d))+'</b></div>'+
  '<div><small>Versão do aplicativo</small><b id="detailInstalledVersion">'+esc(d.app_version||'Não informada')+'</b><small>Última versão confirmada pelo dispositivo</small></div><div><small>Validade</small><b>'+esc(date(d.expires))+'</b>'+
-  (['monthly','trial'].includes(d.category)&&d.expires?btn('Alterar vencimento','data-client-action="expiry" class="expiryEdit"'):'')+'</div><div><small>Plano</small><b>'+esc(plan)+'</b></div>'+
+  ''+'</div><div><small>Plano</small><b>'+esc(plan)+'</b></div>'+
  '<div><small>Último acesso</small><b id="detailLastAccess">'+esc(time(seen(d))||'Não registrado')+'</b></div>'+
  '<div><small>Telas da lista</small><b>'+esc(Number.isSafeInteger(d.screens)&&d.screens>=1?d.screens+(d.screens===1?' tela':' telas'):'Não informado')+'</b></div>'+
  '<div><small>Validade da lista (provedor)</small><b>'+esc(Number(d.provider_expires)>0?date(d.provider_expires):'Não informado')+'</b></div></div>'+
@@ -1393,19 +1393,41 @@ function openActivation(d){
 }
 function drawActivation(){
  const d=activationDraft||{};
- const attrs='required '+DEVICE_PATTERN+' placeholder="Ex.: 06:D5:D4:BB:50:70" value="'+esc(d.code||'')+'"';
- $('page').innerHTML='<div class="stack">'+heading('Ativação mensal','30 dias.')+
-  '<form id="activateForm" class="card form" autocomplete="off">'+field('activationCode','MAC do aparelho','text',attrs)+
-  field('m3uUrl','Lista M3U (URL)','url','required maxlength="4000" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://servidor…/"')+
-  field('customer','Nome do cliente (opcional)','text','maxlength="100" value="'+esc(d.name||'')+'"')+
-  '<details><summary>Mais opções</summary>'+field('activationWhatsApp','WhatsApp (opcional)','tel','maxlength="22" value="'+esc(d.phone||'')+'"')+
-  field('newMacPassword','Senha do MAC (opcional)','password','minlength="8" maxlength="128" autocomplete="new-password"')+'</details>'+
-  '<p id="activationStatus" role="status"></p><button class="primary" id="activate">Ativar mensal (30 dias)</button></form>'+
+ const segs=String(d.code||'').replace(/[^0-9A-Fa-f]/g,'').toUpperCase().match(/.{1,2}/g)||[];
+ const segInputs=[0,1,2,3,4,5].map(i=>'<input id="macSeg'+i+'" class="macSeg" maxlength="2" inputmode="text" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="MAC parte '+(i+1)+'" value="'+esc(segs[i]||'')+'">').join('<span aria-hidden="true">:</span>');
+ $('page').innerHTML='<div class="stack"><p class="crumb"><a href="/admin/clients">Clientes</a> / Ativar</p>'+
+  heading('Ativar cliente','Três passos. A TV libera sozinha em alguns segundos. Se o cliente tiver usuário e senha da lista, ele também pode entrar sozinho na TV com o seu código de provedor <b id="activationProviderCode">…</b>.')+
+  '<form id="activateForm" class="card form" autocomplete="off"><input type="hidden" id="activationCode" value="'+esc(d.code||'')+'">'+
+  '<section id="actStep1"><p class="stepNum">1</p><h2>MAC da TV</h2><p class="subtle">É o código que aparece na tela da TV. Pode colar inteiro no primeiro quadrado.</p>'+
+  '<div class="macSegs">'+segInputs+'</div>'+
+  field('customer','Nome do cliente (opcional)','text','maxlength="100" placeholder="Ex.: João sala" value="'+esc(d.name||'')+'"')+
+  field('activationWhatsApp','WhatsApp (opcional)','tel','maxlength="22" placeholder="(11) 98877-6655" value="'+esc(d.phone||'')+'"')+
+  '<button type="button" class="primary full" id="actNext1">Continuar</button></section>'+
+  '<section id="actStep2" hidden><p class="stepNum">2</p><h2>Lista do cliente</h2><p class="subtle">Cole a lista M3U ou a DNS do servidor cadastrada. A TV libera sozinha após a validação.</p>'+
+  field('m3uUrl','Lista M3U / DNS (URL)','url','required maxlength="4000" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://servidor…/"')+
+  '<details><summary>Mais opções</summary>'+field('newMacPassword','Senha do MAC (opcional)','password','minlength="8" maxlength="128" autocomplete="new-password"')+'</details>'+
+  '<div class="row"><button type="button" id="actBack2">Voltar</button><button type="button" class="primary" id="actNext2">Continuar</button></div></section>'+
+  '<section id="actStep3" hidden><p class="stepNum">3</p><h2>Confirmar ativação</h2><div id="actSummary" class="stack"></div>'+
+  '<p class="subtle">Validade da ativação: <b>1 ano</b>. A cobrança da revenda é por ativos, na fatura mensal — cliente não tem renovação de 30 dias.</p>'+
+  '<p id="activationStatus" role="status"></p><div class="row"><button type="button" id="actBack3">Voltar</button><button class="primary" id="activate">Ativar cliente (1 ano)</button></div></section></form>'+
   '<p class="card secondaryLink"><a href="/admin/trial">Liberar teste grátis</a><small>Configure um acesso de avaliação.</small></p>'+
   (account.role==='reseller'?'<section class="card">'+btn('Vincular TV com código','id="claim"')+'</section>':'')+'</div>';
  const code=$('activationCode'),url=$('m3uUrl');
+ const segEls=[0,1,2,3,4,5].map(i=>$('macSeg'+i));
+ const syncMac=()=>{code.value=segEls.map(x=>x.value.trim().toUpperCase()).filter(Boolean).join(':')};
+ segEls.forEach((el,i)=>{el.oninput=()=>{let v=el.value.replace(/[^0-9A-Fa-f]/g,'').toUpperCase();
+   if(v.length>2){const parts=v.match(/.{1,2}/g)||[];segEls.forEach((x,j)=>x.value=parts[j]||'');syncMac();segEls[Math.min(5,parts.length-1)].focus();return}
+   el.value=v;syncMac();if(v.length===2&&i<5)segEls[i+1].focus()};
+  el.onkeydown=e=>{if(e.key==='Backspace'&&!el.value&&i>0)segEls[i-1].focus()}});
+ const showStep=n=>{[1,2,3].forEach(x=>$('actStep'+x).hidden=x!==n)};
+ $('actNext1').onclick=()=>{syncMac();if(!normalizeCode(code.value)){$('activationStatus')&&($('activationStatus').textContent='');segEls[0].setCustomValidity('Informe um MAC válido.');segEls[0].reportValidity();segEls[0].setCustomValidity('');return}showStep(2);url.focus()};
+ $('actBack2').onclick=()=>showStep(1);
+ $('actNext2').onclick=()=>{if(!normalizeUrl(url))return;
+  $('actSummary').innerHTML='<p>MAC: <b class="mono">'+esc(code.value)+'</b></p>'+($('customer').value.trim()?'<p>Cliente: <b>'+esc($('customer').value.trim())+'</b></p>':'')+'<p>Lista: <b>'+esc(url.value.trim())+'</b></p>';
+  showStep(3)};
+ $('actBack3').onclick=()=>showStep(2);
+ api('settings').then(data=>{const el=$('activationProviderCode');if(el)el.textContent=(data&&data.code)||'—'}).catch(()=>{const el=$('activationProviderCode');if(el)el.textContent='—'});
  url.oninput=()=>url.setCustomValidity('');
- code.oninput=()=>code.setCustomValidity('');
  $('activateForm').onsubmit=e=>{
   e.preventDefault();const id=normalizeCode(code.value);
   if(!id){code.setCustomValidity('Informe um MAC válido ou o código da TV.');code.reportValidity();return}
@@ -1429,7 +1451,7 @@ function drawActivation(){
      at.reset();$('activationStatus').textContent=msg;
      if(result.catalog_sync)watchPaidActivation(at,result.catalog_sync);
     }
-    if(result.catalog_sync)trackSync(result.catalog_sync.playlist,result.catalog_sync,p.name||'Ativação mensal');
+    if(result.catalog_sync)trackSync(result.catalog_sync.playlist,result.catalog_sync,p.name||'Ativação de cliente');
     tell(msg);
    }catch(err){
     if(at.isConnected)$('activationStatus').textContent=err.message;
@@ -1441,8 +1463,8 @@ function drawActivation(){
    modal('MAC já ativo',
     '<p><strong>'+esc(existing.name||mac(existing))+'</strong> ('+esc(mac(existing))+
     ') já está ativo até '+esc(date(existing.expires))+
-    '. Continuar renova por mais 30 dias e substitui a lista atual pela nova URL.</p>',
-    'Renovar e substituir lista',async()=>{await proceed()});
+    '. Continuar mantém a validade de 1 ano da ativação e substitui a lista atual pela nova URL.</p>',
+    'Ativar e substituir lista',async()=>{await proceed()});
    return;
   }
   $('activationStatus').textContent='Registrando a solicitação…';
@@ -1496,7 +1518,7 @@ function claim(){
   field('claimName','Nome do cliente','text','required maxlength="100"'),'Vincular TV',async()=>{
    const code=normalizeCode($('claimMac').value);if(!code)throw Error('Informe um MAC válido.');
    await api('clients',{action:'claim',code,pin:$('claimPin').value,name:$('claimName').value});
-   await refresh();tell('TV vinculada. Agora você pode ativar o plano mensal.');openActivation(devices.find(x=>normalizeCode(mac(x))===code))
+   await refresh();tell('TV vinculada. Agora você pode ativar o cliente por 1 ano.');openActivation(devices.find(x=>normalizeCode(mac(x))===code))
  });
 }
 async function clipboard(text){
@@ -1505,25 +1527,7 @@ async function clipboard(text){
  $('manualCopy').select()
 }
 function actionPath(d,action){return 'devices/'+encodeURIComponent(d.code)+'/actions'}
-function renew(d){
- if(!d.expires){openActivation(d);return}
- const askList=!d.has_catalog;
- modal('Renovar (+30 dias)', '<p>'+esc(d.name||mac(d))+' será renovado por 30 dias no plano mensal.</p>'+
-  (askList?field('renewList','Lista M3U (URL)','url','required maxlength="4000" autocomplete="off"'):''),
-  'Confirmar renovação',async()=>{
-   let url='';
-   if(askList){url=normalizeUrl($('renewList'));if(!url)throw Error('Informe uma URL M3U válida.')}
-   const prev=renewals.get(d.code),id=prev?.url===url?prev.id:requestId();renewals.set(d.code,{url,id});
-   const payload={action:'renew',plan:'monthly',request_id:id};
-   if(url){payload.m3u_url=url;payload.server_first=true}
-   const result=await api(actionPath(d,'renew'),payload);renewals.delete(d.code);
-   if(result.catalog_sync)trackSync(d.code,result.catalog_sync,d.name||'Renovação mensal');
-   try{await refresh();if(page==='clients')drawRows()}catch(_){}
-   tell(result.catalog_sync?'Lista enviada. A renovação será concluída automaticamente após a validação.':
-     'Renovação registrada'+(result.expires?'. Validade: '+date(result.expires):'.'));
-  });
- if($('renewList'))$('renewList').oninput=()=>$('renewList').setCustomValidity('');
-}
+function renew(d){openActivation(d)}
 function managePlaylists(d){
  const dialog=modal('Gerenciamento de listas',
   '<div class="listManagerHero"><span class="sectionLabel">CONTEÚDO DO CLIENTE</span><strong>'+esc(d.name||'Sem nome')+'</strong><small class="mono">'+esc(mac(d))+'</small>'+

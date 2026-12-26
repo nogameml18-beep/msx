@@ -61,20 +61,16 @@ class MonthlyOnlyTests(unittest.TestCase):
                     self.assertIn('mensal',body['error'].lower())
                     self.assertEqual(self.snapshot(),before)
 
-    def test_historical_expiry_stays_and_default_renewal_adds_only_month(self):
+    def test_historical_expiry_stays_and_client_renewal_is_blocked(self):
         status = self.post('/api/device/status',{'token':self.dev['token']})[1]
         self.assertEqual((status['status'],status['expires']),('active',self.expiry))
         before=self.snapshot()
         path='/api/admin/devices/'+self.dev['mac']+'/actions'
         request={'action':'renew','request_id':'monthly-only-renew-001'}
         st,body,_=self.post(path,request,self.admin)
-        self.assertEqual(st,200,body)
-        self.assertEqual(body['expires'],self.expiry+30*86400)
-        self.assertTrue(self.post(path,request,self.admin)[1]['replayed'])
-        after=self.snapshot()
-        self.assertEqual(after[1],'monthly')
-        self.assertEqual(after[2:4],before[2:4])
-        self.assertEqual(len(after[4]),1)
+        self.assertEqual(st,400,body)
+        self.assertIn('não tem renovação',body['error'])
+        self.assertEqual(self.snapshot(),before)
 
     def test_metadata_update_preserves_legacy_expiry_and_removes_no_records(self):
         with server.connect() as db:
