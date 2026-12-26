@@ -1,0 +1,279 @@
+name: WhoVision preview5 private signing
+
+# Manual only. The default branch carries this entry so GitHub can dispatch
+# it against the preview branch allowed by the existing signing environment.
+on:
+  workflow_dispatch:
+    inputs:
+      build_run:
+        description: "Successful Android native preview workflow run ID"
+        required: true
+        type: string
+        default: '51915223350'
+      ui_run:
+        description: "Successful Android native emulator UI workflow run ID"
+        required: true
+        type: string
+        default: '51915223281'
+      artifact_id:
+        description: "Android native preview artifact ID"
+        required: true
+        type: string
+        default: '17899039233'
+      tested_commit:
+        description: "Exact tested commit SHA (40 lowercase hex characters)"
+        required: true
+        type: string
+        default: 'f03224e9e9b515ccd3c82ac049c5461ca006ec8d'
+      apk_sha256:
+        description: "SHA-256 of the original CI debug APK, before signing"
+        required: true
+        type: string
+        default: '9818b36d3f31894043eade0d4ab747f3049a5b4d42901fc3b7e20a38eaee2b85'
+      version_code:
+        description: "Expected preview5 versionCode (greater than 32)"
+        required: true
+        type: string
+        default: '41'
+      recipient_cert_b64:
+        description: "One-time public X.509 encryption certificate, base64 DER"
+        required: true
+        type: string
+        default: 'MIIEPTCCAqWgAwIBAgIUIkFwZLLd1G8YiMjUQeEicQCNOrgwDQYJKoZIhvcNAQELBQAwLjEsMCoGA1UEAwwjV2hvVmlzaW9uIDIuMC4yOCBvbmUtdGltZSByZWNpcGllbnQwHhcNMjYxMjI2MTAxNDQ0WhcNMjYxMjI4MTAxNDQ0WjAuMSwwKgYDVQQDDCNXaG9WaXNpb24gMi4wLjI4IG9uZS10aW1lIHJlY2lwaWVudDCCAaIwDQYJKoZIhvcNAQEBBQADggGPADCCAYoCggGBANXv8NXyXhMd5MyBQEoXUeFfT5xd/Ij4nAip/+KFBQ6XYrI9YXGzOZzj/gttO91qx8XdfzGOWz3v1JA0MEFvhk75Nr/iTmLN1OFg3ec5XDpJXULax0sg4Tv9Mbao5Yz/4+VHWLDZgyKq6t6ErHfmJUglUsHBRXVIuHS/VHEHjTG51zbOUvyckT3T0ScF+mSEifosya46DHupEoIkW026U5Ct3KDFpJVQA/AWhAqvtWsr3p3TLC7HEdeODCWmRZQgIxuMulnvM4CDa1BCqZgRmvy4reSBfcxpslKrVygH6E7IabSKA+3kqkp04t0YMTmWPWOBulWe7Se6+CZCyfH7KHk24ZNdy2C6TSfkPbbm06nJsGSSphZ9AlBdKbL02fueM1Uul87g+MBbLBNz+M1rawzVBwiR6cinUVh04grDKTKjuDSV92kvglgYgeeDfk2VyWSXUbvGigjs3R++1NhkNRrnU0MSEXOh8nFY4wxAesb5BsFPnxoWmJN2EMO+Axm93QIDAQABo1MwUTAdBgNVHQ4EFgQUoDQNhEk+4aCBRqj/UVYmM08fwGswHwYDVR0jBBgwFoAUoDQNhEk+4aCBRqj/UVYmM08fwGswDwYDVR0TAQH/BAUwAwEB/zANBgkqhkiG9w0BAQsFAAOCAYEAseKtUTLPjhPYXu+njCDU3afKnzTNQMZ6BM/Y6obK1Fd2SM+YOJmS43ezMjGON4LIon+3qCFQ32WftoOWdw2aWPKXVJjDQH01ZqfXHSZXacFUtRY0ABIsyl5eObgfxk/eRbTJAvYn9jVhEzHan1JmKIwDOaUj7Ozde2sNVZep7cgef0TXu4VYJ3Jqz0P6E/3WcJN0ggnZdGf0eM1Fg8RWqn7uPtFwba5HzKUhEl29ab9hIpQzv6lQ6vO7/3sFNsw36zT53E0IiSS4QA6GN/gnf+vCzwP4e2FnYMMannrWVgC4FF78AcBOXywnhE2+qiCnE6Hv4CqZdPF26hXyNduWLPI7pCr/Zj00ky9YbeLEmzTCTy6btcokN85G+sKTiqlnwq+KkVfpzeBaQwzb36qHnkP9DsrPysdpm5vLs6sRjaFhWdbkwUDDS7/xvhJU358rR4JfCMA22Jrzsav1garZsznN8TOKY2A5tIo9cWGb5OJZnjkIc+g5hlyrKhH8aT2h'
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: whovision-preview5-private-signing
+  cancel-in-progress: false
+
+jobs:
+  sign:
+    # The protected environment also restricts this exact branch. A manual
+    # deployment review is required; neither pull_request nor push can sign.
+    if: github.ref == 'refs/heads/feat/native-preview5-isolated-219'
+    environment: whovision-preview5-signing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      # No checkout, Gradle, or execution of code from the artifact.
+      - name: Validate immutable successful CI evidence before opening key
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BUILD_RUN: ${{ inputs.build_run }}
+          UI_RUN: ${{ inputs.ui_run }}
+          ARTIFACT_ID: ${{ inputs.artifact_id }}
+          TESTED_COMMIT: ${{ inputs.tested_commit }}
+          APK_SHA: ${{ inputs.apk_sha256 }}
+          VERSION_CODE: ${{ inputs.version_code }}
+          RECIPIENT_B64: ${{ inputs.recipient_cert_b64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$REPO" = nogameml18-beep/msx
+          [[ "$BUILD_RUN" =~ ^[0-9]+$ && "$UI_RUN" =~ ^[0-9]+$ && "$ARTIFACT_ID" =~ ^[0-9]+$ ]]
+          [[ "$TESTED_COMMIT" =~ ^[a-f0-9]{40}$ && "$APK_SHA" =~ ^[a-f0-9]{64}$ ]]
+          [[ "$VERSION_CODE" =~ ^[0-9]{2,9}$ && "$VERSION_CODE" -gt 32 ]]
+          work="$RUNNER_TEMP/wv-preview-private"
+          mkdir -m 700 "$work"
+          gh api "repos/$REPO/actions/runs/$BUILD_RUN" > "$work/build.json"
+          gh api "repos/$REPO/actions/runs/$UI_RUN" > "$work/ui.json"
+          gh api "repos/$REPO/actions/runs/$UI_RUN/jobs?per_page=100" > "$work/jobs.json"
+          gh api "repos/$REPO/actions/artifacts/$ARTIFACT_ID" > "$work/artifact.json"
+          python3 - "$work" <<'PY'
+          import json, os, pathlib, re, sys
+          path=pathlib.Path(sys.argv[1])
+          read=lambda f: json.loads((path/f).read_text())
+          # Version 34 is restricted to the exact reviewed PR #287 candidate.
+          candidate_branch="feat/native-preview5-isolated-219"
+          if os.environ["VERSION_CODE"]=="34":
+              candidate_branch="feat/native-preview5-vod-premium-221"
+              assert os.environ["TESTED_COMMIT"]=="5b62e34e8d1c7822c9b8a9856802c97fec78e1d5"
+              assert os.environ["BUILD_RUN"]=="51836381376"
+              assert os.environ["UI_RUN"]=="51836381496"
+              assert os.environ["ARTIFACT_ID"]=="17868453559"
+              assert os.environ["APK_SHA"]=="cf6405bb6d1f931fce46bf2bc94c269097fd811e5902439c3d1c8a103ef01a32"
+          # Version 35 is restricted to the exact reviewed PR #290 candidate.
+          if os.environ["VERSION_CODE"]=="35":
+              candidate_branch="fix/native-preview5-vod-tracks-metadata-222"
+              assert os.environ["TESTED_COMMIT"]=="8e121842803077e67a6f98cf18a459f05934a2c3"
+              assert os.environ["BUILD_RUN"]=="51857111218"
+              assert os.environ["UI_RUN"]=="51857111213"
+              assert os.environ["ARTIFACT_ID"]=="17876835385"
+              assert os.environ["APK_SHA"]=="6539aac3a8b1e8e1fec88749c8ea5bebd73fbfc0aef0487fbf56561723b58589"
+          # Version 36 is restricted to the exact reviewed PR #296 candidate.
+          if os.environ["VERSION_CODE"]=="36":
+              candidate_branch="feat/native-preview5-unified-vod-live-223"
+              assert os.environ["TESTED_COMMIT"]=="e7627ccb095e0954bc7328b10cd6e7035d23fc5d"
+              assert os.environ["BUILD_RUN"]=="51872062076"
+              assert os.environ["UI_RUN"]=="51872062134"
+              assert os.environ["ARTIFACT_ID"]=="17882331946"
+              assert os.environ["APK_SHA"]=="12d79fd6c7e3d8576782b2236e95548f3d9fa7690e535b5be34c8608218fc8fc"
+          # Version 37 is restricted to the exact reviewed PR #302 candidate.
+          if os.environ["VERSION_CODE"]=="37":
+              candidate_branch="feat/native-preview5-premium-vod-menus-224"
+              assert os.environ["TESTED_COMMIT"]=="438eebaecbd984e42cc67e7443ffd96671924c95"
+              assert os.environ["BUILD_RUN"]=="51883297974"
+              assert os.environ["UI_RUN"]=="51883297856"
+              assert os.environ["ARTIFACT_ID"]=="17886467122"
+              assert os.environ["APK_SHA"]=="1cafe362379c2df5b27f8857b064abc48aa97e1b7d5ad9582e7483d8354b3dd5"
+          # Version 38 is restricted to the exact reviewed PR #304 candidate.
+          if os.environ["VERSION_CODE"]=="38":
+              candidate_branch="feat/native-preview5-sync-complete-225"
+              assert os.environ["TESTED_COMMIT"]=="77e59209fd094f50c7a5b22ed3d806f28b4a0aa2"
+              assert os.environ["BUILD_RUN"]=="51884079289"
+              assert os.environ["UI_RUN"]=="51884079325"
+              assert os.environ["ARTIFACT_ID"]=="17887038230"
+              assert os.environ["APK_SHA"]=="db99d97ff2690224533404b21ec8ea4d06d26dd57847e952471d2efddf932480"
+          # Version 39 is restricted to the exact reviewed PR #308 candidate.
+          if os.environ["VERSION_CODE"]=="39":
+              candidate_branch="fix/native-preview5-vod-recovery-226"
+              assert os.environ["TESTED_COMMIT"]=="47c2eca09045a9c5354882f85ebe05802262679b"
+              assert os.environ["BUILD_RUN"]=="51893129665"
+              assert os.environ["UI_RUN"]=="51893129635"
+              assert os.environ["ARTIFACT_ID"]=="17890816752"
+              assert os.environ["APK_SHA"]=="410946d884635a0f531df1da15f98fad7ea44706acfd114570a2a873a89e9e22"
+          # Version 40 is restricted to the exact reviewed PR #315 candidate.
+          if os.environ["VERSION_CODE"]=="40":
+              candidate_branch="fix/native-preview5-live-premium-227"
+              assert os.environ["TESTED_COMMIT"]=="ab425676ba15dfdb86536d1c3e805b1d4a93160e"
+              assert os.environ["BUILD_RUN"]=="51907592363"
+              assert os.environ["UI_RUN"]=="51907592334"
+              assert os.environ["ARTIFACT_ID"]=="17896253141"
+              assert os.environ["APK_SHA"]=="46c7ca68e6eb29c7c2cf1296d3eb9081cfae4f9392d21b923b7c9518889247e4"
+          # Version 41 is restricted to the exact reviewed PR #318 candidate.
+          if os.environ["VERSION_CODE"]=="41":
+              candidate_branch="feat/native-preview5-media3-tracks-228"
+              assert os.environ["TESTED_COMMIT"]=="f03224e9e9b515ccd3c82ac049c5461ca006ec8d"
+              assert os.environ["BUILD_RUN"]=="51915223350"
+              assert os.environ["UI_RUN"]=="51915223281"
+              assert os.environ["ARTIFACT_ID"]=="17899039233"
+              assert os.environ["APK_SHA"]=="9818b36d3f31894043eade0d4ab747f3049a5b4d42901fc3b7e20a38eaee2b85"
+          for file, workflow in (("build.json",466160783), ("ui.json",466174206)):
+              run=read(file)
+              assert run["workflow_id"]==workflow
+              assert run["head_sha"]==os.environ["TESTED_COMMIT"]
+              assert run["head_branch"]==candidate_branch
+              assert run["head_repository"]["full_name"]==os.environ["REPO"]
+              assert run["event"]=="pull_request" and run["status"]=="completed" and run["conclusion"]=="success"
+          jobs=read("jobs.json")["jobs"]
+          expected={"Mobile API 35 journey","Mobile API 35 playback","Tablet API 35","Legacy Android TV API 22","Modern Android TV API 36"}
+          if os.environ["VERSION_CODE"] in ("35","36","37","38","39","40","41"):
+              expected.remove("Tablet API 35")
+              expected.update({"Tablet API 35 journey","Tablet API 35 playback"})
+          assert {job["name"] for job in jobs if job["conclusion"]=="success"}==expected
+          art=read("artifact.json")
+          assert art["name"]=="whovision-native-preview" and not art["expired"]
+          assert art["workflow_run"]["id"]==int(os.environ["BUILD_RUN"])
+          assert art["workflow_run"]["head_sha"]==os.environ["TESTED_COMMIT"]
+          assert re.fullmatch(r"sha256:[a-f0-9]{64}",art["digest"])
+          (path/"archive.sha").write_text(art["digest"].split(":")[1])
+          PY
+          gh api "repos/$REPO/actions/artifacts/$ARTIFACT_ID/zip" > "$work/artifact.zip"
+          echo "$(cat "$work/archive.sha")  $work/artifact.zip" | sha256sum -c -
+          python3 - "$work" <<'PY'
+          import hashlib, os, pathlib, sys, zipfile
+          root=pathlib.Path(sys.argv[1])
+          with zipfile.ZipFile(root/"artifact.zip") as z:
+              candidates=[i for i in z.infolist() if i.filename.endswith("/apk/debug/app-debug.apk") or i.filename=="apk/debug/app-debug.apk"]
+              assert len(candidates)==1 and 0<candidates[0].file_size<100*1024*1024
+              raw=z.read(candidates[0])
+              assert hashlib.sha256(raw).hexdigest()==os.environ["APK_SHA"]
+              (root/"tested.apk").write_bytes(raw)
+          PY
+          printf '%s' "$RECIPIENT_B64" | base64 --decode > "$work/recipient.der"
+          openssl x509 -inform DER -in "$work/recipient.der" -out "$work/recipient.pem"
+          openssl x509 -in "$work/recipient.pem" -checkend 0 -noout
+          openssl x509 -in "$work/recipient.pem" -noout -fingerprint -sha256
+          # GitHub-hosted runner may not expose sdkmanager. Fetch the exact
+          # official Google package (verified against its published catalog
+          # and independently pinned SHA-256) before any signing secret is used.
+          curl --fail --silent --show-error --location \
+            https://dl.google.com/android/repository/build-tools_r36_linux.zip -o "$work/build-tools.zip"
+          echo "5d9ac77fb6ff43d9da518a337b4fcf8f9097113df531d99ccefe80ef7ce8250b  $work/build-tools.zip" | sha256sum -c -
+          unzip -q "$work/build-tools.zip" -d "$work/tools"
+          tools="$work/tools/android-16"
+          "$tools/apksigner" verify "$work/tested.apk"
+          "$tools/aapt" dump badging "$work/tested.apk" > "$work/badging.txt"
+          python3 - "$work" <<'PY'
+          import os, pathlib, re, sys
+          raw=(pathlib.Path(sys.argv[1])/"badging.txt").read_text()
+          line=raw.splitlines()[0]
+          assert "name='online.whovision.tv.nativepreview5'" in line
+          assert "versionCode='"+os.environ["VERSION_CODE"]+"'" in line
+          assert re.search(r"versionName='2\.0\.[0-9]+-native-preview-debug'",line)
+          if os.environ["VERSION_CODE"]=="34":
+              assert "versionName='2.0.21-native-preview-debug'" in line
+          if os.environ["VERSION_CODE"]=="35":
+              assert "versionName='2.0.22-native-preview-debug'" in line
+          if os.environ["VERSION_CODE"]=="37":
+              assert "versionName='2.0.24-native-preview-debug'" in line
+          if os.environ["VERSION_CODE"]=="38":
+              assert "versionName='2.0.25-native-preview-debug'" in line
+          if os.environ["VERSION_CODE"]=="39":
+              assert "versionName='2.0.26-native-preview-debug'" in line
+          if os.environ["VERSION_CODE"]=="40":
+              assert "versionName='2.0.27-native-preview-debug'" in line
+          if os.environ["VERSION_CODE"]=="41":
+              assert "versionName='2.0.28-native-preview-debug'" in line
+          assert re.search(r"^sdkVersion:'22'$",raw,re.M)
+          PY
+          echo "All CI, APK and recipient checks passed."
+      - name: Sign exact tested APK and encrypt private output
+        shell: bash
+        env:
+          WV_PREVIEW5_KEYSTORE_B64: ${{ secrets.WV_PREVIEW5_KEYSTORE_B64 }}
+          WV_PREVIEW5_STORE_PASSWORD: ${{ secrets.WV_PREVIEW5_STORE_PASSWORD }}
+          WV_PREVIEW5_KEY_PASSWORD: ${{ secrets.WV_PREVIEW5_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$RUNNER_TEMP/wv-preview-private"
+          tools="$work/tools/android-16"
+          trap 'rm -f "$work/key.p12" "$work/aligned.apk" "$work/signed.apk"' EXIT
+          test -n "$WV_PREVIEW5_KEYSTORE_B64"
+          test -n "$WV_PREVIEW5_STORE_PASSWORD"
+          test -n "$WV_PREVIEW5_KEY_PASSWORD"
+          printf '%s' "$WV_PREVIEW5_KEYSTORE_B64" | base64 --decode > "$work/key.p12"
+          "$tools/zipalign" -P 16 -f 4 "$work/tested.apk" "$work/aligned.apk"
+          "$tools/apksigner" sign --ks "$work/key.p12" --ks-key-alias whovision-preview5 \
+            --ks-pass env:WV_PREVIEW5_STORE_PASSWORD --key-pass env:WV_PREVIEW5_KEY_PASSWORD \
+            --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
+            --v4-signing-enabled false --out "$work/signed.apk" "$work/aligned.apk"
+          rm -f "$work/key.p12"
+          unset WV_PREVIEW5_KEYSTORE_B64 WV_PREVIEW5_STORE_PASSWORD WV_PREVIEW5_KEY_PASSWORD
+          "$tools/zipalign" -c -P 16 4 "$work/signed.apk"
+          "$tools/apksigner" verify --verbose --print-certs "$work/signed.apk" > "$work/certificate.txt"
+          grep -Fx 'Number of signers: 1' "$work/certificate.txt"
+          grep -Fx 'Signer #1 certificate SHA-256 digest: 04f1566246490a8a5146c606679f1cb8ea7c688473f1ccab814641ec66d923f0' "$work/certificate.txt"
+          for version in 'v1 scheme (JAR signing)' 'v2 scheme (APK Signature Scheme v2)' 'v3 scheme (APK Signature Scheme v3)'; do
+            grep -Fx "Verified using $version: true" "$work/certificate.txt"
+          done
+          python3 - "$work" <<'PY'
+          import hashlib, pathlib, re, sys, zipfile
+          root=pathlib.Path(sys.argv[1])
+          def payload(p):
+              with zipfile.ZipFile(p) as z:
+                  names=z.namelist()
+                  assert len(names)==len(set(names))
+                  return {n:hashlib.sha256(z.read(n)).hexdigest() for n in names
+                      if not re.fullmatch(r"META-INF/(?:MANIFEST\.MF|[^/]+\.(?:SF|RSA|DSA|EC))",n,re.I)}
+          assert payload(root/"tested.apk")==payload(root/"signed.apk")
+          PY
+          mkdir -m 700 "$work/encrypted"
+          openssl cms -encrypt -binary -aes-256-gcm -in "$work/signed.apk" \
+            -outform DER -out "$work/encrypted/WhoVision-preview5.apk.cms" "$work/recipient.pem"
+          test -s "$work/encrypted/WhoVision-preview5.apk.cms"
+          # Only an encrypted CMS envelope is persisted, never a raw APK or key.
+          rm -f "$work/signed.apk" "$work/aligned.apk" "$work/tested.apk"
+      - name: Upload encrypted APK envelope only
+        uses: actions/upload-artifact@v4
+        with:
+          name: whovision-preview5-private-envelope
+          path: ${{ runner.temp }}/wv-preview-private/encrypted/WhoVision-preview5.apk.cms
+          if-no-files-found: error
+          retention-days: 1
