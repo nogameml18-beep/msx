@@ -2068,6 +2068,63 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.post(path,payload,a)[0],403)
         self.assertEqual(self.post(path,payload,b)[0],202)
 
+    def test_catalog_reads_survive_full_heartbeat_without_bypassing_license(self):
+        from unittest.mock import patch
+        import sqlite3
+        _,device,_=self.post('/api/device/register',{})
+        _,_,cookie=self.post('/api/admin/login',{'email':'admin@example.invalid','password':server.PASSWORD})
+        cookie=cookie.split(';')[0]
+        self.legacy_playlist(device)
+        self.assertEqual(self.post('/api/admin/update',{'action':'activate','code':device['code'],'name':'Storage fixture','days':30},cookie)[0],200)
+        owner=device['code'];token=device['token']
+        revision=server.CATALOG_V3.store.import_stream(owner,io.BytesIO(M3U))['version']
+        self.assertEqual(self.post('/api/device/status',{'token':token})[0],200)
+        body={'token':token,'version':revision,'kind':'live','live_index':True,'artwork_thumbs':True,'limit':36}
+        with server.connect() as db:
+            db.execute('UPDATE devices SET seen=0 WHERE code=?',(owner,))
+            db.execute('CREATE TABLE pressure_fixture(payload BLOB)')
+            db.execute('CREATE TRIGGER pressure_seen BEFORE UPDATE OF seen ON devices BEGIN INSERT INTO pressure_fixture VALUES(zeroblob(1048576)); END')
+        original=server.connect
+        for failure in ('readonly','full'):
+            @contextlib.contextmanager
+            def exhausted():
+                # Real SQLite errors; catalog contents and authorization run
+                # unmocked. Limit pages only on the fixture auth DB connection.
+                with original() as db:
+                    if failure=='readonly':db.execute('PRAGMA query_only=ON')
+                    else:
+                        pages=db.execute('PRAGMA page_count').fetchone()[0]
+                        db.execute('PRAGMA max_page_count='+str(pages))
+                    yield db
+            with patch.object(server,'connect',exhausted):
+                status,page,_=self.post('/api/device/catalog/page',body)
+                self.assertEqual(status,200,failure)
+                self.assertEqual([i['name'] for i in page['items']],['Example channel'])
+                self.assertEqual(self.post('/api/device/catalog/play',dict(body,seq=2))[0],200)
+                self.assertEqual(self.post('/api/device/status',{'token':token})[0],200)
+                status,home,_=self.post('/api/device/catalog/home',dict(body,kind='movie',home_fast=True,premium_artwork=True,vod_groups=True))
+                self.assertEqual(status,200,failure)
+                self.assertEqual(self.post('/api/device/catalog/page',dict(body,token='invalid'))[0],401)
+                self.assertEqual(self.post('/api/device/catalog/page',dict(body,version='0'*32))[0],400)
+            with original() as db:
+                self.assertEqual(db.execute('SELECT seen FROM devices WHERE code=?',(owner,)).fetchone()[0],0)
+        # First-use accounting is not telemetry. Under SQLITE_FULL the
+        # status must not return active on an uncommitted billing record.
+        with original() as db:
+            db.execute('UPDATE billing_device_usage SET first_used_at=NULL WHERE code=?',(owner,))
+            db.execute('CREATE TRIGGER pressure_first_use BEFORE UPDATE OF first_used_at ON billing_device_usage BEGIN INSERT INTO pressure_fixture VALUES(zeroblob(1048576)); END')
+        with patch.object(server,'connect',exhausted):
+            status,error,_=self.post('/api/device/status',{'token':token})
+            self.assertEqual(status,503)
+            self.assertEqual(error['state'],'storage')
+        with original() as db:
+            self.assertIsNone(db.execute('SELECT first_used_at FROM billing_device_usage WHERE code=?',(owner,)).fetchone()[0])
+            db.execute('UPDATE devices SET blocked=1 WHERE code=?',(owner,))
+
+        with patch.object(server,'connect',exhausted):
+            self.assertEqual(self.post('/api/device/catalog/page',body)[0],403)
+            self.assertEqual(self.post('/api/device/catalog/play',dict(body,seq=2))[0],403)
+
     def test_changed_m3u_revision_is_not_a_missing_title_or_a_reused_seq(self):
         from unittest.mock import patch
         _,device,_=self.post('/api/device/register',{})

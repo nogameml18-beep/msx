@@ -31,6 +31,9 @@ on:
       - 'test_m3u_live_pipeline.py'
       - 'test_m3u_scale_capacity.py'
       - 'test_catalog_budget_recovery.py'
+      - 'test_catalog_storage_pressure.py'
+      - 'test_catalog_api.py'
+      - 'test_live_station_index.py'
       - 'test_provider*.py'
       - 'test_docker_runtime.py'
       - '.github/workflows/m3u-runtime.yml'
@@ -47,6 +50,8 @@ jobs:
         with:
           python-version: '3.13'
       - run: pip install -r requirements.txt
+      - name: Verify storage pressure, catalog reads, authorization, and live station index
+        run: python -m unittest -v test_catalog_storage_pressure test_live_station_index test_catalog_api.ApiTests.test_catalog_reads_survive_full_heartbeat_without_bypassing_license test_catalog_api.ApiTests.test_recheck_after_catalog_query_and_playback test_catalog_api.ApiTests.test_changed_m3u_revision_is_not_a_missing_title_or_a_reused_seq
       - name: Run import, security, login, and encoding regression suites
         run: |
           set -e

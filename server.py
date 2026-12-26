@@ -10,7 +10,7 @@ import provider_http_profiles as http_profiles
 import catalog_file_import
 from catalog_jobs import (CatalogJobs, TemporaryCatalogError, validate_url, open_catalog,
                           PANEL_FAILURE_MESSAGES, log_import_failure)
-from catalog_store import MAX_SEQUENCE
+from catalog_store import MAX_SEQUENCE, catalog_storage_error
 from playlist_sync_http import describe_xtream_categories, status_payload, sync_post, xtream_category
 from sync_screen import apply as with_sync_screen
 from catalog_artwork_ui import ARTWORK_QUEUE_SCRIPT, CATALOG_POSTER_FALLBACK_SCRIPT
@@ -14948,6 +14948,43 @@ def connect():
     finally:
         c.close()
 
+def _optional_heartbeat_error(error):
+    """Only transient/physical storage failures may suppress telemetry writes.
+    Authentication and billing reads/writes stay outside this exception fence.
+    """
+    code=getattr(error,'sqlite_errorcode',None)
+    return isinstance(code,int) and (code&0xff) in (
+        sqlite3.SQLITE_FULL,sqlite3.SQLITE_BUSY,sqlite3.SQLITE_LOCKED,
+        sqlite3.SQLITE_READONLY,sqlite3.SQLITE_IOERR)
+
+_heartbeat_warning_lock=threading.Lock()
+_heartbeat_last_warning=0.0
+def _note_heartbeat_storage(error):
+    global _heartbeat_last_warning
+    with _heartbeat_warning_lock:
+        now=time.monotonic()
+        if now-_heartbeat_last_warning<30:return
+        _heartbeat_last_warning=now
+    logging.getLogger(__name__).warning('WV_HEARTBEAT_STORAGE_DEFERRED sqlite_code=%s',
+        getattr(error,'sqlite_errorcode',None))
+
+def catalog_heartbeat(device,sub,tokenhash,now):
+    # Last-seen telemetry must not turn a fully authorized read into HTTP 500
+    # when a volume fills during a concurrent import. Token lookup, licenses,
+    # parental decisions and post-query authorization are NOT best effort.
+    try:
+        with connect() as db:
+            db.execute('PRAGMA busy_timeout=150')
+            if sub:
+                db.execute('UPDATE sub_devices SET last_seen_at=? WHERE id=? AND tokenhash=? AND revoked_at IS NULL AND blocked=0 AND last_seen_at<?',
+                           (now,sub['id'],tokenhash,now))
+            else:
+                db.execute('UPDATE devices SET seen=? WHERE code=? AND tokenhash=? AND seen<?',
+                           (now,device['code'],tokenhash,now))
+    except sqlite3.OperationalError as error:
+        if not _optional_heartbeat_error(error):raise
+        _note_heartbeat_storage(error)
+
 def init():
     with connect() as c:
         c.execute('CREATE TABLE IF NOT EXISTS devices(code TEXT PRIMARY KEY, tokenhash TEXT NOT NULL UNIQUE, name TEXT NOT NULL DEFAULT "", expires INTEGER NOT NULL DEFAULT 0, blocked INTEGER NOT NULL DEFAULT 0, playlist TEXT NOT NULL DEFAULT "[]", seen INTEGER NOT NULL)')
@@ -18949,7 +18986,7 @@ class Handler(BaseHTTPRequestHandler):
             # request headers or exception text. Do not weaken relay checks.
             import traceback
             last=traceback.extract_tb(error.__traceback__)[-1]
-            print('WV_TV_MEDIA_INTERNAL '+json.dumps({'stage':unexpected_stage,'exception':type(error).__name__,'module':Path(last.filename).name,'function':last.name,'line':last.lineno}),flush=True)
+            print('WV_TV_MEDIA_INTERNAL '+json.dumps({'stage':unexpected_stage,'exception':type(error).__name__,'module':Path(last.filename).name,'function':last.name,'line':last.lineno,'sqlite_code':getattr(error,'sqlite_errorcode',None)}),flush=True)
             if started:self.close_connection=True;return
             return fail(500,'INTERNAL_TRANSPORT','Falha interna no transporte de mídia')
 
@@ -21682,11 +21719,8 @@ class Handler(BaseHTTPRequestHandler):
                     if not device:return self.send(401,{'error':'Dispositivo não registrado'})
                     if device['blocked'] or device['expires']<=now or credits.device_financial_blocked(c,device['code'],now):return self.send(403,{'error':'Dispositivo sem licença ativa'})
                     sub=sub_devices.by_tokenhash(c,digest(token))
-                    if sub and sub['parent_code']==device['code']:
-                        sub_devices.touch(c,sub['id'],now)
-                    else:
-                        sub=None
-                        c.execute('UPDATE devices SET seen=? WHERE code=?',(now,device['code']))
+                    if sub and sub['parent_code']!=device['code']:sub=None
+                catalog_heartbeat(device,sub,digest(token),now)
                 if path in ('/api/device/catalog/search','/api/device/xtream/search'):
                     self.require_api_rate('search',device['code'])
                 if path=='/api/device/catalog/vod-browse' and d.get('query'):
@@ -22242,22 +22276,33 @@ class Handler(BaseHTTPRequestHandler):
                     self.require_api_rate('entry',r['code'])
                     sub=sub_devices.by_tokenhash(touch,digest(token))
                     if sub and sub['parent_code']!=r['code']:sub=None
-                    # Report the actual installed version in the first
-                    # authenticated heartbeat, independent of catalogue readiness.
-                    # No device row may be attributed by a caller-supplied MAC alone.
-                    if native_report:
-                        trusted=touch.execute('SELECT native_mac FROM android_device_cloud WHERE device=?',(r['code'],)).fetchone()
-                        if not sub and trusted and trusted['native_mac']==android_mac and reported_version:
-                            touch.execute("""UPDATE devices SET platform=?,app_version=?,platform_observed_at=?,last_seen_at=?
-                                WHERE code=? AND tokenhash=? AND EXISTS(SELECT 1 FROM android_device_cloud WHERE device=devices.code AND native_mac=?)""",
-                                (reported_platform,reported_version,now,now,r['code'],digest(token),android_mac))
-                    if sub:
-                        sub_devices.touch(touch,sub['id'],now,
-                            platform=d.get('platform') if isinstance(d.get('platform'),str) else None,
-                            app_version=d.get('app_version') if isinstance(d.get('app_version'),str) else None)
-                    else:
-                        touch.execute('UPDATE devices SET seen=? WHERE code=? AND tokenhash=? AND seen<?',(now,r['code'],r['tokenhash'],now))
-                        if status=='active':
+                # Version and presence telemetry may be delayed when the
+                # volume is exhausted; never delay or bypass first-use billing.
+                try:
+                    with connect() as touch:
+                        touch.execute('PRAGMA busy_timeout=150')
+                        if native_report:
+                            trusted=touch.execute('SELECT native_mac FROM android_device_cloud WHERE device=?',(r['code'],)).fetchone()
+                            if not sub and trusted and trusted['native_mac']==android_mac and reported_version:
+                                touch.execute("""UPDATE devices SET platform=?,app_version=?,platform_observed_at=?,last_seen_at=?
+                                    WHERE code=? AND tokenhash=? AND EXISTS(SELECT 1 FROM android_device_cloud WHERE device=devices.code AND native_mac=?)""",
+                                    (reported_platform,reported_version,now,now,r['code'],digest(token),android_mac))
+                        if sub:
+                            touch.execute('UPDATE sub_devices SET last_seen_at=?,platform=COALESCE(?,platform),app_version=COALESCE(?,app_version) WHERE id=? AND tokenhash=? AND revoked_at IS NULL AND blocked=0',
+                                (now,d.get('platform') if isinstance(d.get('platform'),str) else None,
+                                 d.get('app_version') if isinstance(d.get('app_version'),str) else None,sub['id'],digest(token)))
+                        else:
+                            touch.execute('UPDATE devices SET seen=? WHERE code=? AND tokenhash=? AND seen<?',(now,r['code'],r['tokenhash'],now))
+                except sqlite3.OperationalError as error:
+                    if not _optional_heartbeat_error(error):raise
+                    _note_heartbeat_storage(error)
+                if not sub and status=='active':
+                    with connect() as touch:
+                        latest,latest_status=authorized_status(touch)
+                        if not latest:return self.send(401,{'error':'Dispositivo não registrado'})
+                        existing=touch.execute('SELECT first_used_at FROM billing_device_usage WHERE code=?',(r['code'],)).fetchone()
+                        if latest_status=='active' and latest['code']==r['code'] and (not existing or existing['first_used_at'] is None):
+                            # New first-use accounting is a required write.
                             touch.execute("INSERT INTO billing_device_usage(code,registered_at,first_used_at) VALUES (?,?,?) ON CONFLICT(code) DO UPDATE SET first_used_at=excluded.first_used_at WHERE first_used_at IS NULL",(r['code'],now,now))
                 with connect() as c:
                     if catalog is not None:c.execute('ATTACH DATABASE ? AS media',(catalog.store.path,))
@@ -22825,11 +22870,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(400,{'error':str(e)[:150]})
         except (ValueError,TypeError,OverflowError) as e:return self.send(400,{'error':str(e)[:150]})
         except Exception as error:
-            if path in ('/api/device/catalog/play','/api/device/xtream/play','/api/device/msx/series/details'):
+            if path in ('/api/device/catalog/play','/api/device/xtream/play','/api/device/msx/series/details','/api/device/catalog/page','/api/device/catalog/home','/api/device/catalog/summary','/api/device/catalog/vod-browse','/api/device/xtream/page'):
                 import traceback
                 last=traceback.extract_tb(error.__traceback__)[-1]
                 print('WV_MEDIA_API_INTERNAL '+json.dumps({'route':path,'exception':type(error).__name__,
-                    'module':Path(last.filename).name,'function':last.name,'line':last.lineno}),flush=True)
+                    'module':Path(last.filename).name,'function':last.name,'line':last.lineno,'sqlite_code':getattr(error,'sqlite_errorcode',None)}),flush=True)
+            if (path.startswith(('/api/device/catalog/','/api/device/xtream/')) or path=='/api/device/status') and catalog_storage_error(error):
+                # Mandatory writes such as first-use billing must fail closed,
+                # but the native client receives a real transient storage cause.
+                return self.send(503,{'error':'Armazenamento do servidor temporariamente indisponível','state':'storage','retry_after_ms':30000},
+                                 headers={'Retry-After':'30','Cache-Control':'no-store'})
             return self.send(500,{'error':'Erro interno'})
 
 def _db_readable(path):
