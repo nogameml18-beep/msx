@@ -3283,14 +3283,22 @@ public final class NativePlayerActivity extends Activity {
     }
 
     @Override protected void onStop() {
-        boolean pip=pipPresenting();
-        if(!pip){
-            release();
-            // PiP window was closed by the user: finish cleanly instead of
-            // leaving a zombie player window over the catalogue.
-            if(wasInPip&&!isFinishing())finish();
-        }
+        // Android pauses a VISIBLE PiP Activity, it does not stop it.
+        // A shell dismissal invokes onStop before the pinned-mode field
+        // is necessarily updated; isInPictureInPictureMode() may still
+        // report true here. Always release an invisible decoder.
+        final boolean stoppedPip=wasInPip||pipPresenting();
+        pipEntering=false;
+        release();
         super.onStop();
+        if(stoppedPip&&!isChangingConfigurations()){
+            // Only after the decoder is released, retire this exact owner.
+            // A stopped pinned task must not retain the catalogue's guard
+            // while Android completes its asynchronous task removal.
+            if(!isFinishing())finish();
+            NativeLiveSession.Holder stopped=liveHolder;
+            if(stopped!=null){liveHolder=null;NativeLiveSession.clear(stopped);}
+        }
     }
 
     private void observePlayerPresence(){
