@@ -58,6 +58,7 @@ public final class NativeUiSmokeTest {
     private volatile String lastFixtureRoute="";
     private volatile String fixtureInstallationProof="";
     private volatile boolean holdActivationCheck,slowStartupStatus,holdPartialIndex;
+    private final java.util.concurrent.atomic.AtomicInteger startupStatusFailure=new java.util.concurrent.atomic.AtomicInteger();
     private final java.util.concurrent.atomic.AtomicInteger catalogWhilePartial=new java.util.concurrent.atomic.AtomicInteger();
     private volatile boolean updatedHome;
     private volatile boolean holdResumeWrite;
@@ -254,6 +255,8 @@ public final class NativeUiSmokeTest {
             return NativeApi.json("token",TOKEN,"mac",b.getString("native_mac"),"code","ABCDEF1234");
         }
         if(path.equals("/api/device/status")){
+            int injected=startupStatusFailure.getAndSet(0);
+            if(injected!=0)throw new NativeApi.ApiError(injected,"");
             if(slowStartupStatus)Thread.sleep(1800L);
             assertEquals(TOKEN,b.optString("token"));
             if(statusChecks.get()==0){
@@ -776,6 +779,32 @@ public final class NativeUiSmokeTest {
         assertTrue("Server grant must open the profile picker without any action",
             ui.wait(Until.hasObject(By.text("Quem está assistindo?")),20000));
         assertEquals(2,macOpens.get());assertNull(failure.get());
+    }
+
+    @Test public void transientRejectionAfterProofClaimRecoversAutomatically() {
+        assertTrue(ui.wait(Until.hasObject(By.text("Quem está assistindo?")),35000));
+        NativeTokenStore saved=new NativeTokenStore(target);
+        String durableProof=saved.installationProof();
+        instrumentation.runOnMainSync(activity::finish);instrumentation.waitForIdleSync();
+        saved.discardBearer();startupStatusFailure.set(401);
+        activity=(NativeMainActivity)instrumentation.startActivitySync(new Intent(target,NativeMainActivity.class)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TASK));
+        assertTrue("A 401 between claim and first authenticated status must not strand the existing installation",
+            ui.wait(Until.hasObject(By.text("Quem está assistindo?")),35000));
+        assertEquals("Only one new claim per polling attempt",3,macOpens.get());
+        assertEquals(durableProof,new NativeTokenStore(target).installationProof());
+        assertEquals(TOKEN,new NativeTokenStore(target).read());assertNull(failure.get());
+    }
+    @Test public void temporaryForbiddenStatusRetriesWithoutDiscardingBearer() {
+        assertTrue(ui.wait(Until.hasObject(By.text("Quem está assistindo?")),35000));
+        instrumentation.runOnMainSync(activity::finish);instrumentation.waitForIdleSync();
+        startupStatusFailure.set(403);
+        activity=(NativeMainActivity)instrumentation.startActivitySync(new Intent(target,NativeMainActivity.class)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TASK));
+        assertTrue("Transient status rejection must recheck, not strand a valid bearer at login",
+            ui.wait(Until.hasObject(By.text("Quem está assistindo?")),35000));
+        assertEquals("No token rotation when the previous bearer may still be valid",1,macOpens.get());
+        assertEquals(TOKEN,new NativeTokenStore(target).read());assertNull(failure.get());
     }
 
     @Test public void newRevisionWaitsForCompleteIndexDespiteWarmPreviousCache()throws Exception{
