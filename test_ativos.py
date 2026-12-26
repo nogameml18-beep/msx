@@ -25,7 +25,7 @@ try:
     credits.billing_change(d,None,{"action":"terms","group_id":2,"unit_cents":0,"basis":"active_network","due_day":10,"courtesy":True},now);raise SystemExit("courtesy sem nota aceita")
 except ValueError as e: assert "Observação obrigatória" in str(e)
 credits.billing_change(d,None,{"action":"terms","group_id":2,"unit_cents":175,"basis":"active_network","due_day":10,"min_cents":1000,"courtesy":False,"first_due":"2027-01-10","note":"combinado"},now)
-row=d.execute("SELECT * FROM billing_terms WHERE group_id=2").fetchone()
+row=credits._terms(d,2)
 assert row["due_day"]==10 and row["min_cents"]==1000 and row["first_due"]=="2027-01-10"
 assert d.execute("SELECT note FROM reseller_profiles WHERE group_id=2").fetchone()[0]=="combinado"
 # tvs status
