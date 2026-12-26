@@ -1244,7 +1244,7 @@ class CatalogJobs:
                     return source,'pending'
         return None
 
-    def m3u_vod_details(self,owner,revision,seq,item):
+    def m3u_vod_details(self,owner,revision,seq,item,*,authorized=None):
         """Provider metadata only, for an exact authorized get.php VOD row.
         No stream request, title scan, alternate DNS or user-supplied lookup.
         """
@@ -1305,7 +1305,7 @@ class CatalogJobs:
             with self._m3u_detail_lock:
                 current=self._m3u_detail_cache.get(key)
                 return (dict(current[2]) if current and current[1]>time.monotonic() else {}),private
-        facts=None;conflict=False
+        facts=None;conflict=False;certified=None;proof_conflict=False
         try:
             # Reuse the existing pinned-public-host, guarded redirect client
             # with a small bounded response and short metadata-only deadline.
@@ -1348,6 +1348,9 @@ class CatalogJobs:
                 facts={('duration_minutes' if k=='runtime_minutes' else k):normalized[k]
                        for k in fields if normalized.get(k) not in (None,'',[],{})}
                 if adult_metadata(info) or adult_metadata(movie):facts['adult']=True
+                if authorized is not None:
+                    from vod_grouped_index import certify_provider_identity
+                    certified,proof_conflict=certify_provider_identity(item,info,movie,detail_id,episode_member=member)
         except (ValueError,OSError,TypeError,KeyError,RuntimeError):
             pass
         finally:
@@ -1367,6 +1370,14 @@ class CatalogJobs:
                 while len(self._m3u_detail_cache)>256:self._m3u_detail_cache.popitem(last=False)
                 event=self._m3u_detail_pending.pop(key,None)
                 if event:event.set()
+        # No new provider request. Recheck the caller's exact session/license
+        # after the existing metadata response and before best-effort proof write.
+        if authorized is not None and (certified or proof_conflict or conflict):
+            try:
+                if authorized():
+                    from vod_grouped_index import record_provider_identity
+                    record_provider_identity(self.store,owner,revision,seq,certified,conflict=proof_conflict or conflict)
+            except Exception:pass
         return dict(result),private
 
     def direct_source(self,owner):

@@ -120,9 +120,224 @@ def schema(db):
       CREATE TABLE IF NOT EXISTS catalog_vod_group_optin(owner TEXT PRIMARY KEY) WITHOUT ROWID;
     """)
     _ready_algorithm_column(db,'catalog_vod_group_ready')
+    db.executescript("""
+      CREATE TABLE IF NOT EXISTS catalog_vod_identity_proofs(
+        version INTEGER NOT NULL,seq INTEGER NOT NULL,identity TEXT NOT NULL,base TEXT NOT NULL,
+        kind TEXT NOT NULL,year TEXT NOT NULL,raw_year TEXT NOT NULL,strong TEXT NOT NULL,
+        tmdb TEXT NOT NULL,imdb TEXT NOT NULL,provider_id TEXT NOT NULL,blocked INTEGER NOT NULL,
+        PRIMARY KEY(version,seq),FOREIGN KEY(version,seq) REFERENCES catalog_items(version,seq) ON DELETE CASCADE
+      ) WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS cat_vod_identity_proof ON catalog_vod_identity_proofs(version,identity);
+      CREATE TABLE IF NOT EXISTS catalog_vod_identity_links(
+        version INTEGER NOT NULL,seq INTEGER NOT NULL,identity TEXT NOT NULL,
+        prior_work TEXT NOT NULL,prior_year TEXT NOT NULL,prior_known INTEGER NOT NULL,
+        target_work TEXT NOT NULL,target_year TEXT NOT NULL,
+        PRIMARY KEY(version,seq),FOREIGN KEY(version,seq) REFERENCES catalog_vod_group_members(version,seq) ON DELETE CASCADE
+      ) WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS cat_vod_identity_link ON catalog_vod_identity_links(version,identity);
+      CREATE TABLE IF NOT EXISTS catalog_vod_identity_epoch(
+        version INTEGER PRIMARY KEY REFERENCES catalog_versions(storage_id) ON DELETE CASCADE,
+        epoch INTEGER NOT NULL DEFAULT 0
+      ) WITHOUT ROWID;
+    """)
 
 def ready(db,key):
     return db.execute('SELECT 1 FROM catalog_vod_group_ready WHERE version=? AND algorithm=?',(key,GROUP_ALGORITHM)).fetchone() is not None
+
+MAX_VISITED_PROOFS=4096
+MAX_IDENTITY_PROOFS=64
+MAX_ANCHOR_ROWS=10000
+
+def certify_provider_identity(item,info,record,expected_id,*,episode_member=False):
+    """Only existing authorized physical provider details can certify a work.
+    No title-only public lookup, poster inference, or additional request.
+    Returns (proof, contradictory); missing facts are not a contradiction."""
+    from movie_details import lookup_title
+    kind=item.get('kind')
+    if kind not in ('movie','series') or not isinstance(info,dict) or not isinstance(record,dict):return None,False
+    props=item.get('_provider_metadata') or {}
+    if not isinstance(props,dict):props={}
+    if item.get('adult') or adult_category(item.get('category_name') or item.get('category','')) or adult_metadata(item) or adult_metadata(props):return None,False
+    if adult_metadata(info) or adult_metadata(record):return None,True
+    expected=str(expected_id)
+    if not re.fullmatch(r'[0-9]{1,18}',expected):return None,False
+    field='stream_id' if kind=='movie' else 'series_id'
+    declared={str(r[field]) for r in (info,record) if r.get(field) not in (None,'')}
+    if declared and declared!={expected}:return None,True
+    if kind=='movie' and not declared:return None,False
+    if kind=='series' and not episode_member:return None,False
+    def years(rows):
+        out=set()
+        for row in rows:
+            for key in ('year','releaseDate','releasedate','release_date','first_air_date'):
+                value=known_year({'year':row.get(key)})
+                if value:out.add(value)
+            for key in ('name','title','series_title'):
+                value=known_year({'name':row.get(key)})
+                if value:out.add(value)
+        return out
+    supplied=years((info,record));original=years((item,props))
+    if len(supplied)>1 or len(original)>1 or supplied and original and supplied!=original:return None,True
+    year=next(iter(supplied or original),'')
+    def titles(rows):
+        return {t for row in rows for field in ('name','title','series_title','original_title','original_name')
+                if (t:=lookup_title(row.get(field),year))}
+    left,right=titles((item,props)),titles((info,record))
+    if not left or not right:return None,False
+    if not left&right:return None,True
+    tmdb={str(r[k]) for r in (info,record) for k in ('tmdb_id','tmdb')
+          if re.fullmatch(r'[1-9]\d{0,14}',str(r.get(k) or ''))}
+    imdb={str(r[k]).lower() for r in (info,record) for k in ('imdb_id','imdb')
+          if re.fullmatch(r'tt\d{5,15}',str(r.get(k) or ''),re.I)}
+    if len(tmdb)>1 or len(imdb)>1:return None,True
+    if not tmdb and not imdb:return None,False
+    return dict(kind=kind,provider_id=expected,year=year,tmdb=next(iter(tmdb),''),imdb=next(iter(imdb),''),alias_hashes=tuple(sorted(h('provider-title',v) for v in right))),False
+
+def identity_epoch(db,key):
+    row=db.execute('SELECT epoch FROM catalog_vod_identity_epoch WHERE version=?',(key,)).fetchone()
+    return int(row[0]) if row else 0
+
+def _proof_changed(db,key):
+    db.execute("""INSERT INTO catalog_vod_identity_epoch VALUES (?,1)
+       ON CONFLICT(version) DO UPDATE SET epoch=epoch+1""",(key,))
+
+def _reconcile_visited_identity(db,key,identity):
+    # Restore prior links in the same transaction, calculate a new bounded
+    # plan from independent evidence, then publish it atomically. Conflict
+    # always revokes existing aliases, never deletes original source rows.
+    old=db.execute('SELECT * FROM catalog_vod_identity_links WHERE version=? AND identity=?',(key,identity)).fetchall()
+    old_map={r['seq']:(r['target_work'],r['target_year']) for r in old}
+    for row in old:
+        db.execute("""UPDATE catalog_vod_group_members SET work=?,year=?,known_year=?
+            WHERE version=? AND seq=? AND work=? AND year=?""",
+            (row['prior_work'],row['prior_year'],row['prior_known'],key,row['seq'],row['target_work'],row['target_year']))
+    db.execute('DELETE FROM catalog_vod_identity_links WHERE version=? AND identity=?',(key,identity))
+    evidence=db.execute("""SELECT p.*,m.work,m.year AS indexed_year,m.known_year,m.adult,m.strong AS indexed_strong
+       FROM catalog_vod_identity_proofs p JOIN catalog_vod_group_members m
+       ON m.version=p.version AND m.seq=p.seq WHERE p.version=? AND p.identity=? LIMIT ?""",
+       (key,identity,MAX_IDENTITY_PROOFS+1)).fetchall()
+    plan={}
+    # Contradictory detail on any affected raw member is a conservative veto.
+    if len(evidence)<=MAX_IDENTITY_PROOFS and evidence and not any(r['blocked'] or r['adult'] for r in evidence):
+        groups={}
+        for row in evidence:groups.setdefault(row['strong'],[]).append(row)
+        for strong,rows in groups.items():
+            if not strong or len({r['year'] for r in rows})!=1 or len({r['base'] for r in rows})!=1:continue
+            tmdbs={r['tmdb'] for r in rows if r['tmdb']};imdbs={r['imdb'] for r in rows if r['imdb']}
+            if len(tmdbs)>1 or len(imdbs)>1:continue
+            head=rows[0];year=head['year'];base=head['base'];kind=head['kind']
+            tmdb=next(iter(tmdbs),'');imdb=next(iter(imdbs),'')
+            # An independently certified yearless source needs an existing
+            # known-year anchor with the same exact ID (visited or original
+            # declared catalogue metadata), not merely a similar name/year.
+            anchors={r['work'] for r in rows if r['raw_year']==year and r['indexed_year']==year}
+            declared=db.execute("""SELECT work,tmdb,imdb FROM catalog_vod_group_members
+              WHERE version=? AND base=? AND kind=? AND adult=0 AND known_year=1
+                AND ((?<>'' AND tmdb=?) OR (?<>'' AND imdb=?)) LIMIT ?""",
+                (key,base,kind,tmdb,tmdb,imdb,imdb,MAX_ANCHOR_ROWS+1)).fetchall()
+            if len(declared)>MAX_ANCHOR_ROWS or any((tmdb and r['tmdb'] and r['tmdb']!=tmdb) or
+                  (imdb and r['imdb'] and r['imdb']!=imdb) for r in declared):continue
+            anchors.update(r['work'] for r in declared)
+            if len(anchors)!=1:continue
+            target=next(iter(anchors))
+            # Don't attach to a work containing contradictory external IDs
+            # or years. Physical series IDs are not cinematic identities.
+            members=db.execute("""SELECT year,tmdb,imdb,adult FROM catalog_vod_group_members
+              WHERE version=? AND kind=? AND work=? LIMIT ?""",(key,kind,target,MAX_ANCHOR_ROWS+1)).fetchall()
+            if len(members)>MAX_ANCHOR_ROWS or any(r['adult'] or (r['year'] and r['year']!=year) or
+                (tmdb and r['tmdb'] and r['tmdb']!=tmdb) or (imdb and r['imdb'] and r['imdb']!=imdb) for r in members):continue
+            if any(r['base']==base and r['strong']!=strong for r in evidence):continue
+            for row in rows:
+                if row['raw_year'] or row['indexed_year'] or row['work']==target:continue
+                plan[row['seq']]=(target,year,row['work'],row['indexed_year'],row['known_year'])
+    for seq,(target,year,prior,old_year,old_known) in plan.items():
+        db.execute('INSERT INTO catalog_vod_identity_links VALUES (?,?,?,?,?,?,?,?)',
+                   (key,seq,identity,prior,old_year,old_known,target,year))
+        db.execute('UPDATE catalog_vod_group_members SET work=?,year=?,known_year=1 WHERE version=? AND seq=?',
+                   (target,year,key,seq))
+    if old_map!={seq:(v[0],v[1]) for seq,v in plan.items()}:_proof_changed(db,key)
+
+def reconcile_visited_revision(db,key):
+    # Normal bounded index build/retrofit can reuse already persisted proofs;
+    # a detail response never requests or triggers a full rebuild.
+    for row in db.execute('SELECT DISTINCT identity FROM catalog_vod_identity_proofs WHERE version=?',(key,)).fetchall():
+        _reconcile_visited_identity(db,key,row['identity'])
+
+def record_provider_identity(store,owner,revision,seq,proof,*,conflict=False):
+    """Best-effort scoped internal write after the caller rechecks license.
+    Short busy budget avoids delaying visible metadata during an import."""
+    import sqlite3
+    from urllib.parse import urlsplit
+    if type(seq) is not int or seq<=0 or not (proof or conflict):return False
+    try:
+        with store.connect() as db:
+            db.execute('PRAGMA busy_timeout=75')
+            db.execute('BEGIN IMMEDIATE')
+            active=store._active(db,owner)
+            if not active or active['id']!=revision:return False
+            key=active['storage_id']
+            raw=db.execute("""SELECT i.kind,i.category,m.name,p.info,COALESCE(u.prefix,'')||i.url AS locator
+              FROM catalog_items i JOIN shared_metadata m ON m.id=i.meta_id
+              LEFT JOIN catalog_provider_metadata p ON p.version=i.version AND p.seq=i.seq
+              LEFT JOIN private_url_prefixes u ON u.id=i.url_prefix_id AND u.version=i.version
+              WHERE i.version=? AND i.seq=? AND i.kind IN ('movie','series')""",(key,seq)).fetchone()
+            if not raw:return False
+            fields=json.loads(raw['info']) if raw['info'] else {}
+            values=describe(raw['kind'],raw['name'],raw['category'],fields,seq)
+            _,raw_strong,raw_tmdb,raw_imdb,_,known,_,title,raw_year,adult,*_=values
+            if adult:return False
+            identity=h(raw['kind'],norm(title),media_hint(raw['category'],fields.get('genre')),adult)
+            old=db.execute('SELECT * FROM catalog_vod_identity_proofs WHERE version=? AND seq=?',(key,seq)).fetchone()
+            if old and old['blocked']:return False
+            if not conflict:
+                if proof.get('kind')!=raw['kind']:return False
+                year=str(proof.get('year') or '');tmdb=str(proof.get('tmdb') or '');imdb=str(proof.get('imdb') or '')
+                provider_id=str(proof.get('provider_id') or '')
+                if (year and not re.fullmatch(r'(?:18|19|20|21)\d{2}',year)) or not re.fullmatch(r'[0-9]{1,18}',provider_id):return False
+                if (tmdb and not re.fullmatch(r'[1-9]\d{0,14}',tmdb)) or (imdb and not re.fullmatch(r'tt\d{5,15}',imdb)) or not (tmdb or imdb):return False
+                if raw['kind']=='movie':
+                    locator=re.fullmatch(r'/movie/[^/]+/[^/]+/([0-9]{1,18})(?:\.[a-zA-Z0-9]{1,8})?',urlsplit(raw['locator']).path)
+                    if not locator or locator[1]!=provider_id:return False
+                elif str(fields.get('series_id') or '')!=provider_id:return False
+                # Recheck the provider's certified aliases against the exact
+                # persisted source, not a transformed Home/show-card title.
+                from movie_details import lookup_title
+                actual={h('provider-title',alias) for value in (title,fields.get('series_title'),fields.get('original_title'))
+                        if (alias:=lookup_title(value,year))}
+                aliases=proof.get('alias_hashes')
+                if not isinstance(aliases,(tuple,list)) or not aliases:return False
+                if not actual.intersection(aliases):conflict=True
+                # Missing facts are not a new proof, but an explicitly
+                # conflicting canonical ID on the same bound physical source
+                # still revokes any previous link, even without a date.
+                if old and not conflict:
+                    if ((year and year!=old['year']) or provider_id!=old['provider_id']
+                            or (tmdb and old['tmdb'] and tmdb!=old['tmdb'])
+                            or (imdb and old['imdb'] and imdb!=old['imdb'])):
+                        conflict=True
+                    elif not ((tmdb and tmdb==old['tmdb']) or (imdb and imdb==old['imdb'])):
+                        return False
+                    else:
+                        tmdb=tmdb or old['tmdb'];imdb=imdb or old['imdb'];year=year or old['year']
+                if not conflict and not year:return False
+                strong=old['strong'] if old and not conflict else ('tmdb:'+tmdb if tmdb else 'imdb:'+imdb)
+                base=h(raw['kind'],norm(title),year,media_hint(raw['category'],fields.get('genre')),adult)
+                if (raw_year and (not known or (year and raw_year!=year))) or (raw_tmdb and tmdb and raw_tmdb!=tmdb) or (raw_imdb and imdb and raw_imdb!=imdb):
+                    conflict=True
+                elif not conflict and (raw_tmdb and not tmdb or raw_imdb and not imdb):return False
+                if old and not conflict and (old['year'],old['strong'],old['tmdb'],old['imdb'],old['provider_id'])==(year,strong,tmdb,imdb,provider_id):return False
+            if old is None:
+                if db.execute('SELECT COUNT(*) FROM catalog_vod_identity_proofs WHERE version=?',(key,)).fetchone()[0]>=MAX_VISITED_PROOFS:return False
+                if db.execute('SELECT COUNT(*) FROM catalog_vod_identity_proofs WHERE version=? AND identity=?',(key,identity)).fetchone()[0]>=MAX_IDENTITY_PROOFS:return False
+            if conflict:
+                if old:db.execute('UPDATE catalog_vod_identity_proofs SET blocked=1 WHERE version=? AND seq=?',(key,seq))
+                else:db.execute('INSERT INTO catalog_vod_identity_proofs VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',(key,seq,identity,'',raw['kind'],'',raw_year,'','','','',1))
+            else:
+                db.execute('INSERT OR REPLACE INTO catalog_vod_identity_proofs VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+                           (key,seq,identity,base,raw['kind'],year,raw_year,strong,tmdb,imdb,provider_id,0))
+            if ready(db,key):_reconcile_visited_identity(db,key,identity)
+            return True
+    except (ValueError,TypeError,KeyError,sqlite3.Error,OSError):return False
 
 def insert_batch(db,key,rows):
     db.executemany('INSERT INTO catalog_vod_group_members VALUES ('+','.join('?'*21)+",'')",
@@ -194,6 +409,7 @@ def finish(db,key):
        ELSE m.base||'|seq:'||m.seq END FROM wv_vod_clusters c WHERE c.base=m.base) WHERE version=?""",(key,))
     db.execute('DROP TABLE wv_vod_clusters')
     bridge_verified_years(db,'catalog_vod_group_members','m.version=?',(key,))
+    reconcile_visited_revision(db,key)
     db.execute('INSERT OR REPLACE INTO catalog_vod_group_ready(version,algorithm) VALUES (?,?)',(key,GROUP_ALGORITHM))
 
 def raw_rows(db,key,after):
@@ -357,7 +573,7 @@ def browse(store,owner,revision,kind,category,*,order='az',query='',offset=0,lim
             items.append(item)
         if relay_art:store._relay_backdrops(items)
         store._scrub_artwork_rows(db,key,items)
-        result={'version':revision,'vod_groups':True,'categories':groups,'catalog_total':catalog_total,'recent_total':min(96,catalog_total),'total':total,'items':items,'next':offset+len(items) if items and offset+len(items)<total else None}
+        result={'version':revision,'vod_groups':True,'vod_identity_epoch':identity_epoch(db,key),'categories':groups,'catalog_total':catalog_total,'recent_total':min(96,catalog_total),'total':total,'items':items,'next':offset+len(items) if items and offset+len(items)<total else None}
         if category_keys:
             result['playlist_revision_hash']=playlist_revision_hash(owner,revision)
             for group in groups:group['cat_key']=catalog_category_key(owner,revision,kind,group['id'])
@@ -378,7 +594,7 @@ def variants(store,owner,revision,kind,seq,*,parental_filter=True,offset=0,limit
         count=db.execute('SELECT COUNT(*) FROM catalog_vod_group_members WHERE '+where,args).fetchone()[0]
         rows=db.execute('SELECT * FROM catalog_vod_group_members WHERE '+where+' ORDER BY seq LIMIT ? OFFSET ?',(*args,limit+1,offset)).fetchall()
         anchor_ref=dict(reference(owner,anchor,kind=='episode'),variants_count=count)
-        result={'version':revision,'vod_groups':True,'work_key':anchor_ref['work_key'],'variants_count':count,'anchor':anchor_ref,'items':[dict(reference(owner,row,kind=='episode'),variants_count=count) for row in rows[:limit]],'next':offset+limit if len(rows)>limit else None}
+        result={'version':revision,'vod_groups':True,'vod_identity_epoch':identity_epoch(db,key),'work_key':anchor_ref['work_key'],'variants_count':count,'anchor':anchor_ref,'items':[dict(reference(owner,row,kind=='episode'),variants_count=count) for row in rows[:limit]],'next':offset+limit if len(rows)>limit else None}
         if kind=='episode':result['episode_key']=anchor_ref['episode_key']
         return result
 
