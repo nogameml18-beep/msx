@@ -398,7 +398,7 @@ const dateNow=()=>Math.floor(Date.now()/1000);
 const expiryDateBrt=x=>Number(x)>0?new Date((Number(x)-10800)*1000).toISOString().slice(0,10):'';
 const monthlyCreditText=days=>(days/30).toLocaleString('pt-BR',{maximumFractionDigits:6})+' crédito'+(Math.abs(days)===30?'':'s');
 const seen=d=>Math.max(Number(d.last_seen_at||0),Number(d.seen||0));
-let page='home',account=null,devices=[],archivedDevices=[],trashPage=1,groups=[],wallet=null,network=[],summary=null,homeData=null,selectedClientCode=null;
+let page='home',account=null,devices=[],archivedDevices=[],trashPage=1,groups=[],wallet=null,network=[],summary=null,homeData=null,homeFetchTimer=0,selectedClientCode=null;
 let filter='all',query='',groupFilter='',clientPage=1,historyPage=1,resellerView='network',historyFilter='',operationFilter='all',period='30d';
 let version=0,toastTimer=0,searchFrame=0,activationDraft=null,renewals=new Map(),pinBusy=new Set();
 let settingsData=null,settingsOwner='',detailFromList=false,pendingFocusClient=null;
@@ -587,8 +587,8 @@ function readDraft(){
  // Playlist URLs and passwords are never retained off the form.
 }
 async function refresh(){
- const [ds,gs,stats,ov]=await Promise.all([api('devices'),api('client-groups'),api('dashboard/summary').catch(()=>null),api('billing-overview?view=receivables').catch(()=>null)]);
- devices=ds.filter(d=>!d.archived);archivedDevices=ds.filter(d=>d.archived);groups=gs;summary=stats;homeData=ov?.dashboard?.home||null;
+ const [ds,gs,stats]=await Promise.all([api('devices'),api('client-groups'),api('dashboard/summary').catch(()=>null)]);
+ devices=ds.filter(d=>!d.archived);archivedDevices=ds.filter(d=>d.archived);groups=gs;summary=stats;
 }
 function applyBrand(){
  const brand=(account&&account.brand_name)||'WhoVision';
@@ -873,6 +873,7 @@ function drawHome(){
  const vto=$('homeVerTodos');if(vto)vto.onclick=()=>openClients('all');
  const calc=$('homeCalc');if(calc)calc.onclick=()=>{const b=$('homeCalcBody');b.hidden=!b.hidden;calc.setAttribute('aria-expanded',String(!b.hidden))};
  startMonitoring();
+ if(!homeData&&!homeFetchTimer){homeFetchTimer=setTimeout(()=>{homeFetchTimer=0;if(page!=='home'||!account||$('operation').open)return;api('billing-overview?view=receivables').then(ov=>{homeData=ov?.dashboard?.home||null;if(homeData&&page==='home'&&!$('operation').open)drawHome()}).catch(()=>{})},1200)}
 }
 function sortPinned(rows){
  // Fixados do próprio usuário primeiro, na ordem em que foram fixados;
