@@ -7,7 +7,7 @@ from parental_categories import adult_category, adult_metadata
 Q={'4K':'4K','UHD':'4K','2160P':'4K','FHD':'Full HD','FULLHD':'Full HD','1080P':'Full HD','HD':'HD','720P':'HD','SD':'SD','480P':'SD'}
 A={'DUB':'dublado','DUBLADO':'dublado','DUBLADA':'dublado','DUAL':'dual','DUALAUDIO':'dual','ORIGINAL':'original'}
 S={'L':'legendado','LEG':'legendado','LEGENDADO':'legendado','LEGENDADA':'legendado'}
-YEAR=re.compile(r'\s*[\[(]((?:19|20)\d\d)[\])]\s*$')
+YEAR=re.compile(r'(?:\s*[\[(]((?:19|20)\d\d)[\])]|(?:\s+-\s+|\s*\|\s*)((?:19|20)\d\d))\s*$')
 WRAPPED=re.compile(r'\s*[\[(]([^\[\]()]+)[\])]\s*$')
 LEADING=re.compile(r'^\s*[\[(]([^\[\]()]+)[\])]\s*')
 TAIL=re.compile(r'(?:\s+|\s*[|:·–—]\s*)(4K|UHD|2160P|FHD|FULL\s*HD|1080P|HD|720P|SD|480P|DUBLAD[OA]|LEGENDAD[OA]|DUAL(?:\s+AUDIO)?)\s*$',re.I)
@@ -21,7 +21,7 @@ def split_title(name):
     title=str(name or '').strip();year=q=a=s=''
     while title:
         y=YEAR.search(title)
-        if y and not year:year=y[1];title=title[:y.start()].strip();continue
+        if y and not year:year=y[1] or y[2];title=title[:y.start()].strip();continue
         m=WRAPPED.search(title) or TAIL.search(title);leading=False
         if not m:m=LEADING.search(title);leading=True
         if not m:break
@@ -36,7 +36,15 @@ def describe(kind,name,category,metadata,locator):
     title,season,episode,label=episode_metadata(name,fields) if kind=='series' else (name,None,None,name)
     title=title or name
     clean,year,q,a,s=split_title(title);clean=safe_text(clean) or 'Sem título'
-    year=str(known_year(dict(fields,name=title)) or year)
+    # Dates are source evidence (including Xtream releaseDate). Contradictory
+    # title/metadata years must not resolve into either candidate work.
+    named_year=year
+    supplied_years={known_year({'year':fields.get(key)}) for key in
+        ('year','releaseDate','releasedate','release_date','first_air_date') if fields.get(key)}
+    supplied_years.discard('')
+    year_conflict=len(supplied_years)>1 or bool(named_year and supplied_years and named_year not in supplied_years)
+    year=sorted(supplied_years)[0] if supplied_years else str(known_year({'name':title}) or named_year)
+
     _,_,q2,a2,s2=split_title(name)
     q=q or q2 or tags(fields.get('quality',''))[0];a=a or a2 or tags(fields.get('language',''))[1];s=s or s2 or tags(fields.get('language',''))[2]
     for token in re.split(r'[|/,:·]',str(category or '')):
@@ -54,12 +62,21 @@ def describe(kind,name,category,metadata,locator):
     if re.search(r'\blive[ -]?action\b',hint):media='live-action'
     base=h(kind,norm(clean),year,media,adult)
     strong='tmdb:'+tmdb if tmdb else 'imdb:'+imdb if imdb else 'provider:'+pid if pid else ''
-    if not year and not strong:
+    if year_conflict:base=h(base,locator,'year-conflict');strong=''
+    elif not year and not strong:
         base=h(kind,norm(title),media,adult,'legacy-series') if kind=='series' and episode is not None else h(kind,locator,'unknown')
     try:seconds=int(fields.get('duration_secs') or 0)
     except (TypeError,ValueError):seconds=0
     seconds=seconds if 1<=seconds<=36000 else 0
-    return base,strong,tmdb,imdb,pid,int(bool(year)),int(bool(q or a or s)),clean,year,adult,q,a,s,season,episode,safe_text(label),seconds*1000
+    return base,strong,tmdb,imdb,pid,int(bool(year) and not year_conflict),0 if year_conflict else (1 if q or a or s else 0)|(2 if named_year else 0),clean,year,adult,q,a,s,season,episode,safe_text(label),seconds*1000
+
+GROUP_ALGORITHM=2
+
+def _ready_algorithm_column(db,table):
+    # Old ready markers are not proof of the new grouping contract. Existing
+    # immutable source rows are reused by the normal bounded retrofit.
+    if 'algorithm' not in {row[1] for row in db.execute('PRAGMA table_info('+table+')')}:
+        db.execute('ALTER TABLE '+table+' ADD COLUMN algorithm INTEGER NOT NULL DEFAULT 1')
 
 def schema(db):
     db.executescript("""
@@ -77,9 +94,10 @@ def schema(db):
       CREATE TABLE IF NOT EXISTS catalog_vod_group_ready(version INTEGER PRIMARY KEY REFERENCES catalog_versions(storage_id) ON DELETE CASCADE) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS catalog_vod_group_optin(owner TEXT PRIMARY KEY) WITHOUT ROWID;
     """)
+    _ready_algorithm_column(db,'catalog_vod_group_ready')
 
 def ready(db,key):
-    return db.execute('SELECT 1 FROM catalog_vod_group_ready WHERE version=?',(key,)).fetchone() is not None
+    return db.execute('SELECT 1 FROM catalog_vod_group_ready WHERE version=? AND algorithm=?',(key,GROUP_ALGORITHM)).fetchone() is not None
 
 def insert_batch(db,key,rows):
     db.executemany('INSERT INTO catalog_vod_group_members VALUES ('+','.join('?'*21)+",'')",
@@ -87,18 +105,22 @@ def insert_batch(db,key,rows):
 
 def finish(db,key):
     # A temporary primary-key table prevents a correlated scan per entry.
-    db.execute('CREATE TEMP TABLE wv_vod_clusters(base TEXT PRIMARY KEY,tmdbs INTEGER,imdbs INTEGER,providers INTEGER,strengths INTEGER,only_id TEXT,undifferentiated INTEGER,labelled INTEGER) WITHOUT ROWID')
-    db.execute("""INSERT INTO wv_vod_clusters SELECT base,COUNT(DISTINCT NULLIF(tmdb,'')),COUNT(DISTINCT NULLIF(imdb,'')),COUNT(DISTINCT NULLIF(provider,'')),COUNT(DISTINCT NULLIF(strong,'')),MIN(NULLIF(strong,'')),SUM(CASE WHEN kind='movie' AND tagged=0 AND strong='' THEN 1 ELSE 0 END),MAX(tagged)
+    # tagged bits: 1 = actual quality/audio/subtitle label, 2 = explicit title
+    # year decoration. A plain + decorated title with the same known year is
+    # evidence of a naming variant. Repeated indistinguishable weak candidates
+    # on either side remain separate; conflicting authoritative IDs never join.
+    db.execute('CREATE TEMP TABLE wv_vod_clusters(base TEXT PRIMARY KEY,tmdbs INTEGER,imdbs INTEGER,providers INTEGER,strengths INTEGER,only_id TEXT,undifferentiated INTEGER,year_only INTEGER,labelled INTEGER) WITHOUT ROWID')
+    db.execute("""INSERT INTO wv_vod_clusters SELECT base,COUNT(DISTINCT NULLIF(tmdb,'')),COUNT(DISTINCT NULLIF(imdb,'')),COUNT(DISTINCT NULLIF(provider,'')),COUNT(DISTINCT NULLIF(strong,'')),MIN(NULLIF(strong,'')),SUM(CASE WHEN kind='movie' AND tagged=0 AND strong='' THEN 1 ELSE 0 END),SUM(CASE WHEN kind='movie' AND tagged=2 AND strong='' THEN 1 ELSE 0 END),CASE WHEN MAX(tagged&1)>0 OR (MIN(tagged&2)=0 AND MAX(tagged&2)>0) THEN 1 ELSE 0 END
       FROM catalog_vod_group_members WHERE version=? GROUP BY base""",(key,))
     db.execute("""UPDATE catalog_vod_group_members AS m SET work=(SELECT CASE
        WHEN c.tmdbs>1 OR c.imdbs>1 OR c.providers>1 OR c.strengths>1 THEN CASE WHEN m.strong<>'' THEN m.base||'|'||m.strong||'|'||m.tmdb||'|'||m.imdb||'|'||m.provider ELSE m.base||'|seq:'||m.seq END
        WHEN m.strong<>'' THEN m.base||'|'||m.strong
-       WHEN c.only_id IS NOT NULL AND m.known_year=1 AND c.labelled=1 AND c.undifferentiated<=1 THEN m.base||'|'||c.only_id
+       WHEN c.only_id IS NOT NULL AND m.known_year=1 AND c.labelled=1 AND c.undifferentiated<=1 AND c.year_only<=1 THEN m.base||'|'||c.only_id
        WHEN m.kind='series' AND m.episode IS NOT NULL THEN m.base||CASE WHEN m.known_year=0 THEN '|legacy:' ELSE '' END
-       WHEN m.known_year=1 AND c.labelled=1 AND c.undifferentiated<=1 THEN m.base
+       WHEN m.known_year=1 AND c.labelled=1 AND c.undifferentiated<=1 AND c.year_only<=1 THEN m.base
        ELSE m.base||'|seq:'||m.seq END FROM wv_vod_clusters c WHERE c.base=m.base) WHERE version=?""",(key,))
     db.execute('DROP TABLE wv_vod_clusters')
-    db.execute('INSERT INTO catalog_vod_group_ready VALUES (?)',(key,))
+    db.execute('INSERT OR REPLACE INTO catalog_vod_group_ready(version,algorithm) VALUES (?,?)',(key,GROUP_ALGORITHM))
 
 def raw_rows(db,key,after):
     return db.execute("""SELECT i.seq,i.kind,i.category,m.name,p.info FROM catalog_items i
@@ -109,6 +131,10 @@ def build_stage(store,db,key,owner,check,guard=None):
     """Prebuild only owners that requested native grouping; raw web-only
     imports pay no index cost. The stage is not visible until publication."""
     if not db.execute('SELECT 1 FROM catalog_vod_group_optin WHERE owner=?',(owner,)).fetchone() or ready(db,key):return
+    with db:
+        check(db)
+        db.execute('DELETE FROM catalog_vod_group_ready WHERE version=?',(key,))
+        db.execute('DELETE FROM catalog_vod_group_members WHERE version=?',(key,))
     after=0
     while True:
         with db:
@@ -142,6 +168,7 @@ def request_retrofit(store,owner,revision):
                 key=current['storage_id']
                 if ready(db,key):return
                 db.execute('INSERT OR IGNORE INTO catalog_vod_group_optin VALUES (?)',(owner,))
+                db.execute('DELETE FROM catalog_vod_group_ready WHERE version=?',(key,))
                 db.execute('DELETE FROM catalog_vod_group_members WHERE version=?',(key,))
             after=0
             while True:
@@ -299,6 +326,7 @@ def xtream_schema(db):
     db.execute("CREATE INDEX IF NOT EXISTS xtream_vod_base ON xtream_vod_group_members(collection,kind,base)")
     db.execute("CREATE INDEX IF NOT EXISTS xtream_vod_category ON xtream_vod_group_members(collection,kind,category,adult,work)")
     db.execute("CREATE TABLE IF NOT EXISTS xtream_vod_group_ready(collection INTEGER NOT NULL,kind TEXT NOT NULL,PRIMARY KEY(collection,kind)) WITHOUT ROWID")
+    _ready_algorithm_column(db,'xtream_vod_group_ready')
     db.execute("""CREATE TRIGGER IF NOT EXISTS xtream_clear_vod_groups AFTER DELETE ON xtream_collections BEGIN
        DELETE FROM xtream_vod_group_members WHERE collection=OLD.id;DELETE FROM xtream_vod_group_ready WHERE collection=OLD.id;END""")
 
@@ -310,13 +338,14 @@ def xtream_indexed(direct,owner,revision,kind):
     return data[1] if data and isinstance(data[1],IndexedRows) else None
 
 def xt_ready(db,collection,kind):
-    return db.execute('SELECT 1 FROM xtream_vod_group_ready WHERE collection=? AND kind=?',(collection,kind)).fetchone() is not None
+    return db.execute('SELECT 1 FROM xtream_vod_group_ready WHERE collection=? AND kind=? AND algorithm=?',(collection,kind,GROUP_ALGORITHM)).fetchone() is not None
 
 def xt_build(db,collection,kind,names,check,guard=None):
     from xtream_direct import SAFE_EXT
     with db:
         db.execute('BEGIN IMMEDIATE');check(db)
         if xt_ready(db,collection,kind):return
+        db.execute('DELETE FROM xtream_vod_group_ready WHERE collection=? AND kind=?',(collection,kind))
         db.execute('DELETE FROM xtream_vod_group_members WHERE collection=? AND kind=?',(collection,kind))
     cat='';pos=-1
     while True:
@@ -327,20 +356,20 @@ def xt_build(db,collection,kind,names,check,guard=None):
             rows=db.execute("""SELECT category,ident,pos,payload,added,rating,visibility FROM xtream_entries
               WHERE collection=? AND kind=? AND (category,pos)>(?,?) ORDER BY category,pos LIMIT 1000""",(collection,kind,cat,pos)).fetchall()
             if not rows:
-                db.execute('CREATE TEMP TABLE wv_xt_clusters(base TEXT PRIMARY KEY,tmdbs INTEGER,imdbs INTEGER,strengths INTEGER,only_id TEXT,undifferentiated INTEGER,labelled INTEGER) WITHOUT ROWID')
+                db.execute('CREATE TEMP TABLE wv_xt_clusters(base TEXT PRIMARY KEY,tmdbs INTEGER,imdbs INTEGER,strengths INTEGER,only_id TEXT,undifferentiated INTEGER,year_only INTEGER,labelled INTEGER) WITHOUT ROWID')
                 db.execute("""INSERT INTO wv_xt_clusters SELECT base,COUNT(DISTINCT NULLIF(tmdb,'')),COUNT(DISTINCT NULLIF(imdb,'')),
-                  COUNT(DISTINCT NULLIF(strong,'')),MIN(NULLIF(strong,'')),COUNT(DISTINCT CASE WHEN tagged=0 AND strong='' THEN ident END),MAX(tagged)
+                  COUNT(DISTINCT NULLIF(strong,'')),MIN(NULLIF(strong,'')),COUNT(DISTINCT CASE WHEN tagged=0 AND strong='' THEN ident END),COUNT(DISTINCT CASE WHEN tagged=2 AND strong='' THEN ident END),CASE WHEN MAX(tagged&1)>0 OR (MIN(tagged&2)=0 AND MAX(tagged&2)>0) THEN 1 ELSE 0 END
                   FROM xtream_vod_group_members WHERE collection=? AND kind=? GROUP BY base""",(collection,kind))
                 db.execute("""UPDATE xtream_vod_group_members AS m SET work=(SELECT CASE
                   WHEN c.tmdbs>1 OR c.imdbs>1 OR c.strengths>1 THEN CASE WHEN m.strong<>'' THEN m.base||'|'||m.strong||'|'||m.tmdb||'|'||m.imdb ELSE m.base||'|seq:'||m.ident END
                   WHEN m.strong<>'' THEN m.base||'|'||m.strong
-                  WHEN c.only_id IS NOT NULL AND m.known_year=1 AND c.labelled=1 AND c.undifferentiated<=1 THEN m.base||'|'||c.only_id
-                  WHEN m.known_year=1 AND c.labelled=1 AND c.undifferentiated<=1 THEN m.base
+                  WHEN c.only_id IS NOT NULL AND m.known_year=1 AND c.labelled=1 AND c.undifferentiated<=1 AND c.year_only<=1 THEN m.base||'|'||c.only_id
+                  WHEN m.known_year=1 AND c.labelled=1 AND c.undifferentiated<=1 AND c.year_only<=1 THEN m.base
                   ELSE m.base||'|seq:'||m.ident END FROM wv_xt_clusters c WHERE c.base=m.base)
                   WHERE collection=? AND kind=?""",(collection,kind))
                 db.execute('DROP TABLE wv_xt_clusters')
                 if guard:guard(db=db)
-                db.execute('INSERT INTO xtream_vod_group_ready VALUES (?,?)',(collection,kind))
+                db.execute('INSERT OR REPLACE INTO xtream_vod_group_ready(collection,kind,algorithm) VALUES (?,?,?)',(collection,kind,GROUP_ALGORITHM))
                 return
             entries=[]
             for category,ident,rowpos,payload,added,rating,visibility in rows:

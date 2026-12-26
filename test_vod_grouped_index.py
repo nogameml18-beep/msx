@@ -62,6 +62,44 @@ class GroupedVodTests(unittest.TestCase):
         else:self.fail('background index did not publish')
         with self.store.connect() as db:self.assertTrue(db.execute("SELECT 1 FROM catalog_vod_group_optin WHERE owner='legacy'").fetchone())
 
+    def test_year_decorated_variant_and_ambiguity(self):
+        rows=[
+            ('movie','Aventura','007: Sem Tempo para Morrer','year="2021"'),
+            ('movie','Filmes','007: Sem Tempo para Morrer (2021)',''),
+            ('movie','Cinema','007: Sem Tempo para Morrer (2021) [4K]',''),
+            ('movie','Cinema','007: Sem Tempo para Morrer (2021) [L]',''),
+            ('movie','Cinema','007: Sem Tempo para Morrer (2021) [DUBLADO]',''),
+            ('movie','Cinema','007: Sem Tempo para Morrer (2022)',''),
+            ('movie','Cinema','007: Sem Tempo para Morrer (2021)','year="2023"'),
+            ('movie','Adultos XXX','007: Sem Tempo para Morrer (2021) [HD]',''),
+            ('movie','Cinema','Indefinido',''),
+            ('movie','Cinema','Indefinido (2021)',''),
+            ('movie','Cinema','Ambiguo (2021)',''),
+            ('movie','Cinema','Ambiguo (2021)',''),
+            ('movie','Cinema','Ambiguo','year="2021"'),
+        ]
+        rev=self.load(rows)
+        sources=variants(self.store,'owner',rev,'movie',1)['items']
+        self.assertEqual([r['seq'] for r in sources],[1,2,3,4,5])
+        self.assertEqual(browse(self.store,'owner',rev,'movie','Filmes')['items'][0]['variants_count'],5)
+        for seq in range(6,14):
+            data=variants(self.store,'owner',rev,'movie',seq,parental_filter=False)
+            self.assertEqual([r['seq'] for r in data['items']],[seq])
+        raw=self.store.vod_browse('owner',rev,'movie')
+        self.assertEqual(raw['total'],13)
+
+    def test_old_algorithm_marker_retrofit_keeps_raw_revision(self):
+        rev=self.load([('movie','A','Filme','year="2021"'),('movie','B','Filme (2021)','')])
+        with self.store.connect() as db:
+            db.execute('UPDATE catalog_vod_group_ready SET algorithm=1')
+        with self.assertRaises(Pending):browse(self.store,'owner',rev,'movie',None)
+        self.assertEqual(self.store.vod_browse('owner',rev,'movie')['total'],2)
+        for attempt in range(100):
+            try:
+                self.assertEqual(browse(self.store,'owner',rev,'movie',None)['total'],1);break
+            except Pending:time.sleep(.02)
+        else:self.fail('background index did not publish')
+
     def test_xtream_staged_index_and_bounded_episode_sources(self):
         import contextlib,sqlite3
         from test_xtream_sync import Fixture
@@ -71,6 +109,9 @@ class GroupedVodTests(unittest.TestCase):
         for action in ('get_vod_streams','get_series'):
             for row,label in zip(f.answers[(action,'')],('HD','FHD','L')):
                 row['name']='Filme (2003) ['+label+']' if action=='get_vod_streams' else 'Série (2020) ['+label+']'
+        movies=f.answers[('get_vod_streams','')]
+        movies[0].update(name='Filme',releaseDate='2003-01-01')
+        movies[1].update(name='Filme (2003)')
         with sqlite3.connect(':memory:') as db:
             db.execute('CREATE TABLE direct_playlists(owner,revision,source)')
             db.execute('CREATE TABLE catalog_vod_group_optin(owner PRIMARY KEY)')
@@ -90,12 +131,22 @@ class GroupedVodTests(unittest.TestCase):
             response=direct.vod_browse('owner','r1',f.source,'movie',vod_groups=True)
             self.assertEqual((response['total'],response['catalog_total'],response['vod_groups']),(1,1,True))
             self.assertEqual([c['count'] for c in response['categories']],[1,1])
-            self.assertEqual(direct.vod_browse('owner','r1',f.source,'movie',vod_groups=True,query='FHD')['total'],1)
+            self.assertEqual(direct.vod_browse('owner','r1',f.source,'movie',vod_groups=True,query='L')['total'],1)
             self.assertEqual(direct.vod_browse('owner','r1',f.source,'movie')['total'],3)
             index=xtream_indexed(direct,'owner','r1','movie');names={'1':'One','2':'Two'}
             page=xtream_work_sources(index,names,'1','1',limit=1)
             self.assertEqual(page['anchor']['id'],'1');self.assertEqual(page['next'],1)
             self.assertEqual({r['id'] for r in xtream_work_sources(index,names,'2','3')['items']},{'1','2','3'})
+            self.assertEqual(f.calls,before)
+            from vod_grouped_index import xt_ready,xt_build,GROUP_ALGORITHM
+            self.assertTrue(xt_ready(db,index.collection,'movie'))
+            db.execute("UPDATE xtream_vod_group_ready SET algorithm=1 WHERE kind='movie'")
+            db.commit()
+            self.assertFalse(xt_ready(db,index.collection,'movie'))
+            xt_build(db,index.collection,'movie',names,lambda conn:None)
+            self.assertTrue(xt_ready(db,index.collection,'movie'))
+            self.assertEqual(db.execute("SELECT algorithm FROM xtream_vod_group_ready WHERE kind='movie'").fetchone()[0],GROUP_ALGORITHM)
+            self.assertEqual(direct.vod_browse('owner','r1',f.source,'movie',vod_groups=True)['total'],1)
             self.assertEqual(f.calls,before)
             real_cached=direct._cached;calls=[]
             def cached(owner,revision,source,action,**params):
