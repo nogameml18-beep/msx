@@ -288,7 +288,7 @@ final class NativeApi {
     JSONObject posterArtwork(Session s,JSONObject item,boolean wide)throws Exception{
         String kind=item.optString("kind");if((item.optBoolean("adult")&&s.parentalFilter())||!kind.matches("movie|series"))throw new IOException("Arte indisponível");
         JSONObject ref=NativeProfiles.ref(s,item);
-        return call(s,kind.equals("series")?"msx/series/details":"movie/details","seq",s.mode.equals("m3u")?ref.optInt("seq"):null,"category",s.mode.equals("xtream")?ref.optString("category"):null,"id",s.mode.equals("xtream")?ref.optString("id"):null,"artwork_only",true,"hero_artwork",wide?true:null,"parental_filter",s.parentalFilter());
+        return call(s,kind.equals("series")?"msx/series/details":"movie/details","seq",s.mode.equals("m3u")?ref.optInt("seq"):null,"category",s.mode.equals("xtream")?ref.optString("category"):null,"id",s.mode.equals("xtream")?ref.optString("id"):null,"artwork_only",true,"hero_artwork",wide?true:null,"premium_artwork",true,"parental_filter",s.parentalFilter());
     }
     /** One authorized search page. Keep the actual backend cursor and total rather than
      * inventing counts from the first window. M3U and Xtream have different live cursors. */
@@ -365,7 +365,7 @@ final class NativeApi {
             throw new ApiError(409,"","revision_conflict");
         return NativeVodGroups.confirm(payload);
     }
-    JSONObject home(Session s,String kind)throws Exception {return groupedVodCall(s,"catalog/home","kind",kind,"home_fast",true,"artwork_thumbs",true,"parental_filter",true);}
+    JSONObject home(Session s,String kind)throws Exception {return groupedVodCall(s,"catalog/home","kind",kind,"home_fast",true,"artwork_thumbs",true,"premium_artwork",true,"parental_filter",true);}
     /** Use authorized, already indexed catalogue rows, never another
      * playlist, when editorial Home generation has not returned titles yet. */
     JSONObject homeFallback(Session s,String kind)throws Exception{
@@ -380,9 +380,9 @@ final class NativeApi {
     static JSONObject retainPopulatedHome(JSONObject next,JSONObject prior,String kind){
         if(prior!=null&&next.optBoolean("vod_groups_pending")&&NativeVodGroups.supported(prior)
                 &&prior.optString("version").equals(next.optString("version"))&&ranked(prior,"top",kind).length()>0)
-            return json("items",array(prior,"items"),"shelves",prior.optJSONObject("shelves"),"version",prior.opt("version"),"vod_groups",true,"vod_groups_pending",true,"refreshing",true,"cache","stale");
+            return json("items",array(prior,"items"),"shelves",prior.optJSONObject("shelves"),"version",prior.opt("version"),"vod_groups",true,"vod_groups_pending",true,"refreshing",true,"hero_refreshing",next.optBoolean("hero_refreshing")||prior.optBoolean("hero_refreshing"),"artwork_refreshing",next.optBoolean("artwork_refreshing")||prior.optBoolean("artwork_refreshing"),"cache","stale");
         if(ranked(next,"top",kind).length()>0||prior==null||ranked(prior,"top",kind).length()==0)return next;
-        return json("items",array(prior,"items"),"shelves",prior.optJSONObject("shelves"),"version",prior.opt("version"),"vod_groups",NativeVodGroups.supported(prior)?true:null,"refreshing",true,"cache","stale");
+        return json("items",array(prior,"items"),"shelves",prior.optJSONObject("shelves"),"version",prior.opt("version"),"vod_groups",NativeVodGroups.supported(prior)?true:null,"refreshing",true,"hero_refreshing",next.optBoolean("hero_refreshing")||prior.optBoolean("hero_refreshing"),"artwork_refreshing",next.optBoolean("artwork_refreshing")||prior.optBoolean("artwork_refreshing"),"cache","stale");
     }
     JSONObject vod(Session s,String kind,String category,String catKey,String query,int after)throws Exception {
         return vod(s,kind,category,catKey,query,after,"az");
@@ -392,7 +392,7 @@ final class NativeApi {
     JSONObject vod(Session s,String kind,String category,String catKey,String query,int after,String order)throws Exception {
         if(!kind.equals("movie")&&!kind.equals("series"))throw new IOException("Tipo inválido");
         if(!order.matches("az|za|recent"))throw new IOException("Ordenação inválida");
-        return groupedVodCall(s,"catalog/vod-browse","kind",kind,"category",emptyToNull(category),"cat_key",emptyToNull(catKey),"query",query,"offset",Math.max(0,after),"order",order,"limit",36,"artwork_thumbs",true,"category_keys",true,"parental_filter",s.parentalFilter());
+        return groupedVodCall(s,"catalog/vod-browse","kind",kind,"category",emptyToNull(category),"cat_key",emptyToNull(catKey),"query",query,"offset",Math.max(0,after),"order",order,"limit",36,"artwork_thumbs",true,"premium_artwork",true,"category_keys",true,"parental_filter",s.parentalFilter());
     }
     JSONObject live(Session s,String category,String catKey,int after)throws Exception {
         return live(s,category,catKey,after,"provider");

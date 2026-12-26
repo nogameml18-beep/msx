@@ -66,7 +66,7 @@ public final class NativeUiSmokeTest {
         ui=UiDevice.getInstance(instrumentation);
         new NativeTokenStore(target).clear();
         NativeImages.installTestArtwork(url->{
-            boolean wide=url.contains("wide");int w=wide?480:200,h=wide?270:300;
+            boolean wide=url.contains("wide");int w=wide?960:480,h=wide?540:720;
             android.graphics.Bitmap bitmap=android.graphics.Bitmap.createBitmap(w,h,android.graphics.Bitmap.Config.ARGB_8888);
             android.graphics.Canvas canvas=new android.graphics.Canvas(bitmap);
             android.graphics.Paint brush=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);

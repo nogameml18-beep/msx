@@ -53,7 +53,7 @@ public final class NativeMainActivity extends Activity {
     private final ExecutorService artworkIo=Executors.newFixedThreadPool(4);private final android.util.LruCache<String,java.util.List<String>> fallbackArt=new android.util.LruCache<>(256);private final java.util.Map<String,Long> artAttempt=new java.util.HashMap<>();private final java.util.Map<String,Integer> artRetries=new java.util.HashMap<>();private final java.util.Map<String,java.util.List<Runnable>> artWaiters=new java.util.HashMap<>();
     private final ExecutorService homeIo=Executors.newFixedThreadPool(2);
     private final NativeHomeRefresh homeRefresh=new NativeHomeRefresh();private Runnable homeRetry;private Future<?> homePollTask;private int homePollGeneration;
-    private Runnable groupedRetry;private String groupedRetryScope="";private int groupedRetryAttempts;private ScrollView pendingHomeScroll;private int pendingHomeOffset;private final java.util.Set<String> continueTried=new java.util.HashSet<>();
+    private Runnable vodArtRetry;private Future<?> vodArtTask;private int vodArtAttempts,vodArtEpoch;private String vodArtScope="";private Runnable groupedRetry;private String groupedRetryScope="";private int groupedRetryAttempts;private ScrollView pendingHomeScroll;private int pendingHomeOffset;private final java.util.Set<String> continueTried=new java.util.HashSet<>();
     private final java.util.Map<String,JSONObject> continueEnriched=new java.util.HashMap<>();
     // Catalog gets its own pool: a slow home/profile/settings call on the
     // shared single thread used to queue Filmes/Séries behind it with no
@@ -1056,7 +1056,7 @@ public final class NativeMainActivity extends Activity {
         if(tv)b.setFocusableInTouchMode(true);
         return b;}
     private void showProfilePicker(){
-        if(session==null)return;cancelHomeRetry();
+        if(session==null)return;cancelHomeRetry();cancelVodArtRefresh(false);
         if(deferStartupScreen(this::showProfilePicker))return;
         activationVisible=false;profilePickerVisible=true;main.removeCallbacks(activationPoll);
         buildRoot();
@@ -1544,7 +1544,7 @@ public final class NativeMainActivity extends Activity {
     private void closeSearch(){if(searchPanel!=null)searchPanel.dialog.dismiss();}
     private void globalSearchDialog(){
         if(session==null)return;if(searchPanel!=null){searchPanel.dialog.dismiss();}
-        cancelHomeRetry();SearchPanel panel=new SearchPanel(session,profile);searchPanel=panel;panel.show();
+        cancelHomeRetry();cancelVodArtRefresh(false);SearchPanel panel=new SearchPanel(session,profile);searchPanel=panel;panel.show();
     }
     /** Full-screen, profile-scoped search. A new query invalidates old responses immediately;
      * the debounce bounds server load, while each family's first page appears independently. */
@@ -1603,7 +1603,7 @@ public final class NativeMainActivity extends Activity {
                     (event!=null&&event.getKeyCode()==android.view.KeyEvent.KEYCODE_ENTER&&event.getAction()==android.view.KeyEvent.ACTION_UP)){
                     String term=input.getText().toString().trim();if(!term.isEmpty()){remember(term);changed(true);}hideKeyboard();return true;
                 }return false;});
-            dialog.setContentView(surface);dialog.setOnDismissListener(d->{if(!closed){if(valid()&&started)remember(state.term());closed=true;cancel();state.start("");if(searchPanel==this){searchPanel=null;scheduleHomeRefresh();}}});
+            dialog.setContentView(surface);dialog.setOnDismissListener(d->{if(!closed){if(valid()&&started)remember(state.term());closed=true;cancel();state.start("");if(searchPanel==this){searchPanel=null;scheduleHomeRefresh();scheduleVisibleVodArtRefresh();}}});
             dialog.show();Window w=dialog.getWindow();if(w!=null){
                 w.setBackgroundDrawableResource(android.R.color.transparent);
                 w.setStatusBarColor(BG);w.setNavigationBarColor(BG);
@@ -2099,7 +2099,11 @@ public final class NativeMainActivity extends Activity {
             if(!quiet||(tab.equals(family)&&after==page&&category.equals(selected)&&query.equals(search)
                     &&order.equals(sortOrder(family)))){
                 // Same revision, keep a visible continuous grid and its scroll/focus.
-                if(!(quiet&&vodPager!=null&&vodPager.sameContract(r)&&("movie".equals(family)||"series".equals(family))))renderPage(r,family.equals("live")||family.equals("sport"));
+                if(quiet&&vodPager!=null&&vodPager.sameContract(r)&&("movie".equals(family)||"series".equals(family))){
+                    if(vodPager.mergeArtwork(NativeApi.family(NativeApi.array(r,"items"),s.parentalUnlocked()))&&grid!=null&&grid.getAdapter() instanceof BaseAdapter)
+                        ((BaseAdapter)grid.getAdapter()).notifyDataSetChanged();
+                    scheduleVisibleVodArtRefresh();
+                }else renderPage(r,family.equals("live")||family.equals("sport"));
             }
         },quiet);
     }
@@ -2277,7 +2281,7 @@ public final class NativeMainActivity extends Activity {
         for(JSONObject value:cachedHome){
             if(value==null)continue;
             refreshing|=value.optBoolean("refreshing")||"cold".equals(value.optString("cache"));
-            heroRefreshing|=value.optBoolean("hero_refreshing");
+            heroRefreshing|=value.optBoolean("hero_refreshing")||value.optBoolean("artwork_refreshing");
         }
         return homeRefresh.delay(scope,refreshing,heroRefreshing,homeRefreshVisible());
     }
@@ -2373,9 +2377,10 @@ public final class NativeMainActivity extends Activity {
         hero.addView(extension,new android.widget.FrameLayout.LayoutParams(-1,-1));
         artParams.gravity=Gravity.TOP|Gravity.CENTER_HORIZONTAL;
         hero.addView(backdrop,artParams);
-        showArt(backdrop,item,true,()->{android.graphics.drawable.Drawable d=backdrop.getDrawable();if(d==null)return;boolean portrait=d.getIntrinsicWidth()<=d.getIntrinsicHeight()*1.08f;
-            if(tv&&portrait){backdrop.setScaleType(ImageView.ScaleType.FIT_CENTER);if(d instanceof android.graphics.drawable.BitmapDrawable){extension.setImageBitmap(((android.graphics.drawable.BitmapDrawable)d).getBitmap());extension.setVisibility(View.VISIBLE);}}
-            else{backdrop.setScaleType(ImageView.ScaleType.CENTER_CROP);extension.setVisibility(View.GONE);}});
+        showFeatureArt(backdrop,item,()->{android.graphics.drawable.Drawable d=backdrop.getDrawable();if(d==null)return;boolean portrait=NativeArtwork.featurePortrait(d.getIntrinsicWidth(),d.getIntrinsicHeight());
+            if(portrait){android.view.ViewGroup.LayoutParams full=backdrop.getLayoutParams();full.height=heroHeight;backdrop.setLayoutParams(full);backdrop.setScaleType(ImageView.ScaleType.FIT_CENTER);if(d instanceof android.graphics.drawable.BitmapDrawable){extension.setImageBitmap(((android.graphics.drawable.BitmapDrawable)d).getBitmap());extension.setVisibility(View.VISIBLE);}}
+            else{backdrop.setScaleType(ImageView.ScaleType.CENTER_CROP);extension.setVisibility(View.GONE);
+                if(!tv){android.view.ViewGroup.LayoutParams bounds=backdrop.getLayoutParams();bounds.height=Math.min(heroHeight,dp(widthDp())*9/16);backdrop.setLayoutParams(bounds);}}});
         View scrim=new View(this);
         scrim.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
             new int[]{0xcc070910,0x00070910,0x14070910,0xe6070910,BG}));
@@ -2645,7 +2650,7 @@ public final class NativeMainActivity extends Activity {
             artFrame.addView(noCover,new android.widget.FrameLayout.LayoutParams(-1,-1));
         }
         final TextView placeholder=noCover;
-        showArt(image,item,true,()->{image.setScaleType(ImageView.ScaleType.CENTER_CROP);if(placeholder!=null)placeholder.setVisibility(View.GONE);});
+        showArt(image,item,true,()->{if(placeholder!=null)placeholder.setVisibility(View.GONE);});
         card.addView(artFrame,new LinearLayout.LayoutParams(-1,(w-dp(8))*9/16));
         TextView name=text(item.optString("name","Título"),tv?16:14,WHITE,true);
         name.setMaxLines(1);name.setEllipsize(TextUtils.TruncateAt.END);
@@ -2751,43 +2756,63 @@ public final class NativeMainActivity extends Activity {
         for(int i=0;i<rows.length();i++){JSONObject item=rows.optJSONObject(i);if(item!=null){java.util.List<String> chain=artworkChain(item,false);for(int n=0;n<Math.min(2,chain.size());n++)urls.add(chain.get(n));}}
         images.warm(urls);
     }
-    private java.util.List<String> artworkChain(JSONObject item,boolean wide){
+    private java.util.List<String> artworkChain(JSONObject item,boolean wide){return artworkChain(item,wide,false);}
+    private java.util.List<String> artworkChain(JSONObject item,boolean wide,boolean feature){
         java.util.Map<String,String> fields=new java.util.LinkedHashMap<>();
         if(item==null)return new java.util.ArrayList<>();
         for(String k:new String[]{"thumb","poster_url","poster","logo","cover","tmdb_poster","backdrop_thumb","backdrop_url","backdrop","tmdb_backdrop","snapshot_logo","snapshot_backdrop","poster_source","backdrop_source"})fields.put(k,item.optString(k));
         if(fields.get("thumb").isEmpty())fields.put("thumb",item.optString("poster_thumb"));JSONObject snap=item.optJSONObject("snapshot");if(snap!=null){if(fields.get("snapshot_logo").isEmpty())fields.put("snapshot_logo",snap.optString("logo"));if(fields.get("snapshot_backdrop").isEmpty())fields.put("snapshot_backdrop",snap.optString("backdrop"));}
-        java.util.List<String> raw="live".equals(item.optString("kind"))?NativeArtwork.logoChain(fields):NativeArtwork.chain(wide,fields);
+        java.util.List<String> raw="live".equals(item.optString("kind"))?NativeArtwork.logoChain(fields):feature?NativeArtwork.featureChain(fields):NativeArtwork.chain(wide,fields);
         java.util.List<String> out=new java.util.ArrayList<>();
         for(String candidate:raw){String real=NativeImages.allowed(candidate,wide);if(!real.isEmpty()&&!out.contains(real))out.add(real);}
         return out;
     }
     private String art(JSONObject item,boolean wide){java.util.List<String> chain=artworkChain(item,wide);return chain.isEmpty()?"":chain.get(0);}
     private String stableArt(JSONObject item,boolean wide){return session==null?"":NativeArtwork.identity(catalogScope(),item.optString("kind"),item.optString("category"),item.optString("seq",item.optString("id")),item.optString("title",item.optString("name")),item.optString("year"),session.parentalUnlocked()?"u":"f",wide?"wide":"poster");}
-    private void showArt(ImageView image,JSONObject item,boolean wide,Runnable loaded){
-        if(item==null)return;NativeArtwork.Role role="live".equals(item.optString("kind"))?NativeArtwork.Role.LOGO:wide?NativeArtwork.Role.BACKDROP:NativeArtwork.Role.POSTER;
-        final NativeApi.Session s=session;final String key=stableArt(item,wide);
+    private void showFeatureArt(ImageView image,JSONObject item,Runnable loaded){showArt(image,item,true,true,loaded);}
+    private void showArt(ImageView image,JSONObject item,boolean wide,Runnable loaded){showArt(image,item,wide,false,loaded);}
+    private void showArt(ImageView image,JSONObject item,boolean wide,boolean feature,Runnable loaded){
+        if(item==null)return;NativeArtwork.Role role="live".equals(item.optString("kind"))?NativeArtwork.Role.LOGO:feature?NativeArtwork.Role.FEATURE:wide?NativeArtwork.Role.BACKDROP:NativeArtwork.Role.POSTER;
+        final NativeApi.Session s=session;final String key=stableArt(item,wide)+(feature?"|feature":"");
         Runnable success=()->{artRetries.remove(key);if(wide&&image.getDrawable()!=null){int w=image.getDrawable().getIntrinsicWidth(),h=image.getDrawable().getIntrinsicHeight();image.setScaleType(w>h*1.25?ImageView.ScaleType.CENTER_CROP:ImageView.ScaleType.FIT_CENTER);}if(loaded!=null)loaded.run();};
-        java.util.List<String> chain=NativeArtwork.merge(artworkChain(item,wide),fallbackArt.get(key));
-        if(s!=null&&!"live".equals(item.optString("kind"))){JSONObject cached=entryCache.get(s,item,wide?"hero_art":"poster_art",86400000);if(cached!=null)chain=NativeArtwork.merge(chain,artworkChain(cached,wide));JSONObject meta=entryCache.get(s,item,"meta",86400000);if(meta!=null)chain=NativeArtwork.merge(chain,artworkChain(meta,wide));}
+        java.util.List<String> chain=NativeArtwork.merge(artworkChain(item,wide,feature),fallbackArt.get(key));
+        if(s!=null&&!"live".equals(item.optString("kind"))){
+            JSONObject cached=entryCache.get(s,item,wide?"hero_art":"poster_art",86400000);
+            JSONObject meta=entryCache.get(s,item,"meta",86400000);
+            if(feature){
+                // Exact scoped high-quality metadata should win rather than
+                // waiting behind an opaque low-resolution thumbnail.
+                JSONObject proven=NativeDetailMetadata.merge(NativeDetailMetadata.merge(meta,cached),item);
+                chain=NativeArtwork.merge(artworkChain(proven,wide,true),fallbackArt.get(key));
+            }else{
+                if(cached!=null)chain=NativeArtwork.merge(chain,artworkChain(cached,wide));
+                if(meta!=null)chain=NativeArtwork.merge(chain,artworkChain(meta,wide));
+            }
+        }
         images.showCandidates(image,chain,role,success,()->recoverArt(s,item,wide,key,role,image,success),key);
         // Start the exact authorized artwork-only endpoint in parallel for every visible VOD item with no fast source.
         boolean slowOnly=true;for(String u:chain)if(!u.contains("/api/device/artwork-thumb/")){slowOnly=false;break;}
-        if(!"live".equals(item.optString("kind"))&&image.getDrawable()==null&&slowOnly)recoverArt(s,item,wide,key,role,image,success);
+        if(!"live".equals(item.optString("kind"))&&image.getDrawable()==null&&slowOnly){
+            final String currentScope=catalogScope();final Object tag=image.getTag();
+            image.postDelayed(()->{if(s==session&&currentScope.equals(catalogScope())&&java.util.Objects.equals(tag,image.getTag())&&image.getDrawable()==null)
+                recoverArt(s,item,wide,key,role,image,success);},180L);
+        }
     }
     private void recoverArt(NativeApi.Session s,JSONObject item,boolean wide,String key,NativeArtwork.Role role,ImageView image,Runnable success){
         if(s==null||session!=s||isFinishing()||item.optBoolean("adult")&&!s.parentalUnlocked())return;
+        if(role!=NativeArtwork.Role.LOGO&&(!foreground||image.getWindowToken()==null||!image.isShown()||!image.getGlobalVisibleRect(new android.graphics.Rect())))return;
         final String scope=catalogScope();final Object tag=image.getTag();final WeakReference<ImageView> ref=new WeakReference<>(image);
         Runnable render=()->{ImageView target=ref.get();if(target==null||target.getDrawable()!=null||session!=s||!scope.equals(catalogScope())||!java.util.Objects.equals(tag,target.getTag()))return;
             java.util.List<String> found=fallbackArt.get(key);if(found!=null&&!found.isEmpty())images.showCandidates(target,found,role,success,()->retryVisibleArt(s,item,wide,key,role,target,success),key);};
         java.util.List<Runnable> waiting=artWaiters.get(key);
         if(waiting!=null){if(waiting.size()<8)waiting.add(render);return;}
         long now=System.currentTimeMillis();Long last=artAttempt.get(key);if(last!=null&&now-last<14000){render.run();return;}
-        if(artWaiters.size()>=96)return;if(artAttempt.size()>512)artAttempt.clear();artAttempt.put(key,now);waiting=new java.util.ArrayList<>();waiting.add(render);artWaiters.put(key,waiting);
+        if(artWaiters.size()>=96){retryVisibleArt(s,item,wide,key,role,image,success);return;}if(artAttempt.size()>512)artAttempt.clear();artAttempt.put(key,now);waiting=new java.util.ArrayList<>();waiting.add(render);artWaiters.put(key,waiting);
         artworkIo.submit(()->{java.util.List<String> result=new java.util.ArrayList<>();boolean pending=false;
             if("live".equals(item.optString("kind"))){try{JSONObject fresh=api.artwork(s,item);result=artworkChain(fresh,wide);}catch(Exception ignored){}}
             else try{
-                JSONObject fresh=api.posterArtwork(s,item,wide);result=artworkChain(fresh,wide);
-                pending=fresh.optBoolean("artwork_pending");
+                JSONObject fresh=api.posterArtwork(s,item,wide);result=artworkChain(fresh,wide,role==NativeArtwork.Role.FEATURE);
+                pending=fresh.optBoolean("artwork_pending")||fresh.optBoolean("artwork_refreshing");
                 if(!pending&&!result.isEmpty()&&session==s&&scope.equals(catalogScope()))entryCache.put(s,item,wide?"hero_art":"poster_art",fresh);
             }catch(NativeApi.ApiError e){pending=e.status==429||e.status>=500;}catch(Exception ignored){pending=true;}
             final java.util.List<String> found=result;final boolean retry=pending;
@@ -2799,9 +2824,9 @@ public final class NativeMainActivity extends Activity {
         });
     }
     private void retryVisibleArt(NativeApi.Session s,JSONObject item,boolean wide,String key,NativeArtwork.Role role,ImageView target,Runnable success){
-        int attempts=artRetries.containsKey(key)?artRetries.get(key):0;if(attempts>=2||target.getDrawable()!=null||session!=s)return;
+        int attempts=artRetries.containsKey(key)?artRetries.get(key):0;if(attempts>=(role==NativeArtwork.Role.LOGO?2:4)||target.getDrawable()!=null||session!=s)return;
         if(artRetries.size()>512)artRetries.clear();artRetries.put(key,attempts+1);final WeakReference<ImageView> ref=new WeakReference<>(target);final Object tag=target.getTag();
-        main.postDelayed(()->{ImageView view=ref.get();if(view!=null&&view.isShown()&&session==s&&!isFinishing()&&view.getDrawable()==null&&java.util.Objects.equals(tag,view.getTag())){artAttempt.remove(key);recoverArt(s,item,wide,key,role,view,success);}},attempts==0?2500:5500);
+        main.postDelayed(()->{ImageView view=ref.get();if(view!=null&&view.isShown()&&session==s&&foreground&&!isFinishing()&&view.getDrawable()==null&&java.util.Objects.equals(tag,view.getTag())){artAttempt.remove(key);recoverArt(s,item,wide,key,role,view,success);}},role==NativeArtwork.Role.LOGO?(attempts==0?2500:5500):new long[]{4000,8000,14000,20000}[attempts]);
     }
     private LinearLayout posterCard(JSONObject item,int w,boolean live){
         return posterCard(item,w,live,-1);
@@ -3133,13 +3158,13 @@ public final class NativeMainActivity extends Activity {
                 public void onScrollStateChanged(android.widget.AbsListView list,int state){}
                 public void onScroll(android.widget.AbsListView list,int first,int visible,int totalItems){
                     if(vodPager==pager&&grid==target){
-                        warmVodWindow(pager,first,visible);
+                        warmVodWindow(pager,first,visible);scheduleVisibleVodArtRefresh();
                         if(pager.shouldPrefetch(first,visible))requestNextVodPage(first+visible>=totalItems-Math.max(6,cols*3));
                     }
                 }
             });
             // Keep up to three pages just ahead of the visible grid, not the full catalogue.
-            target.post(()->{if(vodPager==pager&&grid==target)requestNextVodPage(false);});
+            target.post(()->{if(vodPager==pager&&grid==target){requestNextVodPage(false);scheduleVisibleVodArtRefresh();}});
         }
         if(live&&data.length()>0){
             int first=-1;for(int n=0;n<data.length();n++){JSONObject row=data.optJSONObject(n);if(row!=null&&NativeWebLayout.playableInitialLabel(row.optString("name"))){first=n;break;}}
@@ -3155,7 +3180,50 @@ public final class NativeMainActivity extends Activity {
         JSONArray window=new JSONArray();for(int i=start;i<end;i++)window.put(pager.items.opt(i));
         warmArt(window);
     }
-    private void stopLivePages(){livePageEpoch++;if(livePagesTask!=null){livePagesTask.cancel(true);livePagesTask=null;}if(vodTask!=null){vodTask.cancel(true);vodTask=null;}vodPager=null;vodStatus=null;vodRetryAfter=0;}
+    private interface VodArtValidity {boolean valid();}
+    private void cancelVodArtRefresh(boolean reset){
+        if(vodArtRetry!=null){main.removeCallbacks(vodArtRetry);vodArtRetry=null;}
+        if(vodArtTask!=null){vodArtTask.cancel(true);vodArtTask=null;}
+        vodArtEpoch++;
+        if(reset){vodArtAttempts=0;vodArtScope="";}
+    }
+    private void scheduleVisibleVodArtRefresh(){
+        String family=tab;if(session==null||vodPager==null||grid==null||!family.matches("movie|series"))return;
+        final NativeApi.Session owner=session;final NativeVodPager pager=vodPager;final GridView target=grid;
+        final int cursor=pager.cursorForPosition(target.getFirstVisiblePosition());
+        final String selected=category,key=categoryKey,search=query,order=sortOrder(family),scope=catalogScope();
+        final String cacheKey=pageKey(family,selected,key,search,cursor,order),signature=NativeArtwork.identity(cacheKey);
+        if(!signature.equals(vodArtScope)){cancelVodArtRefresh(true);vodArtScope=signature;}
+        JSONObject response=pages.get(cacheKey);
+        if(response==null||!response.optBoolean("artwork_refreshing")){if(vodArtRetry!=null||vodArtTask!=null)cancelVodArtRefresh(false);return;}
+        if(!foreground||profilePickerVisible||collectionOpen||searchPanel!=null||vodArtRetry!=null||vodArtTask!=null||vodArtAttempts>=6)return;
+        final int epoch=vodArtEpoch;
+        VodArtValidity valid=()->foreground&&!isFinishing()&&!profilePickerVisible&&!collectionOpen&&searchPanel==null&&session==owner&&vodPager==pager&&grid==target
+            &&scope.equals(catalogScope())&&family.equals(tab)&&selected.equals(category)&&key.equals(categoryKey)&&search.equals(query)&&order.equals(sortOrder(family))
+            &&cursor==pager.cursorForPosition(target.getFirstVisiblePosition())&&epoch==vodArtEpoch;
+        vodArtRetry=()->{
+            vodArtRetry=null;if(!valid.valid())return;
+            if(busy||(catalogTask!=null&&!catalogTask.isDone())||(vodTask!=null&&!vodTask.isDone())){scheduleVisibleVodArtRefresh();return;}
+            vodArtAttempts++;
+            vodArtTask=catalogIo.submit(()->{try{JSONObject fresh=fetchCatalog(owner,family,selected,key,search,cursor,order);
+                main.post(()->{
+                    if(!valid.valid())return;vodArtTask=null;
+                    if(!pager.sameContract(fresh)){scheduleGroupedRefresh(owner,family,selected,key,search,order,fresh);return;}
+                    boolean changed=pager.mergeArtwork(NativeApi.family(NativeApi.array(fresh,"items"),owner.parentalUnlocked()));
+                    if(NativeApi.array(fresh,"items").length()>0){putPage(cacheKey,fresh);
+                        if(cursor==0&&selected.isEmpty()&&search.isEmpty()&&order.equals(NativeParity.defaultOrder(family,owner.mode)))persistFirstPage(family,fresh);}
+                    if(changed&&target.getAdapter() instanceof BaseAdapter)((BaseAdapter)target.getAdapter()).notifyDataSetChanged();
+                    scheduleVisibleVodArtRefresh();
+                });
+            }catch(Exception error){main.post(()->{
+                if(!valid.valid())return;vodArtTask=null;
+                if(error instanceof NativeApi.ApiError&&(((NativeApi.ApiError)error).revisionConflict()||((NativeApi.ApiError)error).status==401||((NativeApi.ApiError)error).status==403)){recoverRevision();return;}
+                scheduleVisibleVodArtRefresh();
+            });}});
+        };
+        main.postDelayed(vodArtRetry,vodArtAttempts<3?4000:8000);
+    }
+    private void stopLivePages(){cancelVodArtRefresh(true);livePageEpoch++;if(livePagesTask!=null){livePagesTask.cancel(true);livePagesTask=null;}if(vodTask!=null){vodTask.cancel(true);vodTask=null;}vodPager=null;vodStatus=null;vodRetryAfter=0;}
     private void requestNextVodPage(boolean nearEnd){
         final NativeVodPager pager=vodPager;final NativeApi.Session s=session;final GridView target=grid;
         if(pager==null||s==null||target==null||isFinishing()||System.currentTimeMillis()<vodRetryAfter)return;
@@ -3687,7 +3755,6 @@ public final class NativeMainActivity extends Activity {
         String wide=art(item,true);
         int heroHeight=dp(NativeFrenteC.detailsHeroHeightDp(dialogWidthDp,tv));
         backdrop.setVisibility(View.GONE);
-        if(!tv)showArt(backdrop,item,true,()->backdrop.setVisibility(View.VISIBLE));
         content.addView(backdrop,new LinearLayout.LayoutParams(-1,heroHeight));
         LinearLayout body=linear(LinearLayout.VERTICAL);
         body.setPadding(dp(tv?26:18),dp(18),dp(tv?26:18),dp(22));
@@ -3696,11 +3763,16 @@ public final class NativeMainActivity extends Activity {
         ImageView poster=new NativePosterImageView(this);poster.setScaleType(ImageView.ScaleType.FIT_CENTER);
         poster.setBackground(bg(0xff05050a,EDGE,14));poster.setClipToOutline(true);
         String cover=art(item,false);
-        int posterWidth=tv?dp(Math.min(NativeFrenteC.detailsPosterWidthDp(widthDp(),true),Math.max(76,getResources().getConfiguration().screenHeightDp/5))):0;
-        if(posterWidth==0||NativeImages.allowed(cover).isEmpty())poster.setVisibility(View.GONE);
-        else showArt(poster,item,false,null);
+        int posterWidth=tv?dp(Math.min(NativeFrenteC.detailsPosterWidthDp(widthDp(),true),Math.max(76,getResources().getConfiguration().screenHeightDp/5))):dp(Math.min(120,Math.max(82,dialogWidthDp/3)));
         head.addView(poster,new LinearLayout.LayoutParams(posterWidth,
             NativeDisplay.posterHeight(Math.max(posterWidth,1))));
+        poster.setVisibility(View.GONE);
+        // Attach before requesting so a no-source cover can use the real
+        // artwork endpoint; don't reserve a blank portrait when unavailable.
+        Runnable revealPoster=()->poster.setVisibility(View.VISIBLE);
+        Runnable revealBackdrop=()->{android.graphics.drawable.Drawable d=backdrop.getDrawable();
+            if(d!=null&&NativeArtwork.featureLandscape(d.getIntrinsicWidth(),d.getIntrinsicHeight())){backdrop.setScaleType(ImageView.ScaleType.CENTER_CROP);backdrop.setVisibility(View.VISIBLE);}
+        };
         LinearLayout copy=linear(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams copyParams=new LinearLayout.LayoutParams(0,-2,1);
         if(posterWidth>0)copyParams.leftMargin=dp(16);
@@ -3770,16 +3842,22 @@ public final class NativeMainActivity extends Activity {
         dialog.show();
         if(win!=null)win.setLayout(tv?dp(dialogWidthDp):-1,tv?(int)(getResources().getDisplayMetrics().heightPixels*NativeFrenteC.detailsDialogHeightFraction(true)):-1);
         if(tv)watch.requestFocus();
+        // Real cached metadata and cover first, then the authorized upgrade.
+        // Use a visible poster slot while loading a real candidate; no layout
+        // shift from an empty wide backdrop.
+        poster.setVisibility(View.VISIBLE);
+        showArt(poster,warmed,false,revealPoster);
+        if(!tv)showFeatureArt(backdrop,warmed,revealBackdrop);
         String kind=item.optString("kind");
         if(!"movie".equals(kind)&&!"series".equals(kind)){
             if(known.isEmpty())synopsis.setText("Sinopse não disponibilizada nesta lista.");
             return;
         }
-        final int[] token={0};final Future<?>[] request={null};
+        final int[] token={0},metaRetries={0};final Future<?>[] request={null};
         dialog.setOnDismissListener(v->{token[0]++;if(request[0]!=null)request[0].cancel(true);});
         Runnable[] loadRef=new Runnable[1];
         loadRef[0]=()->{
-            final int mark=++token[0];final long started=System.currentTimeMillis();
+            final int mark=++token[0];final long started=System.currentTimeMillis();final String requestScope=catalogScope();final boolean unlocked=s.parentalUnlocked();
             if(request[0]!=null)request[0].cancel(true);
             retry.setVisibility(View.GONE);
             if(NativeDetailMetadata.synopsis(visibleMetadata[0]).isEmpty())synopsis.setText("Carregando sinopse…");
@@ -3794,9 +3872,9 @@ public final class NativeMainActivity extends Activity {
             },NativeParity.DETAILS_TIMEOUT_MS+250);
             request[0]=visibleDetailsIo.submit(()->{
                 try{
-                    JSONObject info=api.metadata(s,item);entryCache.put(s,item,"meta",info,started);
+                    JSONObject info=api.metadata(s,item);if(session==s&&requestScope.equals(catalogScope()))entryCache.putScoped(s,item,"meta",info,started,unlocked);
                     main.post(()->{
-                        if(mark!=token[0]||session!=s||!pid.equals(profile)||!dialog.isShowing()||isFinishing())return;
+                        if(mark!=token[0]||session!=s||!requestScope.equals(catalogScope())||!pid.equals(profile)||!dialog.isShowing()||isFinishing())return;
                         token[0]++;
                         JSONObject merged=NativeDetailMetadata.merge(visibleMetadata[0],info);visibleMetadata[0]=merged;
                         String plot=NativeDetailMetadata.synopsis(merged);
@@ -3807,18 +3885,18 @@ public final class NativeMainActivity extends Activity {
                         if(!realTitle.trim().isEmpty())title.setText(realTitle.trim());
                         fillMetaChips(chipsRow,merged,item);
                         if(!castSignature(castPeople(merged),merged.optString("director")).equals(castBox.getTag()))addCastRail(castBox,merged);
-                        String realBackdrop=info.optString("backdrop");
-                        if(!NativeImages.allowed(realBackdrop).isEmpty()){
-                            images.show(backdrop,realBackdrop,()->{if(dialog.isShowing())backdrop.setVisibility(View.VISIBLE);});}
-                        String realPoster=info.optString("poster");
-                        if(!NativeImages.allowed(realPoster).isEmpty()&&posterWidth>0){
-                            poster.setVisibility(View.VISIBLE);images.show(poster,realPoster);}
+                        if(!tv&&backdrop.getDrawable()==null&&!artworkChain(merged,true,true).isEmpty())showFeatureArt(backdrop,merged,revealBackdrop);
+                        if(poster.getDrawable()==null&&!artworkChain(merged,false).isEmpty())showArt(poster,merged,false,revealPoster);
                         if(trailerBox.getChildCount()==0)addTrailerButton(trailerBox,info);
                         addRelatedRails(relatedBox,item,info,dialog);
+                        if((info.optBoolean("artwork_pending")||info.optBoolean("artwork_refreshing")||info.optBoolean("metadata_pending"))&&metaRetries[0]<3){
+                            final int settled=token[0];long delay=new long[]{4000,8000,12000}[metaRetries[0]++];
+                            main.postDelayed(()->{if(token[0]==settled&&session==s&&pid.equals(profile)&&dialog.isShowing()&&foreground&&!isFinishing())loadRef[0].run();},delay);
+                        }
                     });
                 }catch(Exception failure){
                     main.post(()->{
-                        if(mark!=token[0]||session!=s||!pid.equals(profile)||!dialog.isShowing()||isFinishing())return;
+                        if(mark!=token[0]||session!=s||!requestScope.equals(catalogScope())||!pid.equals(profile)||!dialog.isShowing()||isFinishing())return;
                         token[0]++;
                         if(NativeDetailMetadata.synopsis(visibleMetadata[0]).isEmpty())synopsis.setText("Não foi possível carregar a sinopse agora.");
                         retry.setVisibility(View.VISIBLE);
@@ -3826,7 +3904,7 @@ public final class NativeMainActivity extends Activity {
                 }
             });
         };
-        retry.setOnClickListener(v->loadRef[0].run());
+        retry.setOnClickListener(v->{metaRetries[0]=0;loadRef[0].run();});
         loadRef[0].run();
     }
     /** Chips de metadados reais em faixa rolável: nunca cortam nem sobrepõem. */
@@ -4334,7 +4412,7 @@ public final class NativeMainActivity extends Activity {
     @Override protected void onResume(){super.onResume();foreground=true;refreshClock();if(nativeUpdater!=null)nativeUpdater.resume();checkStartupUpdate();
         if(startupIntro!=null&&!startupIntroShown){main.removeCallbacks(startStartupIntro);main.postDelayed(startStartupIntro,tv?220L:0L);}
         if(session==null&&activationVisible)scheduleActivationPoll(busy?ACTIVATION_POLL_MS:0);
-        if(session!=null&&(tab.equals("live")||tab.equals("sport"))&&liveMiniPlayer!=null&&livePreviewItem!=null)startEmbeddedPreview(livePreviewItem);if(session!=null&&profileChosen&&!profilePickerVisible&&!entryVisible)maybeShowExpiry(session);flushResumeUi();scheduleHomeRefresh();}
-    @Override protected void onPause(){foreground=false;cancelHomeRetry();if(nativeUpdater!=null)nativeUpdater.pause();main.removeCallbacks(startStartupIntro);if(startupIntroShown&&startupIntro!=null)startupIntro.finish();main.removeCallbacks(activationPoll);main.removeCallbacks(clockTick);releaseEmbeddedPreview();super.onPause();}
+        if(session!=null&&(tab.equals("live")||tab.equals("sport"))&&liveMiniPlayer!=null&&livePreviewItem!=null)startEmbeddedPreview(livePreviewItem);if(session!=null&&profileChosen&&!profilePickerVisible&&!entryVisible)maybeShowExpiry(session);flushResumeUi();scheduleHomeRefresh();scheduleVisibleVodArtRefresh();}
+    @Override protected void onPause(){foreground=false;cancelHomeRetry();cancelVodArtRefresh(false);if(nativeUpdater!=null)nativeUpdater.pause();main.removeCallbacks(startStartupIntro);if(startupIntroShown&&startupIntro!=null)startupIntro.finish();main.removeCallbacks(activationPoll);main.removeCallbacks(clockTick);releaseEmbeddedPreview();super.onPause();}
     @Override protected void onDestroy(){cancelHomeRetry();cancelGroupedRetry();main.removeCallbacks(startStartupIntro);startupDestroyed=true;resumeHistory.clear();pendingStartupScreen=null;if(startupIntro!=null)startupIntro.finish();closeSearch();searchIo.shutdownNow();if(nativeUpdater!=null)nativeUpdater.close();stopEntrySync();entryIo.shutdownNow();entryDetailsIo.shutdownNow();entryGuideIo.shutdownNow();stopLivePages();releaseEmbeddedPreview();previewIo.shutdownNow();generation++;session=null;refreshingPlaylist=false;main.removeCallbacks(presenceTick);main.removeCallbacks(revalidateTick);main.removeCallbacks(activationPoll);main.removeCallbacks(clockTick);main.removeCallbacks(heroTick);if(homeRetry!=null)main.removeCallbacks(homeRetry);io.shutdownNow();guideIo.shutdownNow();detailsIo.shutdownNow();visibleDetailsIo.shutdownNow();artworkIo.shutdownNow();homeIo.shutdownNow();profileChoiceEpoch++;profileIo.shutdownNow();profileFetchIo.shutdownNow();catalogIo.shutdownNow();vodPageIo.shutdownNow();if(images!=null)images.close();super.onDestroy();}
 }
