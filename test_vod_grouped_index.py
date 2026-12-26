@@ -1,6 +1,8 @@
 import io,json,tempfile,time,unittest
 from catalog_store import CatalogStore
 from vod_grouped_index import browse,variants,episodes,Pending
+# The existing M3U runtime workflow exercises these VOD browse/Home regressions.
+from test_premium_vod_artwork import PremiumArtTests,PremiumBrowseHTTPTests
 class GroupedVodTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory()

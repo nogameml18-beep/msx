@@ -40,6 +40,9 @@ SERIES_POSTER_SIZE=(500,750)
 # A distinct role key invalidates old landscape JPEGs previously accepted for films.
 MOVIE_POSTER_SIZE=(488,732)
 BACKDROP_SIZE=(1280,720)
+# Separate keys: old low-resolution or portrait Hero cache cannot pass this role.
+PREMIUM_BACKDROP_SIZE=(1280,721)
+PREMIUM_POSTER_SIZE=(500,751)
 
 def artwork_disk_limit():
     # Catálogo real tem dezenas de milhares de títulos (ex.: 29.274):
@@ -80,7 +83,7 @@ CACHE_AGE=86400
 # Falha nunca é definitiva: 429/503 nem entram no cache (o cliente
 # tenta de novo com backoff e o host pode liberar); 404/502 expiram
 # rápido para a próxima tentativa buscar a capa real de novo.
-FAILURE_AGE={404:12,502:5}
+FAILURE_AGE={404:12,502:5,422:600}
 FORMATS={'image/jpeg':'JPEG','image/png':'PNG','image/webp':'WEBP','image/avif':'AVIF',
          'image/gif':'GIF','image/bmp':'BMP','image/x-ms-bmp':'BMP','image/tiff':'TIFF'}
 
@@ -100,6 +103,10 @@ def static_url(value,credentials=(),*,tmdb=False):
             if secret and (secret in parts or len(secret)>=6 and secret in u.path):return None
         return u
     except (TypeError,ValueError):return None
+
+
+class ArtworkQualityFailure(ValueError):
+    pass
 
 
 class ArtworkFailure(ValueError):
@@ -324,6 +331,8 @@ def resize(data,mime,size):
         orientation=opened.getexif().get(274) if hasattr(opened,'getexif') else None
         # Proporção real (com rotação EXIF 5-8 largura/altura trocam).
         real_w,real_h=(orig_h,orig_w) if orientation in (5,6,7,8) else (orig_w,orig_h)
+        if size==PREMIUM_BACKDROP_SIZE and (real_w<640 or real_h<360 or real_w/real_h<1.4):raise ArtworkQualityFailure()
+        if size==PREMIUM_POSTER_SIZE and (real_w<250 or real_h<375 or real_w>real_h):raise ArtworkQualityFailure()
         if size in (SERIES_POSTER_SIZE,MOVIE_POSTER_SIZE):
             # Validate the original bytes, never crop a landscape/still into
             # a fake portrait. Nearly square legitimate film covers remain
@@ -690,15 +699,16 @@ class ArtworkThumbs:
         self.disk_call('invalidate',owner,keep_revision)
 
     @staticmethod
-    def _size(backdrop,series_poster,movie_poster):
+    def _size(backdrop,series_poster,movie_poster,premium=False):
+        if premium:return PREMIUM_BACKDROP_SIZE if backdrop else PREMIUM_POSTER_SIZE
         return (BACKDROP_SIZE if backdrop else SERIES_POSTER_SIZE if series_poster
                 else MOVIE_POSTER_SIZE if movie_poster else POSTER_SIZE)
 
-    def issue(self,url,scope,*,credentials=(),backdrop=False,tmdb=False,series_poster=False,movie_poster=False):
+    def issue(self,url,scope,*,credentials=(),backdrop=False,tmdb=False,series_poster=False,movie_poster=False,premium=False):
         if not thumbnail_enabled() or not EGRESS.allows(1):return ''
         target=provider_url(url,credentials,tmdb=tmdb)
         if target is None:return ''
-        key=(target.geturl(),self._size(backdrop,series_poster,movie_poster),scope)
+        key=(target.geturl(),self._size(backdrop,series_poster,movie_poster,premium),scope)
         with self.lock:
             memo=self.prepared.get(key)
             if memo and memo[2]>self.clock() and memo[0]:
@@ -732,7 +742,7 @@ class ArtworkThumbs:
                 if self.by_content.get(old)==outdated:self.by_content.pop(old)
             return PREFIX+ticket
 
-    def issue_many(self,requests):
+    def issue_many(self,requests,*,premium=False):
         """Tickets em lote: requests = [(url,scope,credentials,backdrop,
         series_poster,movie_poster), ...]. Uma transação no disco."""
         refs=['']*len(requests)
@@ -742,7 +752,7 @@ class ArtworkThumbs:
             target=provider_url(url,credentials,tmdb=True)
             if target is None:continue
             entries.append((target.geturl(),
-                            self._size(backdrop,series_poster,movie_poster),
+                            self._size(backdrop,series_poster,movie_poster,premium),
                             scope,tuple(credentials)))
             positions.append(index)
         if not entries:return refs
@@ -754,13 +764,13 @@ class ArtworkThumbs:
                 url,size,scope,credentials=entry
                 refs[position]=self.issue(
                     url,scope,credentials=credentials,tmdb=True,
-                    backdrop=size==BACKDROP_SIZE,
+                    backdrop=size in (BACKDROP_SIZE,PREMIUM_BACKDROP_SIZE),
                     series_poster=size==SERIES_POSTER_SIZE,
-                    movie_poster=size==MOVIE_POSTER_SIZE)
+                    movie_poster=size==MOVIE_POSTER_SIZE,premium=size in (PREMIUM_BACKDROP_SIZE,PREMIUM_POSTER_SIZE))
         self._count('batch_tickets',sum(1 for ref in refs if ref))
         return refs
 
-    def prepare_page(self,rows,scope,*,credentials=()):
+    def prepare_page(self,rows,scope,*,credentials=(),premium=False):
         """Pré-emite tickets+status de uma página inteira em lote.
 
         O laço por item de issue_page_artwork (select_playlist_art)
@@ -775,19 +785,19 @@ class ArtworkThumbs:
             for wide in (False,True):
                 for raw in playlist_candidates(item,backdrop=wide)[:4]:
                     direct=direct_artwork(raw,credentials,backdrop=wide)
-                    target=provider_url(raw,credentials,tmdb=True)
+                    target=provider_url(premium_tmdb_url(raw,wide) if premium else raw,credentials,tmdb=True)
                     if not target and direct:
                         target=provider_url(direct,credentials,tmdb=True)
                     if not target:continue
                     series=item.get('kind')=='series' and not wide
                     movie=item.get('kind')=='movie' and not wide
-                    key=(target.geturl(),self._size(wide,series,movie),scope)
+                    key=(target.geturl(),self._size(wide,series,movie,premium),scope)
                     if key in seen:continue
                     seen.add(key);keys.append(key)
                     requests.append((target.geturl(),scope,tuple(credentials),
                                      wide,series,movie))
         if not requests:return 0
-        refs=self.issue_many(requests)
+        refs=self.issue_many(requests,premium=premium)
         statuses=self.disk_call('status_many',keys) or {}
         expiry=self.clock()+120
         try:stamp=self.session_stamp(scope) if self.session_stamp else None
@@ -912,9 +922,9 @@ class ArtworkThumbs:
             if row and row[0]>self.clock():return row[1]
         return 200 if self.disk_call('status',url,size,scope) else None
 
-    def source_status(self,target,scope,*,backdrop=False,series_poster=False,movie_poster=False):
+    def source_status(self,target,scope,*,backdrop=False,series_poster=False,movie_poster=False,premium=False):
         if not target:return None
-        key=(target.geturl(),self._size(backdrop,series_poster,movie_poster),scope)
+        key=(target.geturl(),self._size(backdrop,series_poster,movie_poster,premium),scope)
         with self.lock:
             row=self.cache.get(key)
             if row and row[0]>self.clock():return row[1]
@@ -971,6 +981,7 @@ class ArtworkThumbs:
             result=resize(*raw,size)
             return (200,result) if result else (502,None)
         except ImportError:raise
+        except ArtworkQualityFailure:return 422,None
         except Exception:
             return 502,None
 
@@ -1008,16 +1019,23 @@ def playlist_candidates(item,info=None,*,backdrop=False):
     return out
 
 
-def playlist_art_available(cache,candidates,scope,*,credentials=(),backdrop=False,series_poster=False,movie_poster=False):
+def premium_tmdb_url(raw,backdrop=False):
+    """Only upgrade size on the trusted fixed CDN path, never arbitrary provider URLs."""
+    if not isinstance(raw,str):return raw
+    match=re.fullmatch(r'https://image\.tmdb\.org/t/p/(?:[wh]\d+|original)(/[A-Za-z0-9_-]{1,100}\.(?:jpe?g|png|webp|avif))',raw,re.I)
+    return ('https://image.tmdb.org/t/p/'+('w1280' if backdrop else 'w500')+match[1]) if match else raw
+
+
+def playlist_art_available(cache,candidates,scope,*,credentials=(),backdrop=False,series_poster=False,movie_poster=False,premium=False):
     for raw in candidates[:4]:
         if generic_adult_art(raw):continue
         direct=direct_artwork(raw,credentials,backdrop=backdrop)
-        target=provider_url(raw,credentials,tmdb=True) or (provider_url(direct,credentials,tmdb=True) if direct else None)
-        if cache.source_status(target,scope,backdrop=backdrop,series_poster=series_poster,movie_poster=movie_poster)==200:return True
+        target=provider_url(premium_tmdb_url(raw,backdrop) if premium else raw,credentials,tmdb=True) or (provider_url(direct,credentials,tmdb=True) if direct else None)
+        if cache.source_status(target,scope,backdrop=backdrop,series_poster=series_poster,movie_poster=movie_poster,premium=premium)==200:return True
     return False
 
 
-def select_playlist_art(cache,candidates,scope,*,credentials=(),backdrop=False,verify=False,series_poster=False,movie_poster=False,priority='visible'):
+def select_playlist_art(cache,candidates,scope,*,credentials=(),backdrop=False,verify=False,series_poster=False,movie_poster=False,priority='visible',premium=False):
     """Prefer list images; distinguish definitive absence from pending transport.
 
     A regular catalog page only creates an opaque grant. On an explicit artwork
@@ -1032,11 +1050,12 @@ def select_playlist_art(cache,candidates,scope,*,credentials=(),backdrop=False,v
     for raw in candidates[:4]:
         if generic_adult_art(raw):continue
         direct=direct_artwork(raw,credentials,backdrop=backdrop)
-        target=provider_url(raw,credentials,tmdb=True)
+        target=provider_url(premium_tmdb_url(raw,backdrop) if premium else raw,credentials,tmdb=True)
+        if premium and target and target.hostname=='image.tmdb.org':direct=target.geturl()
         if not target and direct:target=provider_url(direct,credentials,tmdb=True)
         if not target and not direct:continue
-        cached=cache.source_status(target,scope,backdrop=backdrop,series_poster=series_poster,movie_poster=movie_poster)
-        if cached in (404,502):continue
+        cached=cache.source_status(target,scope,backdrop=backdrop,series_poster=series_poster,movie_poster=movie_poster,premium=premium)
+        if cached in (404,502,422):continue
         choices.append((raw,direct,target,cached))
     # A confirmed real alternate must beat a currently unverified/temporarily
     # unavailable list alias. All otherwise unknown candidates preserve order.
@@ -1054,8 +1073,8 @@ def select_playlist_art(cache,candidates,scope,*,credentials=(),backdrop=False,v
         # for real provider JPEG/PNG too. Explicit direct-only operation and
         # public TMDB remain direct; SVG cannot be safely decoded here.
         durable=bool(getattr(cache,'disk',None) and target and target.hostname!='image.tmdb.org' and thumbnail_enabled())
-        ticket=cache.issue(target.geturl(),scope,credentials=credentials,backdrop=backdrop,tmdb=True,series_poster=series_poster,movie_poster=movie_poster) if target and raster and (verify or not direct or modern or durable) else ''
-        ref=ticket or direct
+        ticket=cache.issue(target.geturl(),scope,credentials=credentials,backdrop=backdrop,tmdb=True,series_poster=series_poster,movie_poster=movie_poster,premium=premium) if target and raster and (premium or verify or not direct or modern or durable) else ''
+        ref=ticket if premium else ticket or direct
         if not ref:
             incomplete=True
             continue
@@ -1068,8 +1087,8 @@ def select_playlist_art(cache,candidates,scope,*,credentials=(),backdrop=False,v
         grant=cache.grant(ticket.removeprefix(PREFIX))
         status=cache.render_status(grant,priority=priority)[0] if grant else 503
         if status==200:
-            return ((direct if direct and not modern and not durable else ticket) or ticket),'playlist'
-        if status not in (404,502):
+            return ((direct if direct and not premium and not modern and not durable else ticket) or ticket),'playlist'
+        if status not in (404,502,422):
             incomplete=True
             pending=pending or ref
     return (pending,'pending') if incomplete else ('','none')
