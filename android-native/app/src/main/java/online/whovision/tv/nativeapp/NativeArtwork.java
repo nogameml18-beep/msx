@@ -27,7 +27,8 @@ import java.util.regex.Pattern;
 final class NativeArtwork {
     private NativeArtwork() {}
 
-    enum Role { POSTER, BACKDROP, LOGO }
+    enum Role { POSTER, BACKDROP, FEATURE, LOGO }
+    static boolean wide(Role role){return role==Role.BACKDROP||role==Role.FEATURE;}
 
     // Same placeholder filenames the server rejects in
     // playlist_candidates(), plus the common CDN variants.
@@ -116,6 +117,30 @@ final class NativeArtwork {
         return out;
     }
 
+    /** Large features use the known high-resolution TMDB rendition of
+     * the same server-proven field before an opaque thumbnail. Other
+     * origins retain list precedence; portrait fallback remains last. */
+    static List<String> featureChain(Map<String,String> fields){
+        List<String> out=new ArrayList<>();
+        if(fields==null)return out;
+        if(!"none".equals(fields.get("backdrop_source"))){
+            for(String key:new String[]{"backdrop_url","backdrop","tmdb_backdrop","snapshot_backdrop"}){
+                String value=fields.get(key);
+                if(value!=null&&value.startsWith("https://image.tmdb.org/t/p/"))add(out,value);
+            }
+            for(String key:new String[]{"backdrop_thumb","backdrop_url","backdrop","snapshot_backdrop","tmdb_backdrop"})add(out,fields.get(key));
+        }
+        if(!"none".equals(fields.get("poster_source"))){
+            for(String key:new String[]{"poster_url","poster","tmdb_poster"}){
+                String value=fields.get(key);
+                if(value!=null&&value.startsWith("https://image.tmdb.org/t/p/"))add(out,value);
+            }
+            for(String key:new String[]{"thumb","poster_url","poster","tmdb_poster"})add(out,fields.get(key));
+        }
+        return out;
+    }
+    static boolean featureLandscape(int w,int h){return w>=640&&h>=360&&w>=h*1.25;}
+    static boolean featurePortrait(int w,int h){return w>=320&&h>=480&&w<=h*1.08;}
     /** Live channel logo chain: logo first, never a VOD poster verdict. */
     static List<String> logoChain(Map<String, String> fields) {
         List<String> out = new ArrayList<>();
@@ -156,6 +181,8 @@ final class NativeArtwork {
                 // as a displaced band; near-square real covers pass
                 // (same 1.08 ratio the server uses for movie posters).
                 return width >= 64 && height >= 96 && width <= height * 1.08;
+            case FEATURE:
+                return featureLandscape(width,height)||featurePortrait(width,height);
             case BACKDROP:
                 return width >= 240 && height >= 135
                     || width >= 160 && height >= 240; // portrait poster fallback
@@ -191,6 +218,7 @@ final class NativeArtwork {
      *  and janked low-RAM TVs), and a poster never needs hero pixels. */
     static int[] decodeTarget(Role role, boolean lowRam) {
         switch (role) {
+            case FEATURE:
             case BACKDROP: return lowRam ? new int[]{960, 540} : new int[]{1280, 720};
             case LOGO: return lowRam ? new int[]{320, 180} : new int[]{480, 270};
             default: return lowRam ? new int[]{384, 576} : new int[]{500, 750};

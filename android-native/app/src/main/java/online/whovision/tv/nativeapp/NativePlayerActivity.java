@@ -2951,6 +2951,7 @@ public final class NativePlayerActivity extends Activity {
     private void beginLiveSource(String url,String output,boolean first){
         qualitySwitch=null;
         liveTerminalDetail="";liveRejected=false;liveRetryNotBefore=0;setResult(Activity.RESULT_CANCELED);
+        if(liveHolder!=null){liveHolder.suppressPreview=false;liveHolder.previewRetryNotBefore=0;}
         boolean xtream=liveHolder!=null&&"xtream".equals(liveHolder.session.mode);
         String hint=fixtureMedia==null?NativeRecoveryPolicy.detectFormat(url,sourceHint()):"auto";
         recovery=new NativeRecoveryPolicy(true,xtream,fixtureMedia==null,fixtureMedia==null,recoveryEngine(),output,hint);
@@ -3049,8 +3050,11 @@ public final class NativePlayerActivity extends Activity {
         liveTerminalDetail=detail;liveRejected=status==401||status==403||status==406||status==409;
         if(status==429||delay>0)liveRetryNotBefore=SystemClock.elapsedRealtime()+(delay>0?delay:30000L);
         if(liveHolder!=null){authorizedUrl.remove(liveHolder.index);authorizedAt.remove(liveHolder.index);}
-        if(status==409||liveRejected||liveRetryNotBefore>SystemClock.elapsedRealtime())setResult(Activity.RESULT_CANCELED,new Intent()
-            .putExtra("catalog_revision_changed",status==409).putExtra("live_suppress_preview",true).putExtra("live_retry_not_before",liveRetryNotBefore));
+        if(status==409||liveRejected||liveRetryNotBefore>SystemClock.elapsedRealtime()){
+            if(liveHolder!=null){liveHolder.suppressPreview=true;liveHolder.previewRetryNotBefore=liveRetryNotBefore;}
+            setResult(Activity.RESULT_CANCELED,new Intent()
+                .putExtra("catalog_revision_changed",status==409).putExtra("live_suppress_preview",true).putExtra("live_retry_not_before",liveRetryNotBefore));
+        }
         recovering=false;failed=true;if(loadingChip!=null)loadingChip.setVisibility(View.GONE);
         if(playerPresence!=null)playerPresence.stop();
         if(alternate!=null)closeAlternate(()->{});if(player!=null){player.pause();player.stop();player.clearMediaItems();}
@@ -3537,7 +3541,7 @@ public final class NativePlayerActivity extends Activity {
         handler.removeCallbacksAndMessages(null);
         release();
         if(playerPresence!=null){playerPresence.close();playerPresence=null;}
-        if(liveHolder!=null)NativeLiveSession.clear(liveHolder);
+        if(liveHolder!=null){if(!isFinishing())liveHolder.onReleased=null;NativeLiveSession.clear(liveHolder);}
         liveHolder=null;
         if(guideTask!=null)guideTask.cancel(true);guideWork.shutdownNow();variantDiscovery.shutdownNow();if(guideImages!=null)guideImages.close();io.shutdownNow();
         progressReceiver = null;

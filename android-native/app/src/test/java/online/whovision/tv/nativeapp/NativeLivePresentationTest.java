@@ -33,4 +33,19 @@ public class NativeLivePresentationTest {
     assertTrue(NativeLivePresentation.circleDp(false)>=48);assertTrue(NativeLivePresentation.circleDp(true)>=48);
     assertTrue(NativeLivePresentation.cellDp(false)>NativeLivePresentation.circleDp(false));
  }
+ @Test public void releaseNotifiesOnlyTheExactCurrentOwnerOnce() throws Exception {
+    NativeApi api=new NativeApi((path,body,bearer)->{throw new AssertionError("no network");});
+    NativeApi.Session session=new NativeApi.Session("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",NativeApi.json("status","active","catalog_v3",true,"revision","fixture","catalog_mode","m3u","code","0123456789","expires",1900000000L));
+    org.json.JSONArray rows=new org.json.JSONArray().put(NativeApi.json("kind","live","seq",1));
+    NativeLiveSession.install(api,session,rows,0,"principal");
+    NativeLiveSession.Holder old=NativeLiveSession.get();old.activePlayer=true;
+    int[] calls={0};old.onReleased=()->calls[0]++;
+    NativeLiveSession.install(api,session,rows,0,"principal");
+    NativeLiveSession.Holder next=NativeLiveSession.get();next.activePlayer=true;
+    next.onReleased=()->{assertFalse(NativeLiveSession.presentationActive());calls[0]++;};
+    try{
+        NativeLiveSession.clear(old);assertTrue(NativeLiveSession.presentationActive());assertEquals(0,calls[0]);
+        NativeLiveSession.clear(next);NativeLiveSession.clear(next);assertEquals(1,calls[0]);
+    }finally{NativeLiveSession.clear(next);}
+ }
 }

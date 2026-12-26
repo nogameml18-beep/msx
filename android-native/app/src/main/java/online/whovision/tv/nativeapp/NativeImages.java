@@ -141,27 +141,48 @@ final class NativeImages {
     void showCandidates(ImageView image,java.util.List<String> candidates,NativeArtwork.Role role,Runnable loaded,Runnable failed,String stableIdentity){
         Scope scope=active;image.setImageDrawable(null);
         java.util.List<String> urls=new java.util.ArrayList<>();
-        if(candidates!=null)for(String c:candidates){String real=role==null?allowed(c):allowed(c,role==NativeArtwork.Role.BACKDROP);if(!real.isEmpty()&&!urls.contains(real))urls.add(real);}
+        if(candidates!=null)for(String c:candidates){String real=role==null?allowed(c):allowed(c,NativeArtwork.wide(role));if(!real.isEmpty()&&!urls.contains(real))urls.add(real);}
         String sourceIdentity=NativeArtwork.sourceIdentity(stableIdentity,urls);
         String stable=scope==null||sourceIdentity.isEmpty()?"":hash(NativeArtwork.identity(scope.hash,"item",sourceIdentity,String.valueOf(role)));
         String request=scope==null?"":hash(scope.hash+"|"+urls.toString()+"|"+role+"|"+stable+"|"+System.nanoTime());
         image.setTag(request);if(scope==null)return;
+        final boolean feature=role==NativeArtwork.Role.FEATURE;
         Bitmap known=stable.isEmpty()?null:ram.get(stable);
-        if(known!=null&&(role==null||NativeArtwork.acceptable(role,known.getWidth(),known.getHeight()))){image.setImageBitmap(known);if(loaded!=null)loaded.run();return;}
+        boolean previewPainted=false;
+        if(known!=null&&(role==null||NativeArtwork.acceptable(role,known.getWidth(),known.getHeight()))){
+            image.setImageBitmap(known);if(loaded!=null)loaded.run();
+            if(!feature||NativeArtwork.featureLandscape(known.getWidth(),known.getHeight())||urls.size()==1)return;
+            previewPainted=true;
+        }
+        boolean onlyFixtures=!urls.isEmpty();
         for(String src:urls){
+            if(!(BuildConfig.DEBUG&&testArtwork!=null&&src.contains("/wv_fixture_")))onlyFixtures=false;
             if(BuildConfig.DEBUG&&testArtwork!=null&&src.startsWith("https://image.tmdb.org/t/p/")&&src.contains("/wv_fixture_")){
-                Bitmap fixture=testArtwork.draw(src);if(fixture!=null){image.setImageBitmap(fixture);if(loaded!=null)loaded.run();return;}
+                Bitmap fixture=testArtwork.draw(src);if(fixture!=null&&(role==null||NativeArtwork.acceptable(role,fixture.getWidth(),fixture.getHeight()))){
+                    if(!feature||NativeArtwork.featureLandscape(fixture.getWidth(),fixture.getHeight())){image.setImageBitmap(fixture);if(loaded!=null)loaded.run();return;}
+                    if(!previewPainted){image.setImageBitmap(fixture);if(loaded!=null)loaded.run();previewPainted=true;}
+                }
             }
             known=ram.get(hash(scope.hash+"|"+src));
             if(known!=null&&scope==active&&(role==null||NativeArtwork.acceptable(role,known.getWidth(),known.getHeight()))){
-                if(!stable.isEmpty())ram.put(stable,known);image.setImageBitmap(known);if(loaded!=null)loaded.run();return;
+                if(!feature||NativeArtwork.featureLandscape(known.getWidth(),known.getHeight())){
+                    if(!stable.isEmpty())ram.put(stable,known);image.setImageBitmap(known);if(loaded!=null)loaded.run();return;
+                }
+                if(!previewPainted){image.setImageBitmap(known);if(loaded!=null)loaded.run();previewPainted=true;}
             }
         }
+        if(onlyFixtures){if(!previewPainted&&failed!=null)failed.run();return;}
+        final boolean initialPreview=previewPainted;
         WeakReference<ImageView> target=new WeakReference<>(image);
         Runnable job=()->{
             if(!validTarget(target,request,scope))return;
             Bitmap cached=stable.isEmpty()?null:readStable(stable,scope);
-            if(cached!=null&&(role==null||NativeArtwork.acceptable(role,cached.getWidth(),cached.getHeight()))){ram.put(stable,cached);deliver(target,request,scope,cached,loaded);return;}
+            boolean portraitPainted=initialPreview;
+            if(cached!=null&&(role==null||NativeArtwork.acceptable(role,cached.getWidth(),cached.getHeight()))){
+                ram.put(stable,cached);
+                if(!feature||NativeArtwork.featureLandscape(cached.getWidth(),cached.getHeight())){deliver(target,request,scope,cached,loaded);return;}
+                if(!portraitPainted){deliver(target,request,scope,cached,loaded);portraitPainted=true;}
+            }
             for(String src:urls){
                 if(!validTarget(target,request,scope))return;
                 String key=hash(scope.hash+"|"+src),failureKey=key+"|"+String.valueOf(role);
@@ -169,11 +190,16 @@ final class NativeImages {
                 Bitmap bitmap=ram.get(key);if(bitmap==null)bitmap=loadShared(key,src,scope);
                 if(bitmap==null||(role!=null&&!NativeArtwork.acceptable(role,bitmap.getWidth(),bitmap.getHeight()))){
                     if(scope==active)failures.markFailed(failureKey,System.currentTimeMillis());continue;}
-                synchronized(this){if(scope!=active)return;ram.put(key,bitmap);if(!stable.isEmpty())ram.put(stable,bitmap);}
+                synchronized(this){if(scope!=active)return;ram.put(key,bitmap);}
+                if(feature&&!NativeArtwork.featureLandscape(bitmap.getWidth(),bitmap.getHeight())){
+                    if(!portraitPainted){synchronized(this){if(scope!=active)return;if(!stable.isEmpty())ram.put(stable,bitmap);}deliver(target,request,scope,bitmap,loaded);portraitPainted=true;}
+                    continue; // Visible real portrait is good, but a real landscape can still upgrade this slot.
+                }
+                synchronized(this){if(scope!=active)return;if(!stable.isEmpty())ram.put(stable,bitmap);}
                 deliver(target,request,scope,bitmap,loaded);
                 return; // Source bytes already persisted under the scoped URL.
             }
-            if(failed!=null)deliver(target,request,scope,null,failed);
+            if(!portraitPainted&&failed!=null)deliver(target,request,scope,null,failed);
         };
         // GridView may bind a new child before attachment; only cancel on an
         // actual detach/rebind, not while constructing its first frame.
@@ -267,7 +293,7 @@ final class NativeImages {
                     if(scope!=active||target==null||target.candidates==null)return;
                     for(String candidate:target.candidates){
                         if(scope!=active||Thread.currentThread().isInterrupted())return;
-                        String src=allowed(candidate,target.role==NativeArtwork.Role.BACKDROP);if(src.isEmpty())continue;
+                        String src=allowed(candidate,NativeArtwork.wide(target.role));if(src.isEmpty())continue;
                         String key=hash(scope.hash+"|"+src),failureKey=key+"|"+String.valueOf(target.role);
                         if(failures.isFailed(failureKey,System.currentTimeMillis()))continue;
                         Bitmap bitmap=ram.get(key);

@@ -39,6 +39,8 @@ final class NativeLiveSession {
         int index;
         volatile boolean revoked,activePlayer;
         NativeEmbeddedLive.Handoff pendingPreview;
+        Runnable onReleased;
+        boolean suppressPreview;long previewRetryNotBefore;
         Holder(NativeApi api, NativeApi.Session session, JSONArray channels, int index,
                String profile) {
             this.api = api; this.session = session;
@@ -103,7 +105,10 @@ final class NativeLiveSession {
 
     static void clear(Holder expected) {
         if(expected!=null){expected.activePlayer=false;if(expected.pendingPreview!=null)expirePreview(expected,expected.pendingPreview);}
-        if (holder == expected) holder = null;
+        if (holder == expected) {
+            holder = null;
+            if(expected!=null){Runnable callback=expected.onReleased;expected.onReleased=null;if(callback!=null)callback.run();}
+        }
     }
 
     // ---- H2: relógio + data da cápsula do OSD (pt-BR) ----

@@ -67,7 +67,7 @@ public final class NativeUiSmokeTest {
         ui=UiDevice.getInstance(instrumentation);
         new NativeTokenStore(target).clear();
         NativeImages.installTestArtwork(url->{
-            boolean wide=url.contains("wide");int w=wide?480:200,h=wide?270:300;
+            boolean wide=url.contains("wide");int w=wide?960:480,h=wide?540:720;
             android.graphics.Bitmap bitmap=android.graphics.Bitmap.createBitmap(w,h,android.graphics.Bitmap.Config.ARGB_8888);
             android.graphics.Canvas canvas=new android.graphics.Canvas(bitmap);
             android.graphics.Paint brush=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
@@ -666,10 +666,17 @@ public final class NativeUiSmokeTest {
                 assertEquals("No duplicate preview grant in PiP",grants,liveGrants.get());assertEquals(opens,liveMediaOpens.get());screenshot("livepip");
             }else instrumentation.runOnMainSync(()->assertNull("Unsupported device has no PiP control",presentationControl(screen.getWindow().getDecorView(),"PiP")));
             instrumentation.runOnMainSync(screen::finish);
-            assertTrue("Catalogue restores preview only after fullscreen owner closes",awaitPresentation(15000,()->{
+            AtomicReference<String> restoreState=new AtomicReference<>("");
+            boolean restored=awaitPresentation(15000,()->{
                 androidx.media3.ui.PlayerView preview=presentationView(activity,"liveMiniPlayer");
-                return !NativeLiveSession.presentationActive()&&preview!=null&&preview.getPlayer()!=null&&preview.getPlayer()!=original.get()&&preview.getPlayer().isPlaying();
-            }));
+                java.lang.reflect.Field foreground=NativeMainActivity.class.getDeclaredField("foreground");foreground.setAccessible(true);
+                java.lang.reflect.Field selected=NativeMainActivity.class.getDeclaredField("livePreviewItem");selected.setAccessible(true);
+                java.lang.reflect.Field playing=NativeMainActivity.class.getDeclaredField("playing");playing.setAccessible(true);
+                androidx.media3.common.Player resumed=preview==null?null:preview.getPlayer();
+                restoreState.set("owner="+NativeLiveSession.presentationActive()+", foreground="+foreground.getBoolean(activity)+", selected="+(selected.get(activity)!=null)+", playing="+(playing.get(activity)!=null)+", preview="+(resumed==null?"null":resumed.getPlaybackState())+", grants="+liveGrants.get()+", opens="+liveMediaOpens.get());
+                return !NativeLiveSession.presentationActive()&&resumed!=null&&resumed!=original.get()&&resumed.isPlaying();
+            });
+            assertTrue("Catalogue restores preview only after fullscreen owner closes: "+restoreState.get(),restored);
         }finally{instrumentation.removeMonitor(monitor);if(fullscreen!=null){final NativePlayerActivity closing=fullscreen;instrumentation.runOnMainSync(()->{if(!closing.isFinishing())closing.finish();});}}
     }
     @Test public void reopenedActivityRecoversWithDurableInstallationProof() {
