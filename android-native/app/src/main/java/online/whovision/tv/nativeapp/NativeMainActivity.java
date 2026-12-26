@@ -4336,6 +4336,7 @@ public final class NativeMainActivity extends Activity {
         int index=-1;if(live)for(int n=0;n<data.length();n++)if(data.optJSONObject(n)==item){index=n;break;}
         NativeLiveSession.install(api,s,index>=0?data:new JSONArray().put(item),Math.max(0,index),pid,live?categories:new JSONArray(),live?category:"",live?categoryKey:"",live?categoryName:"Todos");
         final NativeLiveSession.Holder holder=NativeLiveSession.get();
+        if(!live&&holder!=null)holder.vodGrant=grant;
         if(transfer!=null){NativeLiveSession.offerPreview(holder,transfer);main.postDelayed(()->NativeLiveSession.expirePreview(holder,transfer),15000);}
         long resume=0;try{if(profiles!=null&&!live)resume=resumeHistory.resume(s,pid,profiles,item);}catch(Exception ignored){}
         i.putExtra("resume_ms",resume);playing=item;playingSession=s;playingProfile=pid;lastPlaybackSequence=0;

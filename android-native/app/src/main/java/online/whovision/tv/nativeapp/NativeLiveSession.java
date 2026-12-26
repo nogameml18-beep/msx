@@ -39,6 +39,7 @@ final class NativeLiveSession {
         int index;
         volatile boolean revoked,activePlayer;
         NativeEmbeddedLive.Handoff pendingPreview;
+        NativeApi.LiveGrant vodGrant; // process-local, scoped to current authorized item; never persisted
         Runnable onReleased;
         boolean suppressPreview;long previewRetryNotBefore;
         Holder(NativeApi api, NativeApi.Session session, JSONArray channels, int index,

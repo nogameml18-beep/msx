@@ -129,11 +129,16 @@ public final class NativePlayerActivity extends Activity {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private FrameLayout stage;private GestureDetector playerGestures;
     private PlayerView view;
+    private final NativeSubtitleDataSource.Store authorizedSubtitles=new NativeSubtitleDataSource.Store();
     private LinearLayout playerHeader,errorCard,osdBar,guidePanel,loadingChip;
     private View panelScrim,audioBox,subtitleBox,combinedTracksBox,previousBox,qualityBox;
     private static final int TRACKS_COMBINED=-100, TRACKS_VARIANT_CONFIRM=-102, TRACKS_QUALITY=-103, TRACKS_LIVE_ZOOM=-104;
     private FrameLayout trackPanel;
     private Tracks trackPanelSnapshot;
+    private androidx.media3.common.TrackSelectionParameters trackParamsSnapshot;
+    private AudioSubtitleDialog audioSubtitleDialog;
+    private Button trackCloseButton;
+    private boolean trackInitialFocusPending;
     private MediaItem trackPanelMedia;
     private int trackPanelState,trackPanelGeneration,trackGestureEpoch;
     private boolean trackTouchSettling,trackRefreshDeferred;
@@ -238,6 +243,7 @@ public final class NativePlayerActivity extends Activity {
         final DefaultTrackSelector.Parameters oldTracks;
         final boolean oldWasPlayable;
         String candidateUrl,rollbackUrl;
+        NativeApi.LiveGrant candidateGrant,rollbackGrant;
         VariantChange(NativeLiveSession.Holder h,JSONObject p,JSONObject c,NativeVodVariantSwitch t,DefaultTrackSelector.Parameters tracks,boolean playable){
             holder=h;previous=p;candidate=c;tx=t;oldTracks=tracks;oldWasPlayable=playable;
         }
@@ -1464,8 +1470,8 @@ public final class NativePlayerActivity extends Activity {
             Toast.LENGTH_SHORT).show();
         io.submit(()->{
             try{
-                String url=holder.api.authorize(holder.session,item);
-                handler.post(()->applySwitch(holder,previous,item,url,generation));
+                NativeApi.LiveGrant grant=holder.api.authorizeInitial(holder.session,item,"auto");
+                handler.post(()->applySwitch(holder,previous,item,grant,generation));
             }catch(Exception e){
                 handler.post(()->{
                     if(generation!=episodeGeneration||isFinishing()||liveHolder!=holder)return;
@@ -1478,7 +1484,8 @@ public final class NativePlayerActivity extends Activity {
         });
     }
     private void applySwitch(NativeLiveSession.Holder holder,JSONObject previous,JSONObject item,
-                             String url,int generation){
+                             NativeApi.LiveGrant grant,int generation){
+        String url=grant.url;
         if(generation!=episodeGeneration||isFinishing()||player==null
                 ||liveHolder!=holder)return;
         if(holder.revoked||holder.current()!=previous||!NativeMediaPolicy.https(url)){
@@ -1503,7 +1510,7 @@ public final class NativePlayerActivity extends Activity {
         vodRetryUsed=false;vodReloading=false;vodRejected=false;vodRetryNotBefore=0;vodTerminalDetail="";vodTerminalHttp=0;
         saved=0;failed=false;openingStarted=SystemClock.elapsedRealtime();openingShown=false;marathonHandled=false;telemetry.reset(openingStarted,"ExoPlayer","VOD");
         if(errorCard!=null)errorCard.setVisibility(View.GONE);
-        cacheAuthorized(holder.index,url);
+        cacheAuthorized(holder.index,url);holder.vodGrant=grant;
         hasSwitchedVod=true;
         getIntent().putExtra("url",url).putExtra("title",item.optString("name","Reprodução"));
         if(trackSelector!=null){
@@ -1676,6 +1683,7 @@ public final class NativePlayerActivity extends Activity {
         if(alternatives==0)inlineVariantRows.addView(label("Nenhuma outra fonte autorizada foi encontrada nesta lista.",tv?15:13,0xffcfcae5,false));
     }
     private void registerTrackButton(Button button){
+        if(button.getId()==View.NO_ID)button.setId(View.generateViewId());
         enableTrackRowFocus(button);
         button.setOnFocusChangeListener((v,focused)->{if(focused)v.post(()->{if(trackPanel!=null&&v.hasFocus())revealTrackRow(v);});});
     }
@@ -1689,6 +1697,7 @@ public final class NativePlayerActivity extends Activity {
         drawInlineVariantRows(lookup);
         int insert=Math.max(0,trackFocusRows.size()-1);
         for(Button button:inlineVariantButtons){registerTrackButton(button);trackFocusRows.add(insert++,button);}
+        if(audioSubtitleDialog!=null)refreshTrackFocusLinks();
         // Do not rebuild the entire modal or move focus away from a real audio/subtitle choice.
         if(focusInSection){
             Button restore=null;
@@ -1745,13 +1754,14 @@ public final class NativePlayerActivity extends Activity {
         Toast.makeText(this,"Preparando versão…",Toast.LENGTH_SHORT).show();
         io.submit(()->{
             try{
-                String url=holder.api.authorizeFreshVod(holder.session,candidate);
+                NativeApi.LiveGrant grant=holder.api.authorizeFreshVodGrant(holder.session,candidate);
+                String url=grant.url;
                 handler.post(()->{
                     if(!variantCurrent(change)||change.tx.phase()!=NativeVodVariantSwitch.Phase.AUTHORIZING)return;
                     if(!NativeMediaPolicy.https(url)){failVodVariant(change,403);return;}
                     publishProgress();
                     if(!change.tx.authorized(change.tx.ticket,change.tx.target,variantCheckpoint()))return;
-                    progressSwitching=true;episodeGeneration++;change.candidateUrl=url;
+                    progressSwitching=true;episodeGeneration++;change.candidateUrl=url;change.candidateGrant=grant;
                     if(errorCard!=null)errorCard.setVisibility(View.GONE);
                     prepareVodVariant(change,false);
                 });
@@ -1777,7 +1787,7 @@ public final class NativePlayerActivity extends Activity {
         }
         telemetry.reset(SystemClock.elapsedRealtime(),"ExoPlayer","VOD");
         String id=change.mediaId();
-        player.setMediaItem(vodMediaItem(url,row,null).buildUpon().setMediaId(id).build(),change.tx.position());
+        player.setMediaItem(vodMediaItem(url,row,null,rollback?change.rollbackGrant:change.candidateGrant).buildUpon().setMediaId(id).build(),change.tx.position());
         player.setPlaybackSpeed(change.tx.checkpoint().speed);
         player.prepare();
         handler.postDelayed(()->{
@@ -1814,7 +1824,7 @@ public final class NativePlayerActivity extends Activity {
         }
         String url=rollback?change.rollbackUrl:change.candidateUrl;
         JSONObject row=rollback?change.previous:change.candidate;
-        cacheAuthorized(change.holder.index,url);
+        cacheAuthorized(change.holder.index,url);change.holder.vodGrant=rollback?change.rollbackGrant:change.candidateGrant;
         getIntent().putExtra("url",url).putExtra("title",row.optString("name",getIntent().getStringExtra("title")));
         hasSwitchedVod=true;
         if(!rollback){episodesCache=null;episodesRequest++;episodesLoading=false;episodesFailed=false;selectedSeason=-2;}
@@ -1864,10 +1874,11 @@ public final class NativePlayerActivity extends Activity {
         player.stop();
         io.submit(()->{
             try{
-                String url=change.holder.api.authorizeFreshVod(change.holder.session,change.previous);
+                NativeApi.LiveGrant grant=change.holder.api.authorizeFreshVodGrant(change.holder.session,change.previous);
+                String url=grant.url;
                 handler.post(()->{
                     if(!variantCurrent(change)||!change.tx.rollbackAuthorized(change.tx.ticket,change.tx.old))return;
-                    change.rollbackUrl=url;prepareVodVariant(change,true);
+                    change.rollbackUrl=url;change.rollbackGrant=grant;prepareVodVariant(change,true);
                 });
             }catch(Exception e){handler.post(()->{if(variantCurrent(change))failVodVariant(change,httpStatus(e));});}
         });
@@ -2266,13 +2277,13 @@ public final class NativePlayerActivity extends Activity {
         Toast.makeText(this,"Recarregando transmissão…",Toast.LENGTH_SHORT).show();
         io.submit(()->{
             try{
-                NativeApi.LiveGrant grant=live?holder.api.authorizeInitial(holder.session,source,liveOutput):new NativeApi.LiveGrant(holder.api.authorizeFreshVod(holder.session,source),"auto",false);String url=grant.url;
+                NativeApi.LiveGrant grant=live?holder.api.authorizeInitial(holder.session,source,liveOutput):holder.api.authorizeFreshVodGrant(holder.session,source);String url=grant.url;
                 handler.post(()->{
                     if(isFinishing()||player==null||liveHolder!=holder||holder.index!=index||holder.revoked||reloadMark!=zapGeneration||episodeMark!=episodeGeneration||(!live&&holder.current()!=item))return;
                     vodReloading=false;liveOutput=grant.output;if(grant.originalFallback)Toast.makeText(this,"Usando o formato original deste canal.",Toast.LENGTH_SHORT).show();
                     cacheAuthorized(index,url);
                     if(live)beginLiveSource(url,liveOutput,false);
-                    else{telemetry.reset(SystemClock.elapsedRealtime(),"ExoPlayer","VOD");player.setMediaItem(vodMediaItem(url,source,null));if(position>0)player.seekTo(position);player.prepare();player.setPlayWhenReady(foreground&&requestedPlay);variantRestoreOnResume=false;}
+                    else{holder.vodGrant=grant;telemetry.reset(SystemClock.elapsedRealtime(),"ExoPlayer","VOD");player.setMediaItem(vodMediaItem(url,source,null));if(position>0)player.seekTo(position);player.prepare();player.setPlayWhenReady(foreground&&requestedPlay);variantRestoreOnResume=false;}
                     showOsd();refreshProgram();
                 });
             }catch(Exception e){
@@ -2602,6 +2613,87 @@ public final class NativePlayerActivity extends Activity {
         // No premature success: reopening uses onTracksChanged / the real
         // selected tracks even if a decoder or a source subsequently fails.
     }
+    private void chooseNativeVodTrack(ExoPlayer source,DefaultTrackSelector selector,MediaItem item,int generation,
+                                      int type,MediaTrackHelper.Choice choice,boolean off){
+        if(live||!trackSourceUnchanged(source,selector,item,generation)||variantPending()||episodeSwitchPending||vodReloading){
+            Toast.makeText(this,"A reprodução mudou. Abra as faixas novamente.",Toast.LENGTH_SHORT).show();return;
+        }
+        String mode=off?"off":choice==null?(type==C.TRACK_TYPE_TEXT?"auto":""):
+            NativeTrackLabels.preferenceLanguage(choice.getKey().getFormat().language);
+        String language=type==C.TRACK_TYPE_AUDIO?mode:NativeVodMenu.subtitleLanguage(mode,Locale.getDefault().toLanguageTag());
+        DefaultTrackSelector.Parameters.Builder params=selector.buildUponParameters();
+        if(!TrackSelectionManager.configure(params,source.getCurrentTracks(),type,choice,off,language.isEmpty()?null:language)){
+            Toast.makeText(this,"Esta faixa não está mais disponível.",Toast.LENGTH_SHORT).show();return;
+        }
+        if(type==C.TRACK_TYPE_AUDIO)preferences.rememberVodAudioLanguage(mode);
+        else preferences.rememberVodSubtitleMode(mode);
+        selector.setParameters(params);
+        // Model the actual player parameters and renderer-selected tracks, not the clicked row.
+        refreshOpenTrackPanel();
+    }
+    private List<AudioSubtitleDialog.Row> nativeVodRows(int type,ExoPlayer source,DefaultTrackSelector selector,MediaItem item,int generation){
+        List<AudioSubtitleDialog.Row> rows=new ArrayList<>();
+        if(source==null||selector==null)return rows;
+        final boolean audio=type==C.TRACK_TYPE_AUDIO;
+        Tracks tracks=source.getCurrentTracks();
+        androidx.media3.common.TrackSelectionParameters parameters=source.getTrackSelectionParameters();
+        List<MediaTrackHelper.Choice> choices=MediaTrackHelper.choices(tracks,type);
+        boolean anySelected=false,anySupported=false;int supported=0;
+        for(MediaTrackHelper.Choice choice:choices){anySelected|=choice.getSelected();anySupported|=choice.getSupported();if(choice.getSupported())supported++;}
+        boolean override=false;
+        for(TrackSelectionOverride o:parameters.overrides.values())if(o.getType()==type){override=true;break;}
+        if(audio&&supported>1)rows.add(new AudioSubtitleDialog.Row("audio-auto","Automático",!override&&!anySelected,true,
+            ()->chooseNativeVodTrack(source,selector,item,generation,type,null,false)));
+        if(!audio){
+            // Even without selectable text, an explicit Off is an actual and durable player setting.
+            boolean disabled=TrackSelectionManager.disabled(parameters,tracks);
+            rows.add(new AudioSubtitleDialog.Row("text-off","Desligadas",disabled,true,
+                ()->chooseNativeVodTrack(source,selector,item,generation,type,null,true)));
+            if(anySupported)rows.add(new AudioSubtitleDialog.Row("text-auto","Automáticas",
+                !override&&!disabled&&!anySelected&&"auto".equals(preferences.vodSubtitleMode()),true,
+                ()->chooseNativeVodTrack(source,selector,item,generation,type,null,false)));
+        }
+        for(MediaTrackHelper.Choice choice:choices){
+            String title=choice.getTitle()+(choice.getSupported()?"":" · Incompatível");
+            rows.add(new AudioSubtitleDialog.Row(choice.getKey(),title,choice.getSelected(),choice.getSupported(),
+                ()->chooseNativeVodTrack(source,selector,item,generation,type,choice,false)));
+        }
+        return rows;
+    }
+    private String nativeVodTrackHint(ExoPlayer source,int type){
+        boolean audio=type==C.TRACK_TYPE_AUDIO;
+        if(source==null||source.getPlaybackState()==Player.STATE_IDLE||
+            source.getPlaybackState()==Player.STATE_BUFFERING&&source.getCurrentTracks().isEmpty())return "Identificando…";
+        List<MediaTrackHelper.Choice> choices=MediaTrackHelper.choices(source.getCurrentTracks(),type);
+        int supported=0;for(MediaTrackHelper.Choice choice:choices)if(choice.getSupported())supported++;
+        if(audio)return supported==1?"Apenas 1 faixa de áudio disponível":supported==0?
+            (choices.isEmpty()?"Indisponível":"Sem faixa compatível"):"";
+        if(supported>0)return "";
+        if(!choices.isEmpty())return "Sem faixa compatível";
+        JSONObject current=liveHolder==null?null:liveHolder.current();
+        return current!=null&&"legendado".equals(current.optString("variant_subtitles"))?
+            "Legenda possivelmente incorporada":"Sem legendas selecionáveis";
+    }
+    private void renderNativeVodTrackRows(ExoPlayer source,DefaultTrackSelector selector,MediaItem item,int generation){
+        if(audioSubtitleDialog==null)return;
+        audioSubtitleDialog.update(nativeVodRows(C.TRACK_TYPE_AUDIO,source,selector,item,generation),
+            nativeVodRows(C.TRACK_TYPE_TEXT,source,selector,item,generation),
+            nativeVodTrackHint(source,C.TRACK_TYPE_AUDIO),nativeVodTrackHint(source,C.TRACK_TYPE_TEXT));
+    }
+    private void refreshTrackFocusLinks(){
+        if(audioSubtitleDialog==null||trackCloseButton==null)return;
+        Button after=inlineVariantButtons.isEmpty()?trackCloseButton:inlineVariantButtons.get(0);
+        audioSubtitleDialog.linkFocus(after);
+    }
+    private void onNativeTrackRowsChanged(){
+        if(audioSubtitleDialog==null||trackPanel==null||!audioSubtitleDialog.getView().isAttachedToWindow())return;
+        if(trackTouchSettling){handler.postDelayed(this::onNativeTrackRowsChanged,50);return;}
+        trackFocusRows.clear();collectTrackButtons(trackPanel);refreshTrackFocusLinks();
+        if(trackInitialFocusPending){
+            Button preferred=audioSubtitleDialog.preferredButton();
+            if(preferred!=null){trackInitialFocusPending=false;preferred.setFocusableInTouchMode(true);preferred.requestFocus();revealTrackRow(preferred);}
+        }
+    }
     View trackDialogDecorForTest(){
         return trackPanel;
     }
@@ -2618,6 +2710,7 @@ public final class NativePlayerActivity extends Activity {
         final MediaItem item=source==null?null:source.getCurrentMediaItem();
         final int generation=episodeGeneration;
         trackPanelSnapshot=source==null?null:source.getCurrentTracks();
+        trackParamsSnapshot=source==null?null:source.getTrackSelectionParameters();
         trackPanelMedia=item;trackPanelGeneration=generation;trackPanelState=source==null?Player.STATE_IDLE:source.getPlaybackState();
         LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(dp(18),dp(16),dp(18),dp(14));panel.setBackground(shape(0xff181320,18,0xff503c69));
@@ -2626,7 +2719,12 @@ public final class NativePlayerActivity extends Activity {
         LinearLayout rows=new LinearLayout(this);rows.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(rows);panel.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         Button preferred;
-        if(combined){
+        if(combined&&!live){
+            audioSubtitleDialog=new AudioSubtitleDialog(this,tv,this::onNativeTrackRowsChanged);
+            rows.addView(audioSubtitleDialog.getView(),new LinearLayout.LayoutParams(-1,-2));
+            renderNativeVodTrackRows(source,selector,item,generation);
+            trackInitialFocusPending=true;preferred=null;
+        }else if(combined){
             LinearLayout columns=new LinearLayout(this);columns.setOrientation(LinearLayout.HORIZONTAL);
             LinearLayout audioRows=new LinearLayout(this),textRows=new LinearLayout(this);
             audioRows.setOrientation(LinearLayout.VERTICAL);textRows.setOrientation(LinearLayout.VERTICAL);
@@ -2643,6 +2741,7 @@ public final class NativePlayerActivity extends Activity {
             startInlineVariantLookup();drawInlineVariantRows(inlineVariantLookup);
         }
         Button close=inlineVariantButton("Concluir","Voltar",false,()->closeTrackPanel(true));
+        trackCloseButton=close;if(close.getId()==View.NO_ID)close.setId(View.generateViewId());
         LinearLayout.LayoutParams closeParams=new LinearLayout.LayoutParams(dp(tv?150:120),dp(tv?44:38));closeParams.gravity=Gravity.END;
         panel.addView(close,closeParams);
         trackFocusRows.clear();collectTrackButtons(rows);
@@ -2673,7 +2772,7 @@ public final class NativePlayerActivity extends Activity {
                 FrameLayout.LayoutParams lp=(FrameLayout.LayoutParams)panel.getLayoutParams();
                 int maxW=Math.max(1,View.MeasureSpec.getSize(w)-dp(24));
                 lp.width=Math.min(dp(combined?660:460),maxW);
-                int rowCount=trackFocusRows.size()-1;
+                int rowCount=audioSubtitleDialog!=null?audioSubtitleDialog.getRowCount()+inlineVariantButtons.size():trackFocusRows.size()-1;
                 int visibleRows=combined?Math.max(3,Math.min(6,(rowCount+1)/2+1)):Math.max(2,Math.min(7,rowCount));
                 lp.height=Math.min(dp(100+visibleRows*52),Math.max(1,View.MeasureSpec.getSize(h)-dp(16)));
                 super.onMeasure(w,h);
@@ -2696,8 +2795,8 @@ public final class NativePlayerActivity extends Activity {
         initial.requestFocus();
         overlay.post(()->{
             if(trackPanel==overlay){
-                initial.requestFocus();
-                revealTrackRow(initial);
+                if(audioSubtitleDialog!=null)onNativeTrackRowsChanged();
+                if(audioSubtitleDialog==null||trackInitialFocusPending){initial.requestFocus();revealTrackRow(initial);}
             }
         });
     }
@@ -2741,6 +2840,7 @@ public final class NativePlayerActivity extends Activity {
         if(player==null)return trackPanelSnapshot!=null;
         Tracks actual=player.getCurrentTracks();
         return !java.util.Objects.equals(trackPanelSnapshot,actual)
+            ||!java.util.Objects.equals(trackParamsSnapshot,player.getTrackSelectionParameters())
             ||!java.util.Objects.equals(trackPanelMedia,player.getCurrentMediaItem())
             ||episodeGeneration!=trackPanelGeneration
             ||(actual.isEmpty()&&player.getPlaybackState()!=trackPanelState);
@@ -2756,6 +2856,11 @@ public final class NativePlayerActivity extends Activity {
             // detach that button until the gesture's posted click settles.
             if(trackPanel!=open||isFinishing()||!trackPanelChanged())return;
             if(trackTouchSettling){trackRefreshDeferred=true;return;}
+            if(audioSubtitleDialog!=null&&player!=null&&trackSelector!=null&&
+                    episodeGeneration==trackPanelGeneration&&java.util.Objects.equals(trackPanelMedia,player.getCurrentMediaItem())){
+                trackPanelSnapshot=player.getCurrentTracks();trackParamsSnapshot=player.getTrackSelectionParameters();trackPanelState=player.getPlaybackState();
+                renderNativeVodTrackRows(player,trackSelector,trackPanelMedia,trackPanelGeneration);return;
+            }
             View focused=getCurrentFocus();String wanted=focused==null?"":String.valueOf(focused.getContentDescription()).replace(" · selecionada","");
             closeTrackPanel(false);trackDialog(type);
             final FrameLayout replacement=trackPanel;
@@ -2769,7 +2874,8 @@ public final class NativePlayerActivity extends Activity {
         if(trackPanel==null)return;
         FrameLayout old=trackPanel;trackPanel=null;
         trackGestureEpoch++;trackTouchSettling=false;trackRefreshDeferred=false;trackInlineDeferred=null;
-        trackPanelSnapshot=null;trackPanelMedia=null;
+        trackPanelSnapshot=null;trackPanelMedia=null;trackParamsSnapshot=null;
+        audioSubtitleDialog=null;trackCloseButton=null;trackInitialFocusPending=false;
         inlineVariantRows=null;inlineVariantButtons.clear();
         if(stage!=null)stage.removeView(old);
         for(java.util.Map.Entry<View,Integer> entry:trackAccessibility.entrySet())
@@ -2923,10 +3029,18 @@ public final class NativePlayerActivity extends Activity {
         if(preferences.timing())Toast.makeText(this,String.format(Locale.forLanguageTag("pt-BR"),"Aberto em %.1f s",telemetry.openingMs()/1000d),Toast.LENGTH_SHORT).show();
     }
     private MediaItem vodMediaItem(String url,JSONObject source,String explicitMime){
+        NativeApi.LiveGrant grant=liveHolder!=null&&!liveHolder.revoked&&liveHolder.current()==source?liveHolder.vodGrant:null;
+        return vodMediaItem(url,source,explicitMime,grant);
+    }
+    private MediaItem vodMediaItem(String url,JSONObject source,String explicitMime,NativeApi.LiveGrant grant){
         String mime=NativeMediaPolicy.vodMime(url,explicitMime,source==null?null:source.optString("mime"),
             source==null?null:source.optString("container_extension"));
         MediaItem.Builder item=new MediaItem.Builder().setUri(Uri.parse(url));
         if(mime!=null)item.setMimeType(mime);
+        // Media3's default sidecar merging does not support multi-period DASH.
+        // Never guess period count; DASH manifest text tracks still work normally.
+        if(grant!=null&&url.equals(grant.url)&&(!"application/dash+xml".equals(mime)||grant.singlePeriodDash))
+            item.setSubtitleConfigurations(authorizedSubtitles.configurations(grant.subtitles));
         return item.build();
     }
     private MediaItem mediaItem(String url,String format){
@@ -3125,6 +3239,7 @@ public final class NativePlayerActivity extends Activity {
         DataSource.Factory source=fixtureMedia==null?checked:new DefaultDataSource.Factory(this);
         if(BuildConfig.DEBUG&&previewLiveTestSource!=null&&live)source=previewLiveTestSource;
         if(BuildConfig.DEBUG&&previewVodTestSource!=null&&!live)source=previewVodTestSource;
+        if(!live)source=authorizedSubtitles.wrap(source);
         player = transferred?handoff.player:new ExoPlayer.Builder(this,new androidx.media3.exoplayer.DefaultRenderersFactory(this).setEnableDecoderFallback(true)).setTrackSelector(selector)
             .setLoadControl(loadControl)
             .setMediaSourceFactory(new DefaultMediaSourceFactory(source))
@@ -3194,6 +3309,9 @@ public final class NativePlayerActivity extends Activity {
             @Override public void onIsPlayingChanged(boolean isPlaying){if(alternate==null)telemetry.state(SystemClock.elapsedRealtime(),player.getPlaybackState()==Player.STATE_BUFFERING&&player.getPlayWhenReady(),isPlaying);observePlayerPresence();}
             @Override public void onTracksChanged(Tracks tracks) {
                 refreshTrackButtons();refreshOpenTrackPanel();
+            }
+            @Override public void onTrackSelectionParametersChanged(androidx.media3.common.TrackSelectionParameters parameters){
+                if(audioSubtitleDialog!=null)refreshOpenTrackPanel();
             }
             @Override public void onVideoSizeChanged(VideoSize size) {
                 if(live)applyLiveZoom();
@@ -3327,6 +3445,7 @@ public final class NativePlayerActivity extends Activity {
             view.setPlayer(null);
             player.release();
             player = null;
+            authorizedSubtitles.clear();
         }
         progressSwitching=false;
     }
@@ -3414,6 +3533,19 @@ public final class NativePlayerActivity extends Activity {
             int count=trackFocusRows.size();
             if(count==0)return true;
             int current=trackFocusRows.indexOf(getCurrentFocus());
+            if(audioSubtitleDialog!=null&&audioSubtitleDialog.contains(getCurrentFocus())&&
+                (code==KeyEvent.KEYCODE_DPAD_LEFT||code==KeyEvent.KEYCODE_DPAD_RIGHT||code==KeyEvent.KEYCODE_DPAD_UP||code==KeyEvent.KEYCODE_DPAD_DOWN)){
+                if(down){View focused=getCurrentFocus();int id=code==KeyEvent.KEYCODE_DPAD_LEFT?focused.getNextFocusLeftId():
+                    code==KeyEvent.KEYCODE_DPAD_RIGHT?focused.getNextFocusRightId():code==KeyEvent.KEYCODE_DPAD_UP?focused.getNextFocusUpId():focused.getNextFocusDownId();
+                    View next=id==View.NO_ID?null:trackPanel.findViewById(id);
+                    if(next instanceof Button&&next.isEnabled()){next.setFocusableInTouchMode(true);next.requestFocus();revealTrackRow(next);}
+                }return true;
+            }
+            if(audioSubtitleDialog!=null&&code==KeyEvent.KEYCODE_DPAD_UP&&getCurrentFocus()!=null&&
+                (getCurrentFocus()==trackCloseButton||!inlineVariantButtons.isEmpty()&&getCurrentFocus()==inlineVariantButtons.get(0))){
+                if(down){int id=getCurrentFocus().getNextFocusUpId();View next=id==View.NO_ID?null:trackPanel.findViewById(id);
+                    if(next instanceof Button&&next.isEnabled()){next.setFocusableInTouchMode(true);next.requestFocus();revealTrackRow(next);return true;}}
+            }
             if(code==KeyEvent.KEYCODE_DPAD_LEFT||code==KeyEvent.KEYCODE_DPAD_RIGHT){
                 if(down&&getCurrentFocus()!=null){
                     View target=android.view.FocusFinder.getInstance().findNextFocus(trackPanel,getCurrentFocus(),code==KeyEvent.KEYCODE_DPAD_LEFT?View.FOCUS_LEFT:View.FOCUS_RIGHT);

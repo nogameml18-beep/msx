@@ -22,7 +22,7 @@ final class NativeMediaPolicy {
         if ("application/x-mpegurl".equals(type) || "application/vnd.apple.mpegurl".equals(type)
             || "audio/mpegurl".equals(type)) return "application/x-mpegURL";
         if ("video/mp2t".equals(type) || "video/mp4".equals(type)
-            || "video/webm".equals(type) || "video/x-matroska".equals(type)
+            || "application/dash+xml".equals(type) || "video/webm".equals(type) || "video/x-matroska".equals(type)
             || "video/x-msvideo".equals(type) || "video/quicktime".equals(type)) return type;
         return null;
     }
@@ -47,6 +47,7 @@ final class NativeMediaPolicy {
         if(raw==null)return null;
         switch(raw.trim().toLowerCase(Locale.US)){
             case "m3u8":case "hls":return "application/x-mpegURL";
+            case "mpd":case "dash":return "application/dash+xml";
             case "ts":case "mpegts":case "mp2t":return "video/mp2t";
             case "mp4":case "m4v":return "video/mp4";
             case "mkv":case "matroska":return "video/x-matroska";

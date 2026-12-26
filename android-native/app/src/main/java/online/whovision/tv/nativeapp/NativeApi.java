@@ -548,30 +548,38 @@ final class NativeApi {
         return "";
     }
     static final class LiveGrant {
-        final String url,output;final boolean originalFallback;
-        LiveGrant(String url,String output,boolean fallback){this.url=url;this.output=output;this.originalFallback=fallback;}
+        final String url,output;final boolean originalFallback,singlePeriodDash;
+        final java.util.List<NativeSubtitleSources.Prepared> subtitles;
+        LiveGrant(String url,String output,boolean fallback){this(url,output,fallback,java.util.Collections.emptyList(),false);}
+        LiveGrant(String url,String output,boolean fallback,java.util.List<NativeSubtitleSources.Prepared> subtitles,boolean singlePeriodDash){
+            this.url=url;this.output=output;this.originalFallback=fallback;
+            this.subtitles=java.util.Collections.unmodifiableList(new java.util.ArrayList<>(subtitles));
+            this.singlePeriodDash=singlePeriodDash;
+        }
     }
     LiveGrant authorizeInitial(Session s,JSONObject item,String preferred)throws Exception{
         boolean live="live".equals(item.optString("kind"));String output=live&&"xtream".equals(s.mode)?NativeRecoveryPolicy.normalize(preferred):"auto";
-        try{return new LiveGrant(authorize(s,item,output),output,false);}
+        try{return authorizeGrant(s,item,output,false);}
         catch(ApiError e){
             // A provider's unsupported output can fall back to the original format.
             // Never retry an administrative refusal, revision conflict or rate limit.
             if(!live||"auto".equals(output)||e.revisionConflict()||NativeRecoveryPolicy.denied(e.upstream)||!(e.status==400||e.status==404||e.status==415||e.status==422))throw e;
-            return new LiveGrant(authorize(s,item,"auto"),"auto",true);
+            return authorizeGrant(s,item,"auto",true);
         }
     }
     /** Re-resolve the exact previously authorized VOD raw reference. An expired
      * Xtream grant from a catalogue row is not a fresh grant. */
-    String authorizeFreshVod(Session s,JSONObject item)throws Exception {
+    String authorizeFreshVod(Session s,JSONObject item)throws Exception {return authorizeFreshVodGrant(s,item).url;}
+    LiveGrant authorizeFreshVodGrant(Session s,JSONObject item)throws Exception {
         if(item==null||(!"movie".equals(item.optString("kind"))&&!"episode".equals(item.optString("kind")))
                 ||vodRef(s,item).isEmpty())throw new IOException("Referência VOD inválida");
         JSONObject ref=new JSONObject(item.toString());
         ref.remove("token");ref.remove("item_token");
-        return authorize(s,ref,"auto");
+        return authorizeGrant(s,ref,"auto",false);
     }
     String authorize(Session s,JSONObject item)throws Exception {return authorize(s,item,"auto");}
-    String authorize(Session s,JSONObject item,String format)throws Exception {
+    String authorize(Session s,JSONObject item,String format)throws Exception {return authorizeGrant(s,item,format,false).url;}
+    private LiveGrant authorizeGrant(Session s,JSONObject item,String format,boolean fallback)throws Exception {
         String kind=item.optString("kind");if(item.optBoolean("adult")&&s.parentalFilter())throw new IOException("Conteúdo restrito");if(!kind.equals("movie")&&!kind.equals("live")&&!kind.equals("episode"))throw new IOException("Selecione um título reproduzível");
         JSONObject r;
         if(s.mode.equals("xtream")){
@@ -584,7 +592,12 @@ final class NativeApi {
             r=call(s,"xtream/play","item_token",grant,"category",item.optString("category"),"relay_hls",false,"tv_relay",false,"live_open",kind.equals("live"),"live_output",kind.equals("live")&&!"auto".equals(output)?output:null);
         }else{int seq=item.optInt("seq",-1);if(seq<0)throw new IOException("Título sem identificador");r=call(s,"catalog/play","seq",seq,"relay_hls",false,"tv_relay",false,"live_open",kind.equals("live"));}
         String url=r.optString("url");if(url.isEmpty())url=r.optString("hls_url");if(url.startsWith("/"))url=ORIGIN+url;
-        if(!NativeMediaPolicy.https(url))throw new IOException("Fonte segura HTTPS indisponível");return url;
+        if(!NativeMediaPolicy.https(url))throw new IOException("Fonte segura HTTPS indisponível");
+        // Optional tracks belong exclusively to the freshly authorized PLAY response.
+        boolean live="live".equals(kind);
+        String output=live&&"xtream".equals(s.mode)?NativeRecoveryPolicy.normalize(format):"auto";
+        boolean singlePeriodDash=!live&&r.optInt("dash_period_count",-1)==1;
+        return new LiveGrant(url,output,fallback,live?java.util.Collections.emptyList():NativeSubtitleSources.prepare(r),singlePeriodDash);
     }
     static JSONArray family(JSONArray rows){return family(rows,false);}
     static JSONArray family(JSONArray rows,boolean allowAdult){JSONArray result=new JSONArray();for(int i=0;i<rows.length();i++){JSONObject o=rows.optJSONObject(i);if(o!=null&&(allowAdult||!o.optBoolean("adult")))result.put(o);}return result;}
