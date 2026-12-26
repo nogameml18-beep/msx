@@ -99,7 +99,10 @@ public final class NativePlayerSmokeTest {
                 assertNull(findByDescription(screen.getWindow().getDecorView(),"Áudio"));
                 assertNull(findByDescription(screen.getWindow().getDecorView(),"Legendas"));
             });
-            assertTrue(ui.wait(androidx.test.uiautomator.Until.hasObject(androidx.test.uiautomator.By.textContains("Nenhuma faixa de legenda detectada")),5000));
+            assertTrue("Compact selector honestly reports absent selectable subtitles",
+                ui.wait(androidx.test.uiautomator.Until.hasObject(androidx.test.uiautomator.By.textContains("Sem legendas selecionáveis")),5000));
+            assertFalse("No obsolete manual source lookup",ui.hasObject(androidx.test.uiautomator.By.textContains("Consultar versões")));
+            instrumentation.runOnMainSync(()->assertNull("No invented text track",trackRow(screen.trackDialogDecorForTest(),"Legendas: Português")));
             ui.pressBack();
             // Capture only the synthetic geometric fixture and native controls.
             try(InputStream shell=new android.os.ParcelFileDescriptor.AutoCloseInputStream(instrumentation.getUiAutomation().executeShellCommand("screencap -p /data/local/tmp/wv-native-ui-player.png"))){

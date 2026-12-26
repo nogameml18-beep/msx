@@ -52,6 +52,29 @@ set +e
 ./android-tv/android/gradlew -p android-native --no-daemon --stacktrace -Pandroid.testInstrumentationRunnerArguments.wvExpectedShape="${WV_TEST_SHAPE:-phone}" "${extra[@]}" :app:connectedDebugAndroidTest
 result=$?
 set -e
+mkdir -p android-native/app/build/native-ui-screenshots
+missing=0
+# Capture the actual fixture screenshots before reinstallation: on the
+# emulator the package-manager churn can disconnect ADB after otherwise
+# successful instrumentation. A bounded wait only handles transient transport.
+timeout 15s adb wait-for-device || true
+for screen in "${screens[@]}"; do
+  destination="android-native/app/build/native-ui-screenshots/$screen.png"
+  rm -f "$destination"
+  if ! timeout 12s adb pull "/data/local/tmp/wv-native-ui-$screen.png" "$destination" >/dev/null 2>&1; then
+    timeout 10s adb wait-for-device || true
+    timeout 12s adb pull "/data/local/tmp/wv-native-ui-$screen.png" "$destination" >/dev/null 2>&1 || true
+  fi
+  if ! python3 -c 'import sys; assert open(sys.argv[1],"rb").read(8)==b"\x89PNG\r\n\x1a\n"' "$destination"; then
+    rm -f "$destination"
+    missing=$((missing+1))
+  fi
+  adb shell rm -f "/data/local/tmp/wv-native-ui-$screen.png" || true
+done
+if [[ "$result" -eq 0 && "$missing" -ne 0 ]]; then
+  echo "Native UI test passed, but $missing expected PNG captures are missing."
+  exit 3
+fi
 if [[ -n "${WV_LEGACY_PREVIEW_APK:-}" && "$result" -eq 0 ]]; then
   # Gradle may uninstall the app under test after instrumentation. Install the
   # byte-identical CI build again, then verify BOTH independently installed identities.
@@ -62,20 +85,6 @@ if [[ -n "${WV_LEGACY_PREVIEW_APK:-}" && "$result" -eq 0 ]]; then
   diff -u /tmp/wv-preview4-before /tmp/wv-preview4-after
   adb shell dumpsys package online.whovision.tv.nativepreview5 | grep 'versionCode=37'
   echo 'SIDE_BY_SIDE_APPROVED old=nativepreview4:31 new=nativepreview5:37'
-fi
-mkdir -p android-native/app/build/native-ui-screenshots
-missing=0
-for screen in "${screens[@]}"; do
-  destination="android-native/app/build/native-ui-screenshots/$screen.png"
-  if ! adb pull "/data/local/tmp/wv-native-ui-$screen.png" "$destination" >/dev/null 2>&1 || ! python3 -c 'import sys; assert open(sys.argv[1],"rb").read(8)==b"\x89PNG\r\n\x1a\n"' "$destination"; then
-    rm -f "$destination"
-    missing=$((missing+1))
-  fi
-  adb shell rm -f "/data/local/tmp/wv-native-ui-$screen.png" || true
-done
-if [[ "$result" -eq 0 && "$missing" -ne 0 ]]; then
-  echo "Native UI test passed, but $missing expected PNG captures are missing."
-  exit 3
 fi
 exit "$result"
 
