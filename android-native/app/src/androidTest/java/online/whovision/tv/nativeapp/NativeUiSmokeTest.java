@@ -618,6 +618,32 @@ public final class NativeUiSmokeTest {
             return target.performAccessibilityAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK,null);
         }));
     }
+    /** Exercise the actual Android Shell PiP dismissal, not Activity.finish()
+     * on the separately pinned task (which bypasses Shell's focus handback). */
+    private void dismissPinnedWindow(NativePlayerActivity screen)throws Exception{
+        if(remoteDevice()){
+            assertTrue("Open system PiP menu with remote",ui.pressKeyCode(android.view.KeyEvent.KEYCODE_WINDOW));
+        }else{
+            AtomicReference<android.graphics.Rect> bounds=new AtomicReference<>();
+            assertTrue("Actual pinned window bounds",awaitPresentation(5000,()->{
+                if(!screen.isInPictureInPictureMode())return false;
+                android.graphics.Rect b;
+                if(android.os.Build.VERSION.SDK_INT>=30)b=new android.graphics.Rect(screen.getWindowManager().getCurrentWindowMetrics().getBounds());
+                else{View decor=screen.getWindow().getDecorView();int[] at=new int[2];decor.getLocationOnScreen(at);b=new android.graphics.Rect(at[0],at[1],at[0]+decor.getWidth(),at[1]+decor.getHeight());}
+                int w=ui.getDisplayWidth(),h=ui.getDisplayHeight();
+                if(b.width()<=0||b.height()<=0||b.width()>=w||b.height()>=h||b.left<0||b.top<0||b.right>w||b.bottom>h)return false;
+                bounds.set(b);return true;
+            }));
+            android.graphics.Rect b=bounds.get();
+            assertTrue("Tap actual pinned window",ui.click(b.centerX(),b.centerY()));
+        }
+        UiObject2 close=ui.wait(Until.findObject(By.res("com.android.systemui","dismiss")),5000);
+        if(close==null)close=ui.wait(Until.findObject(By.pkg("com.android.systemui").descContains("Close")),2500);
+        if(close==null)close=ui.wait(Until.findObject(By.pkg("com.android.systemui").text("Close")),1500);
+        assertNotNull("Actual system PiP close control",close);
+        screenshot("livepipmenu");close.click();
+        assertTrue("Shell closes actual pinned Activity",awaitPresentation(10000,()->!screen.isInPictureInPictureMode()&&(screen.isFinishing()||screen.isDestroyed())));
+    }
     private void verifyLivePresentationHandoff()throws Exception{
         AtomicReference<androidx.media3.common.Player> original=new AtomicReference<>();AtomicReference<androidx.media3.common.MediaItem> item=new AtomicReference<>();
         assertTrue("Native catalogue preview renders synthetic source",awaitPresentation(18000,()->{
@@ -668,8 +694,11 @@ public final class NativeUiSmokeTest {
                 android.os.SystemClock.sleep(650);
                 assertTrue("PiP remains active after system transition",awaitPresentation(4000,()->screen.isInPictureInPictureMode()&&original.get().isPlaying()&&NativeLiveSession.presentationActive()));
                 assertEquals(grants,liveGrants.get());assertEquals(opens,liveMediaOpens.get());screenshot("livepip");
-            }else instrumentation.runOnMainSync(()->assertNull("Unsupported device has no PiP control",presentationControl(screen.getWindow().getDecorView(),"PiP")));
-            instrumentation.runOnMainSync(screen::finish);
+                dismissPinnedWindow(screen);
+            }else{
+                instrumentation.runOnMainSync(()->assertNull("Unsupported device has no PiP control",presentationControl(screen.getWindow().getDecorView(),"PiP")));
+                instrumentation.runOnMainSync(screen::finish);
+            }
             AtomicReference<String> restoreState=new AtomicReference<>("");
             boolean restored=awaitPresentation(15000,()->{
                 androidx.media3.ui.PlayerView preview=presentationView(activity,"liveMiniPlayer");
@@ -683,9 +712,10 @@ public final class NativeUiSmokeTest {
             assertTrue("Catalogue restores preview only after fullscreen owner closes: "+restoreState.get(),restored);
             // Decoder restoration alone does not certify a user-visible catalogue.
             // Wait for the actual Activity window to be focused after PiP/rotation.
-            assertTrue("Catalogue window regained focus",awaitPresentation(10000,()->activity.hasWindowFocus()&&!activity.isFinishing()&&activity.getWindow().getDecorView().isShown()));
-            ui.waitForIdle(2000);
+            boolean focusRestored=awaitPresentation(10000,()->activity.hasWindowFocus()&&!activity.isFinishing()&&activity.getWindow().getDecorView().isShown());
             screenshot("livereturn");
+            assertTrue("Catalogue window regained focus; active package="+ui.getCurrentPackageName(),focusRestored);
+            ui.waitForIdle(2000);
         }finally{instrumentation.removeMonitor(monitor);if(fullscreen!=null){final NativePlayerActivity closing=fullscreen;instrumentation.runOnMainSync(()->{if(!closing.isFinishing())closing.finish();});}}
     }
     @Test public void reopenedActivityRecoversWithDurableInstallationProof() {
