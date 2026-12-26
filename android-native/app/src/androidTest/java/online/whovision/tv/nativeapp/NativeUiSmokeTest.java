@@ -51,7 +51,8 @@ public final class NativeUiSmokeTest {
     private final java.util.concurrent.atomic.AtomicInteger artworkRequests=new java.util.concurrent.atomic.AtomicInteger();
     private volatile String lastFixtureRoute="";
     private volatile String fixtureInstallationProof="";
-    private volatile boolean holdActivationCheck,slowStartupStatus;
+    private volatile boolean holdActivationCheck,slowStartupStatus,holdPartialIndex;
+    private final java.util.concurrent.atomic.AtomicInteger catalogWhilePartial=new java.util.concurrent.atomic.AtomicInteger();
     private volatile boolean updatedHome;
     private volatile boolean holdResumeWrite;
     private final java.util.concurrent.atomic.AtomicInteger detailFixtureAttempts=new java.util.concurrent.atomic.AtomicInteger();
@@ -193,7 +194,7 @@ public final class NativeUiSmokeTest {
     }
     private JSONObject fixture(String path,JSONObject b,String bearer) throws Exception {
         lastFixtureRoute=path;
-        if(path.startsWith("/api/device/catalog/"))startupCatalogRequests.incrementAndGet();
+        if(path.startsWith("/api/device/catalog/")){startupCatalogRequests.incrementAndGet();if(holdPartialIndex&&b!=null&&activeRevision.equals(b.optString("version")))catalogWhilePartial.incrementAndGet();}
         if(path.equals("/api/android/device/session")){
             assertNotNull(b);String proof=b.optString("installation_proof");
             assertTrue("Installation proof must be present",NativeApi.BEARER.matcher(proof).matches());
@@ -221,7 +222,7 @@ public final class NativeUiSmokeTest {
             boolean first=statusChecks.incrementAndGet()==1;
             if(first||stalePresenceRejected&&!temporaryProfileWaitSent){if(!first)temporaryProfileWaitSent=true;
                 return NativeApi.json("status","active","catalog_v3",false,"catalog_state","loading","playlist_linked",true,"playlist_status","importing","code","ABCDEF1234","expires",System.currentTimeMillis()/1000+2*86400L);}
-            return NativeApi.json("status","active","catalog_v3",true,"revision",activeRevision,"catalog_mode","m3u","code","ABCDEF1234","expires",System.currentTimeMillis()/1000+2*86400L,"playlist_status","ready_complete","items_count",14,"playlist_exp_date",String.valueOf(System.currentTimeMillis()/1000+3*86400L));
+            return NativeApi.json("status","active","catalog_v3",true,"revision",activeRevision,"catalog_mode","m3u","code","ABCDEF1234","expires",System.currentTimeMillis()/1000+2*86400L,"playlist_status",holdPartialIndex?"ready_partial":"ready_complete","items_count",holdPartialIndex?330477:14,"playlist_exp_date",String.valueOf(System.currentTimeMillis()/1000+3*86400L));
         }
         if(path.equals("/api/device/player-presence")){assertEquals(TOKEN,bearer);assertFalse(b.has("token"));return NativeApi.json("ok",true);}
         if(path.startsWith("/api/device/profile-cloud")){
@@ -583,6 +584,23 @@ public final class NativeUiSmokeTest {
         assertTrue("Server grant must open the profile picker without any action",
             ui.wait(Until.hasObject(By.text("Quem está assistindo?")),20000));
         assertEquals(2,macOpens.get());assertNull(failure.get());
+    }
+
+    @Test public void newRevisionWaitsForCompleteIndexDespiteWarmPreviousCache()throws Exception{
+        assertTrue(ui.wait(Until.hasObject(By.text("Quem está assistindo?")),35000));
+        instrumentation.runOnMainSync(activity::finish);instrumentation.waitForIdleSync();
+        activeRevision="1123456789abcdef0123456789abcdef";holdPartialIndex=true;
+        activity=(NativeMainActivity)instrumentation.startActivitySync(new Intent(target,NativeMainActivity.class)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TASK));
+        if(ui.wait(Until.hasObject(By.desc("Abertura WhoVision, toque ou OK para pular")),2500))ui.pressBack();
+        try{
+            assertTrue(ui.wait(Until.hasObject(By.text("Sincronizando seu conteúdo")),12000));
+            assertTrue(ui.wait(Until.hasObject(By.textContains("aguardando conclusão")),10000));
+            assertFalse(ui.hasObject(By.text("Quem está assistindo?")));
+            assertEquals("Do not fetch uncatalogued rows on a partial revision",0,catalogWhilePartial.get());
+        }finally{holdPartialIndex=false;}
+        assertTrue("Complete revision opens automatically",ui.wait(Until.hasObject(By.text("Quem está assistindo?")),35000));
+        assertEquals("Reconnection uses the existing grant",1,macOpens.get());assertNull(failure.get());
     }
 
     @Test public void startupIntroPlaysLocallyWithAudioAndEntersWithoutClick() throws Exception {

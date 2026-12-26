@@ -9,8 +9,8 @@ class Preview5Isolation(unittest.TestCase):
         gradle = (ROOT / "app/build.gradle").read_text()
         self.assertIn("applicationIdSuffix '.nativepreview5'", gradle)
         self.assertNotIn("applicationIdSuffix '.nativepreview4'", gradle)
-        self.assertIn("versionCode 37", gradle)
-        self.assertIn("versionName '2.0.24-native-preview'", gradle)
+        self.assertIn("versionCode 38", gradle)
+        self.assertIn("versionName '2.0.25-native-preview'", gradle)
 
     def test_distribution_requires_explicit_key(self):
         gradle = (ROOT / "app/build.gradle").read_text()

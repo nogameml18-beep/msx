@@ -1,4 +1,4 @@
-# Android Native preview 2.0.23 (prepared, not published)
+# Android Native preview 2.0.25 (prepared, not published)
 - Native profile selection is a compact WhoVision-branded avatar grid, on entry and via the header avatar. The pencil enters profile editing; real existing cloud operations are preserved.
 - On a new authorized revision, the native app waits if the server explicitly reports partial indexing, then prepares initial Home/live/movie/series pages and available metadata/art/EPG. It stores bounded revision-scoped data and does not download the entire large catalog or all artwork into a TV. Cached data is used on subsequent authorized openings; new data is refreshed in background. No locally invented content or completeness claim is made.
 - Subscription notice uses only actual app/playlist validity, when the earlier known expiry is at most 3 days away, with account and acknowledge actions.
@@ -37,3 +37,7 @@ A fluidez final precisa ser homologada em aparelho físico, inclusive Fire OS.
 
 ### Prévia 2.0.21 — VOD
 Controles de transporte reorganizados, seleção real de áudio/legendas, histórico local instantâneo com sincronização, identidade de capas e ações contextuais de episódios.
+
+### Prévia 2.0.25 — sincronização
+- Primeira abertura/revisão espera confirmação do índice completo do servidor, sem transferir todo o catálogo ao aparelho. Aberturas seguintes reutilizam apenas o cache autorizado coerente da mesma revisão e perfil.
+- Telas prioritárias em paralelo, capas verificadas por papel, sinopses/metadados e EPG em filas próprias durante o aquecimento. Limite de espera da interface não limita banda: os resultados reais continuam em segundo plano e a interface informa pendências sem alegar que todas as capas do provedor estão disponíveis.
