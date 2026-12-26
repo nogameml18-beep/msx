@@ -236,6 +236,7 @@ def _ativos_card(db,row):
     return item
 
 
+
 def network(db, group=None):
     rows=db.execute("""SELECT a.group_id,g.name,COALESCE(a.email,'') AS email,COALESCE(a.username,'') AS username,a.enabled,p.parent_id,
         COALESCE(aa.enabled,0) AS annual_enabled,COALESCE(ma.enabled,0) AS monthly_enabled,
@@ -417,12 +418,6 @@ def principal_history(db):
 def can_manage(db, target, viewer):
     return viewer is None or parent_of(db,target)==viewer
 
-def _safe_forecast(db,target,now):
-    try:
-        return billing_forecast(db,target,now,_terms(db,target))
-    except Exception:
-        return None
-
 def detail(db, target, viewer, now):
     rows=network(db,viewer)
     row=next((r for r in rows if r["group_id"]==target),None)
@@ -439,7 +434,7 @@ def detail(db, target, viewer, now):
         FROM devices d JOIN client_meta m ON m.code=d.code WHERE m.group_id=?""",(now,now,now,now,target)).fetchone())
     clients=[]; history=[]; entries=[]; monthly_history=[]
     if allowed:
-        clients=[dict(r) for r in db.execute("""SELECT d.code,d.name,d.expires,d.blocked,d.seen,m.category,m.archived
+        clients=[dict(r) for r in db.execute("""SELECT d.code,d.name,d.expires,d.blocked,m.category,m.archived
             FROM devices d JOIN client_meta m ON m.code=d.code WHERE m.group_id=? ORDER BY d.seen DESC LIMIT 200""",(target,))]
         entries=snapshot(db,target)["entries"]
         history=[dict(r) for r in db.execute("SELECT action,actor,created_at FROM reseller_audit WHERE group_id=? ORDER BY id DESC LIMIT 100",(target,))]
@@ -447,7 +442,7 @@ def detail(db, target, viewer, now):
             WHERE group_id=? ORDER BY id DESC LIMIT 100""",(target,))]
     return dict(row,phone=profile["phone"] if profile and allowed else "",
         created_at=profile["created_at"] if profile else None,parent_name=parent["name"] if parent else "Administrador",
-        counts=counts,tvs_status=tvs_status(db,target,now),sub_clients=sum(c["total_clients"] for c in own),forecast=(_safe_forecast(db,target,now) if allowed else None),branch_active=sum(c["monthly_active"]+c["annual_active"]+c["trial_active"]+c["other_active"] for c in own),note=(profile["note"] if profile and allowed else ""),ativos_terms=(_terms(db,target) or {} if allowed else {}),monthly_capacity=monthly_usage(db,target,now),children=own,can_manage=allowed,
+        counts=counts,tvs_status=tvs_status(db,target,now),note=(profile["note"] if profile and allowed else ""),ativos_terms=(_terms(db,target) or {} if allowed else {}),monthly_capacity=monthly_usage(db,target,now),children=own,can_manage=allowed,
         manual_financial_block=manual_financial_block(db,target) if allowed else None,financial_blocked=financial_blocked(db,target,now),clients=clients,entries=entries,history=history,monthly_history=monthly_history,
         source_balance=balance(db,viewer) if viewer is not None else None,unlimited=viewer is None,
         can_grant_annual=viewer is None or annual_enabled(db,viewer),
@@ -1437,110 +1432,6 @@ def billing_change(db,viewer,data,now):
         return {"ok":True,"replayed":False}
     raise ValueError("Ação inválida")
 
-
-def _home_snapshot(db,viewer,now,cards=None):
-    """Dados reais do Inicio (padrao ativos), sempre no escopo do viewer.
-
-    viewer None = Administrador (toda a rede); revenda = ela + sub-revendas.
-    Nenhum numero ficticio: tudo vem de devices/client_meta/operacoes.
-    """
-    rows=network(db,viewer)
-    if viewer is None:
-        scope_ids=[r["group_id"] for r in rows]
-        direct=[r for r in rows if r["parent_id"] is None]
-    else:
-        scope_ids=[viewer]+[r["group_id"] for r in rows]
-        direct=[r for r in rows if r["parent_id"]==viewer]
-    scope=set(scope_ids)
-    def in_scope(gid): return gid in scope
-    # TVs funcionando agora
-    if viewer is not None:
-        tvs=tvs_status(db,viewer,now)
-    else:
-        row=db.execute("""SELECT count(*) AS cadastradas,
-            COALESCE(sum(CASE WHEN d.expires>? AND d.blocked=0 THEN 1 ELSE 0 END),0) AS funcionando,
-            COALESCE(sum(CASE WHEN d.expires>? AND d.expires<=? AND d.blocked=0 THEN 1 ELSE 0 END),0) AS vencem_7d,
-            COALESCE(sum(CASE WHEN d.expires<=? THEN 1 ELSE 0 END),0) AS vencidas
-            FROM devices d JOIN client_meta m ON m.code=d.code
-            WHERE m.archived=0 AND m.category IN ('monthly','annual')""",
-            (now,now,now+7*86400,now)).fetchone()
-        tvs=dict(row);tvs["pct_em_dia"]=round(100*tvs["funcionando"]/tvs["cadastradas"]) if tvs["cadastradas"] else 100
-    # Para a fatura / minha fatura prevista
-    if viewer is not None:
-        terms=_terms(db,viewer);fc=billing_forecast(db,viewer,now,terms)
-        fatura={"ativos":fc["billable"],"em_teste":fc["excluded"],"total_cents":fc["total_cents"],
-                "due_date":fc["due_date"],"unit_cents":fc["unit_cents"],"min_cents":fc.get("min_cents"),
-                "courtesy":fc.get("courtesy",False),"registered":fc["registered"]}
-    else:
-        ativos=teste=total=0;due=None
-        for c in (cards or []):
-            f=c.get("forecast") or {}
-            ativos+=f.get("billable",0);teste+=f.get("excluded",0)
-            if f.get("total_cents"):total+=f["total_cents"]
-            if f.get("due_date") and (due is None or f["due_date"]<due):due=f["due_date"]
-        fatura={"ativos":ativos,"em_teste":teste,"total_cents":total or None,"due_date":due,
-                "unit_cents":None,"min_cents":None,"courtesy":False,"registered":ativos+teste}
-    annual=db.execute("""SELECT count(*) FROM devices d JOIN client_meta m ON m.code=d.code
-        WHERE m.archived=0 AND m.category='annual' AND d.expires>? AND d.blocked=0""",(now,)).fetchone()[0] if viewer is None else db.execute(
-        """WITH RECURSIVE subtree(id) AS (SELECT ? UNION SELECT p.group_id FROM reseller_parents p JOIN subtree s ON p.parent_id=s.id)
-        SELECT count(*) FROM devices d JOIN client_meta m ON m.code=d.code
-        WHERE m.group_id IN (SELECT id FROM subtree) AND m.archived=0 AND m.category='annual' AND d.expires>? AND d.blocked=0""",(viewer,now)).fetchone()[0]
-    fatura["anuais"]=annual
-    # Precisa de voce: sub-revendas diretas com creditos acabando (<5)
-    low=[{"group_id":r["group_id"],"name":r["name"],"balance":r["balance"]} for r in direct if r["balance"]<5]
-    # Online agora (ultimos 10 min) no escopo
-    online=0;recent=[]
-    try:
-        q="""SELECT d.code,d.name,d.seen,m.group_id,g.name AS group_name FROM devices d
-             JOIN client_meta m ON m.code=d.code LEFT JOIN client_groups g ON g.id=m.group_id
-             WHERE m.archived=0 AND d.seen>=?"""
-        for r in db.execute(q,(now-600,)):
-            if viewer is None or in_scope(r["group_id"]):online+=1
-    except Exception:
-        online=0
-    # Ativacoes por mes (6 meses) e ultimos cadastros
-    tz=timezone(timedelta(hours=-3));cur=datetime.fromtimestamp(now,tz)
-    months=[]
-    y,m=cur.year,cur.month
-    for i in range(5,-1,-1):
-        yy,mm=y,m-i
-        while mm<=0:mm+=12;yy-=1
-        months.append(f"{yy:04d}-{mm:02d}")
-    acts={k:0 for k in months}
-    try:
-        for r in db.execute("""SELECT strftime('%Y-%m',created_at,'unixepoch','-3 hours') AS ym,group_id,count(*) AS n
-                               FROM monthly_operations GROUP BY ym,group_id"""):
-            if r["ym"] in acts and (viewer is None or in_scope(r["group_id"])):acts[r["ym"]]+=r["n"]
-    except Exception:
-        pass
-    try:
-        for r in db.execute("""SELECT u.code,u.registered_at,d.name,m.group_id,g.name AS group_name
-                               FROM billing_device_usage u JOIN devices d ON d.code=u.code
-                               JOIN client_meta m ON m.code=u.code LEFT JOIN client_groups g ON g.id=m.group_id
-                               WHERE m.archived=0 ORDER BY u.registered_at DESC LIMIT 60"""):
-            if viewer is None or in_scope(r["group_id"]):
-                recent.append({"code":r["code"],"name":r["name"],"group_name":r["group_name"] or "WhoVision","registered_at":r["registered_at"]})
-            if len(recent)>=6:break
-    except Exception:
-        recent=[]
-    top=sorted(direct,key=lambda r:(-(r["total_clients"] or 0),r["name"].lower()))[:6]
-    plano={"tvs_ativo":fatura["registered"],"tvs_anual":annual,
-           "trabalha":"Os dois" if viewer is None or (annual_enabled(db,viewer) and monthly_enabled(db,viewer)) else
-                     "Créditos anuais" if viewer is not None and annual_enabled(db,viewer) else "Ativos",
-           "creditos_anuais":balance(db,viewer) if viewer is not None else None,
-           "limite":(db.execute("SELECT max_active FROM monthly_limits WHERE group_id=?",(viewer,)).fetchone() or [None])[0] if viewer is not None else None}
-    return {"updated_at":now,"tvs":tvs,"fatura":fatura,"precisa":low,"online_10min":online,
-            "ativacoes_mes":acts[months[-1]],"ativacoes_6m":[{"month":k,"count":acts[k]} for k in months],
-            "ultimos":recent,"top_sub":[{"group_id":r["group_id"],"name":r["name"],"tvs":r["total_clients"],"limite":r["monthly_limit"]} for r in top],
-            "plano":plano}
-
-def home_snapshot(db,viewer,now,cards=None):
-    # Inicio nunca derruba o painel: sem snapshot, a UI usa os dados locais.
-    try:
-        return _home_snapshot(db,viewer,now,cards)
-    except Exception:
-        return None
-
 def billing_overview(db,viewer,period,now,view='network',delegated=False):
     if not isinstance(period,str) or not re.fullmatch(r'20[0-9]{2}-(0[1-9]|1[0-2])',period):raise ValueError("Competência inválida")
     if view not in ('network','receivables'):raise ValueError("Visão financeira inválida")
@@ -1581,8 +1472,7 @@ def billing_overview(db,viewer,period,now,view='network',delegated=False):
         "atrasado_revendas":len({i["group_id"] for i in outstanding if i["can_receive"] and i["status"]=="overdue"}),
         "minha_fatura":_mine,
         "creditos_anuais":balance(db,viewer) if viewer is not None else None,
-        "tvs_status":tvs_status(db,viewer,now) if viewer is not None else None,
-        "home":home_snapshot(db,viewer,now,cards)}
+        "tvs_status":tvs_status(db,viewer,now) if viewer is not None else None}
     return {"period":period,"view":view,"dashboard":dashboard,"groups":cards,"outstanding":outstanding,"total_cents":sum(i["total_cents"] for i in invoices),
         "paid_cents":sum(i["paid_cents"] for i in invoices),"balance_cents":sum(i["balance_cents"] for i in invoices),
         "overdue_cents":sum(i["balance_cents"] for i in outstanding if i["status"]=="overdue"),
