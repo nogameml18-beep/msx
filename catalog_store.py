@@ -27,7 +27,7 @@ MAX_LINE = budget('M3U_MAX_LINE_BYTES')
 BATCH = 5000
 BATCH_TEXT_LIMIT = 8 * 1024 * 1024
 PAGE_MAX = 100
-KIND_EPOCH = 4
+KIND_EPOCH = 5
 # A legacy catalogue may already hold millions of rows. Repair derived art
 # with a single bounded worker if an indexed first attempt misses its deadline.
 _ARTWORK_REPAIR_EXECUTOR = ThreadPoolExecutor(max_workers=1,thread_name_prefix='catalog-artwork-repair')
@@ -212,7 +212,7 @@ _CHANNEL_GROUP = re.compile(
     r'(?<![a-z0-9])(?:canal|canais|24[ ._-]*h(?:oras?)?|ao[ ._-]+vivo|abert[oa]s?|'
     r'esportes?|sports?|noticias?|news|variedades)(?![a-z0-9])')
 _TV_GROUP = re.compile(r'(?:^|[|:/;•·])\s*(?:(?:br|pt)[ ._\-]+)?tv(?![a-z0-9])')
-_EPISODE = re.compile(r'(?<![a-z0-9])(?:[st][0-9]{1,3}[ ._-]*[ex][0-9]{1,3}|[0-9]{1,3}x[0-9]{1,3})(?![a-z0-9])', re.I)
+_EPISODE = re.compile(r'(?<![a-z0-9])(?:[st][0-9]{1,3}[ ._-]*[ex][0-9]{1,6}|[0-9]{1,3}x[0-9]{1,6})(?![a-z0-9])', re.I)
 _SERIES_GROUP = re.compile(r'(?<![a-z0-9])(?:series?|seriados?|episodios?|temporadas?)(?![a-z0-9])')
 _VIDEO_FILE = re.compile(r'\.(?:mp4|mkv|avi|mov|webm|m4v|mpg|mpeg|wmv|flv)$', re.I)
 _VOD_PATH = re.compile(r'/(?:vod|movies?|filmes?|series?|seriados?)/')
@@ -655,12 +655,13 @@ class CatalogStore:
         group totals and membership indexes in sync without reimporting URLs,
         changing the revision or invalidating playback/history identifiers.
         """
-        sql="""SELECT v.storage_id FROM catalog_active a JOIN catalog_versions v ON v.storage_id=a.version
+        sql="""SELECT v.storage_id,v.kind_epoch FROM catalog_active a JOIN catalog_versions v ON v.storage_id=a.version
             WHERE a.owner=? AND v.kind_epoch<?"""
         params=(owner,KIND_EPOCH)
         if db.execute(sql,params).fetchone() is None:
             return
         db.create_function('wv_m3u_kind',3,classify,deterministic=True)
+        db.create_function('wv_long_coordinate',1,lambda name: int((episode_metadata(name)[2] or 0)>=1000),deterministic=True)
         with db:
             db.execute('BEGIN IMMEDIATE')
             row=db.execute(sql,params).fetchone()
@@ -675,7 +676,7 @@ class CatalogStore:
                     wv_m3u_kind(i.category,m.name,COALESCE(p.prefix,'')||i.url) AS new_kind
                   FROM catalog_items i JOIN shared_metadata m ON m.id=i.meta_id
                   LEFT JOIN private_url_prefixes p ON p.id=i.url_prefix_id AND p.version=i.version
-                  WHERE i.version=?) WHERE new_kind<>kind""",(key,))
+                  WHERE i.version=? AND (?<4 OR (i.kind<>'series' AND wv_long_coordinate(m.name)))) WHERE new_kind<>kind""",(key,row['kind_epoch']))
             changed=db.execute('SELECT changes()').fetchone()[0]
             # Epoch 2: agrupamento de séries reconhece episódio explícito
             # sem temporada declarada; cards antigos (episódios soltos no
@@ -694,6 +695,25 @@ class CatalogStore:
                 db.execute('DELETE FROM catalog_groups WHERE version=?',(key,))
                 db.execute("""INSERT INTO catalog_groups(version,kind,category,count)
                     SELECT version,kind,category,COUNT(*) FROM catalog_items WHERE version=? GROUP BY kind,category""",(key,))
+            # Repair only missing long-episode memberships for existing rows,
+            # preserving source fields, exact sequence, and the published revision.
+            def repair_episode(name,raw):
+                fields=json.loads(raw) if raw else {}
+                title,season,episode,label=episode_metadata(name,fields)
+                if episode is None or episode<1000 or fields.get('series_key'):return None
+                title,year=_episode_title_year(title or name,fields);key=actor_name(title)
+                updated=dict(fields,series_title=title,episode_number=episode,episode_title=label,series_key=key)
+                if season is not None:updated['season_number']=season
+                if year:updated['year']=year
+                return _COMPACT_JSON(updated)
+            db.create_function('wv_long_episode',2,repair_episode,deterministic=True)
+            db.execute("""INSERT INTO catalog_provider_metadata(version,seq,info)
+                SELECT version,seq,meta FROM (SELECT i.version,i.seq,wv_long_episode(m.name,p.info) AS meta
+                    FROM catalog_items i JOIN shared_metadata m ON m.id=i.meta_id
+                    LEFT JOIN catalog_provider_metadata p ON p.version=i.version AND p.seq=i.seq
+                    WHERE i.version=? AND i.kind='series'
+                      AND (p.info IS NULL OR json_extract(p.info,'$.series_key') IS NULL))
+                WHERE meta IS NOT NULL ON CONFLICT(version,seq) DO UPDATE SET info=excluded.info""",(key,))
             db.execute('DROP TABLE wv_kind_changes')
             db.execute('UPDATE catalog_versions SET kind_epoch=? WHERE storage_id=?',(KIND_EPOCH,key))
 
@@ -1629,6 +1649,7 @@ class CatalogStore:
             return None
         with self.connect() as db:
             if relay_art:self._ensure_artwork_guard(db,owner)
+            self._reindex_if_needed(db,owner)
             db.execute('BEGIN')
             active=self._active(db,owner)
             if not active or active['id']!=revision:return None

@@ -64,7 +64,7 @@ def number(value):
 _SHORT_CATEGORY = re.compile(r'\b(?:mini[ -]?dramas?|micro[ -]?dramas?|short[ -]?dramas?|shorts?|curtas?(?:[ -]+metragens?)?|trailers?|teasers?|clipes?)\b')
 _RELEASE_CATEGORY = re.compile(r'\b(?:lancamentos?|estreias?|ineditos?|novidades?|new releases?|premieres?)\b')
 _HOME_VARIANT_TAG = re.compile(r'\[\s*(?:[^\]]{0,30}\b)?(?:hdr10\+?|hdr|dv|dublado|legendado|dual audio|multi audio|4k|1080p|720p)\s*\]',re.I)
-_HOME_SERIES_EP = re.compile(r'(?i)[\s.\-_]+(?:[st]\d{1,3}\s*[ex]\d{1,3}|\d{1,3}x\d{1,3})(?:\b|[._\-])')
+_HOME_SERIES_EP = re.compile(r'(?i)[\s.\-_]+(?:[st]\d{1,3}\s*[ex]\d{1,6}|\d{1,3}x\d{1,6})(?:\b|[._\-])')
 HOME_MAX_ROWS = 144
 
 
