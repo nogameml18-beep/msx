@@ -1,9 +1,0 @@
-{
-  "rootDir": ".",
-  "files": ["manifest", "source/**/*", "components/**/*", "images/**/*"],
-  "stagingDir": ".staging",
-  "outFile": "dist/WhoVision-Roku-beta.zip",
-  "createPackage": true,
-  "deploy": false,
-  "copyToStaging": true
-}
