@@ -41,4 +41,20 @@ public final class NativePremiumArtworkTest {
         assertEquals("different",pager.items.getJSONObject(1).getString("poster_url"));
         assertEquals(36,pager.take());assertTrue(pager.append(36,new JSONArray().put(new JSONObject().put("kind","series").put("seq",3)),72));assertEquals(0,pager.cursorForPosition(1));assertEquals(36,pager.cursorForPosition(2));
     }
+    @Test public void resumeDedupRequiresRawOrServerProvenWorkIdentity()throws Exception{
+        String key=String.format("%064d",1);
+        JSONObject a=new JSONObject().put("kind","movie").put("seq",1).put("name","A Queda 2");
+        JSONObject b=new JSONObject().put("kind","movie").put("seq",2).put("name","A Queda 2");
+        JSONObject duplicate=new JSONObject(a.toString()).put("_position",50);
+        JSONArray noProof=NativeVodGroups.distinctResume(new JSONArray().put(duplicate).put(a).put(b));
+        assertEquals(2,noProof.length());assertEquals(50,noProof.getJSONObject(0).getInt("_position"));
+        JSONObject proof=NativeVodGroups.confirm(new JSONObject().put("vod_groups",true).put("items",new JSONArray().put(new JSONObject(a.toString()).put("work_key",key)).put(new JSONObject(b.toString()).put("work_key",key))));
+        JSONArray rows=proof.getJSONArray("items");
+        assertEquals(1,NativeVodGroups.distinctResume(rows).length());
+        assertEquals(1,NativeVodGroups.distinctResume(new JSONArray().put(a).put(rows.getJSONObject(0)).put(rows.getJSONObject(1))).length());
+        JSONObject ep1=new JSONObject().put("kind","episode").put("seq",3).put("work_key",key).put("episode_key",String.format("%064d",2));
+        JSONObject ep2=new JSONObject().put("kind","episode").put("seq",4).put("work_key",key).put("episode_key",String.format("%064d",3));
+        JSONArray episodes=NativeVodGroups.confirm(new JSONObject().put("vod_groups",true).put("items",new JSONArray().put(ep1).put(ep2))).getJSONArray("items");
+        assertEquals(2,NativeVodGroups.distinctResume(episodes).length());
+    }
 }

@@ -98,7 +98,7 @@ final class NativeResumeHistory {
         for(String k:new String[]{"kind","seq","category","id","series_id","name","title","series_name","series_title","adult","year",
             "season","episode","season_number","episode_num","_season","_episode",
             "category_name","group","thumb","poster_thumb","poster_url","poster","logo","cover","tmdb_poster",
-            "backdrop_thumb","backdrop_url","backdrop","tmdb_backdrop","snapshot_logo","snapshot_backdrop"}) {
+            "backdrop_thumb","backdrop_url","backdrop","tmdb_backdrop","snapshot_logo","snapshot_backdrop","poster_source","backdrop_source"}) {
             if(item.has(k)&&!item.isNull(k))copy.put(k,item.get(k));
         }
         if(copy.optString("name").trim().isEmpty()){
@@ -214,7 +214,7 @@ final class NativeResumeHistory {
                 if(allowed(s,merged))result.put(merged);
             }catch(IOException invalid){/* no invalid reference in a resume rail */}
         }
-        return NativeVodGroups.distinctGroups(result);
+        return NativeVodGroups.distinctResume(result);
     }
     long resume(NativeApi.Session s,String profile,NativeProfiles cloud,JSONObject item)throws IOException{
         if(!scope(s,cloud)||!cloud.names.containsKey(profile)||!allowed(s,item))return 0;
@@ -227,6 +227,7 @@ final class NativeResumeHistory {
      * and position visible, never pretend an arbitrary image is its cover. */
     static boolean visible(JSONObject row,String art) {
         return row!=null&&(NativeParity.continueCardVisible(row.optString("name"),art)
-            ||(row.optBoolean("_locally_played")&&!row.optString("name").trim().isEmpty()));
+            ||(!row.optString("name").trim().isEmpty()&&(row.optBoolean("_locally_played")
+                ||(row.optDouble("_position",0)>0&&row.optDouble("_duration",0)>=row.optDouble("_position",0)))));
     }
 }

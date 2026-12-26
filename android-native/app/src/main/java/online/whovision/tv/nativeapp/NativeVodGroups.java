@@ -114,6 +114,26 @@ final class NativeVodGroups {
             if(!grouped(row)||seen.add(presentationIdentity(row)))out.put(row);}
         return out;
     }
+    /** Resume display only: exact raw duplicates and proven work/episode
+     * identities may collapse, but no guessed title equality or cloud write. */
+    static JSONArray distinctResume(JSONArray rows){
+        JSONArray result=new JSONArray();if(rows==null)return result;
+        java.util.Map<String,String> proven=new java.util.HashMap<>();Set<String> conflict=new HashSet<>();
+        for(int i=0;i<rows.length();i++){
+            JSONObject row=rows.optJSONObject(i);if(!grouped(row))continue;
+            String raw=rawIdentity(row),group=presentationIdentity(row),old=proven.put(raw,group);
+            if(old!=null&&!old.equals(group))conflict.add(raw);
+        }
+        Set<String> rawSeen=new HashSet<>(),groups=new HashSet<>();
+        for(int i=0;i<rows.length();i++){
+            JSONObject row=rows.optJSONObject(i);if(row==null)continue;
+            String raw=rawIdentity(row),group=conflict.contains(raw)?null:proven.get(raw);
+            if(!raw.isEmpty()&&!rawSeen.add(raw))continue;
+            if(group!=null&&!groups.add(group))continue;
+            result.put(row); // newest exact progress row wins; references untouched
+        }
+        return result;
+    }
     /** The internal player reports the actual validated source after a switch.
      * Only retain its group when it agrees with the original confirmed work
      * and, for episodes, the same confirmed episode. No timing transfer. */

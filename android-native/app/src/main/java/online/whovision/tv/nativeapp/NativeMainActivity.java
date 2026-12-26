@@ -53,7 +53,7 @@ public final class NativeMainActivity extends Activity {
     private final ExecutorService artworkIo=Executors.newFixedThreadPool(4);private final android.util.LruCache<String,java.util.List<String>> fallbackArt=new android.util.LruCache<>(256);private final java.util.Map<String,Long> artAttempt=new java.util.HashMap<>();private final java.util.Map<String,Integer> artRetries=new java.util.HashMap<>();private final java.util.Map<String,java.util.List<Runnable>> artWaiters=new java.util.HashMap<>();
     private final ExecutorService homeIo=Executors.newFixedThreadPool(2);
     private final NativeHomeRefresh homeRefresh=new NativeHomeRefresh();private Runnable homeRetry;private Future<?> homePollTask;private int homePollGeneration;
-    private Runnable vodArtRetry;private Future<?> vodArtTask;private int vodArtAttempts,vodArtEpoch;private String vodArtScope="";private Runnable groupedRetry;private String groupedRetryScope="";private int groupedRetryAttempts;private ScrollView pendingHomeScroll;private int pendingHomeOffset;private final java.util.Set<String> continueTried=new java.util.HashSet<>();
+    private Runnable vodArtRetry;private Future<?> vodArtTask;private int vodArtAttempts,vodArtEpoch;private String vodArtScope="";private Runnable groupedRetry;private String groupedRetryScope="";private int groupedRetryAttempts;private ScrollView pendingHomeScroll;private int pendingHomeOffset;private final java.util.Set<String> continueTried=new java.util.HashSet<>();private final java.util.Map<String,Integer> continueRetryCount=new java.util.HashMap<>();
     private final java.util.Map<String,JSONObject> continueEnriched=new java.util.HashMap<>();
     // Catalog gets its own pool: a slow home/profile/settings call on the
     // shared single thread used to queue Filmes/Séries behind it with no
@@ -77,7 +77,7 @@ public final class NativeMainActivity extends Activity {
     private final java.util.concurrent.ConcurrentHashMap<String,FutureTask<JSONObject>> vodFlights=new java.util.concurrent.ConcurrentHashMap<>();
     private volatile long catalogScopeEpoch;
     private String catalogScope(){NativeApi.Session current=session;return current==null?"":NativeArtwork.identity(current.code,profile,current.playlist,current.mode,current.revision,current.parentalUnlocked()?"u":"f",String.valueOf(catalogScopeEpoch));}
-    private void clearCatalogCache(){cancelGroupedRetry();cancelHomeRetry();homeRefresh.reset();pendingHomeScroll=null;pendingHomeOffset=0;stopLivePages();fallbackArt.evictAll();artAttempt.clear();artRetries.clear();artWaiters.clear();pages.evictAll();pageTimes.evictAll();catalogScopeEpoch++;if(images!=null&&session!=null)images.scope(artScope(session));cachedHome=null;cachedHomeAt=0;catalogTotal=-1;cacheCreated=System.currentTimeMillis();}
+    private void clearCatalogCache(){cancelGroupedRetry();cancelHomeRetry();homeRefresh.reset();continueEnriched.clear();continueTried.clear();continueRetryCount.clear();pendingHomeScroll=null;pendingHomeOffset=0;stopLivePages();fallbackArt.evictAll();artAttempt.clear();artRetries.clear();artWaiters.clear();pages.evictAll();pageTimes.evictAll();catalogScopeEpoch++;if(images!=null&&session!=null)images.scope(artScope(session));cachedHome=null;cachedHomeAt=0;catalogTotal=-1;cacheCreated=System.currentTimeMillis();}
     private void putPage(String key,JSONObject page){pages.put(key,page);pageTimes.put(key,System.currentTimeMillis());}
     // First page + categories survive relaunch (same revision/profile/
     // parental scope only) so Filmes/Séries/Ao vivo open instantly and
@@ -775,7 +775,7 @@ public final class NativeMainActivity extends Activity {
                     generation++;busy=false;refreshingPlaylist=false;closeSearch();releaseEmbeddedPreview();session=verified;resumeHistory.clear();clearCatalogCache();profiles=null;
                     profileChoiceEpoch++;profileChoosing=!profileRetryId.isEmpty();
                     images.scope(artScope(verified));category="";categoryKey="";categoryName="Todos";after=0;pageStack.clear();categories=new JSONArray();collectionOpen=false;
-                    collectionEnriched.clear();collectionTried.clear();continueEnriched.clear();continueTried.clear();
+                    collectionEnriched.clear();collectionTried.clear();continueEnriched.clear();continueTried.clear();continueRetryCount.clear();
                     beginEntrySync(verified);
                 }else{
                     boolean wasUnlocked=previous.parentalUnlocked();
@@ -1157,7 +1157,7 @@ public final class NativeMainActivity extends Activity {
             main.post(()->{
                 if(request!=profileChoiceEpoch||session!=s||isFinishing())return;profileChoosing=false;if(profileStatus!=null)profileStatus.setVisibility(View.GONE);
                 if(!override&&check.optBoolean("in_use")){premiumProfileConflict(id);return;}
-                profile=id;profileChosen=true;profileEditing=false;saveLastProfile(id);images.scope(artScope(s));collectionEnriched.clear();collectionTried.clear();continueEnriched.clear();continueTried.clear();main.removeCallbacks(presenceTick);main.postDelayed(presenceTick,45000);showShell();load();refreshProfiles(false);maybeShowExpiry(s);
+                profile=id;profileChosen=true;profileEditing=false;saveLastProfile(id);images.scope(artScope(s));collectionEnriched.clear();collectionTried.clear();continueEnriched.clear();continueTried.clear();continueRetryCount.clear();main.removeCallbacks(presenceTick);main.postDelayed(presenceTick,45000);showShell();load();refreshProfiles(false);maybeShowExpiry(s);
                 if(!previous.equals(id))profileIo.submit(()->{try{api.profilePresence(s,previous,presenceId,"release");}catch(Exception ignored){}});
             });
         }catch(Exception e){main.post(()->{if(request==profileChoiceEpoch&&session==s&&!isFinishing()){
@@ -2543,14 +2543,14 @@ public final class NativeMainActivity extends Activity {
                 if(!merged.optString("poster_url").isEmpty()&&"none".equals(merged.optString("poster_source")))merged.remove("poster_source");
                 out.put(merged);
             }catch(Exception ignored){out.put(item);}
-        }return NativeVodGroups.distinctGroups(out);
+        }return NativeVodGroups.distinctResume(out);
     }
     private boolean sameTitle(JSONObject a,JSONObject b){return NativeVodGroups.sameWork(a,b);}
     /** Titles not in the home payloads: fetch real metadata once (bounded)
      *  so Continue can show its cover; until then the card stays hidden
      *  instead of rendering black and empty. */
     private void enrichContinueAsync(JSONArray rows){
-        final NativeApi.Session s=session;final String pid=profile;
+        final NativeApi.Session s=session;final String pid=profile;final String scope=catalogScope();
         if(s==null)return;
         java.util.List<JSONObject> missing=new java.util.ArrayList<>();
         for(int i=0;i<rows.length()&&missing.size()<8;i++){
@@ -2612,8 +2612,17 @@ public final class NativeMainActivity extends Activity {
                         updates.put(NativeVodGroups.rawIdentity(item),enriched);}
                 }catch(Exception ignored){}
             }
-            if(!updates.isEmpty())main.post(()->{
-                if(session==s&&pid.equals(profile)&&"home".equals(tab)&&cachedHome!=null&&!isFinishing()){continueEnriched.putAll(updates);renderHomePreservingScroll();}});
+            main.post(()->{
+                if(session!=s||!scope.equals(catalogScope())||!pid.equals(profile)||isFinishing())return;
+                if(!updates.isEmpty()){continueEnriched.putAll(updates);if("home".equals(tab)&&cachedHome!=null)renderHomePreservingScroll();}
+                if(!foreground||!"home".equals(tab))return;
+                final java.util.List<String> retry=new java.util.ArrayList<>();
+                for(JSONObject item:missing){String key=NativeVodGroups.rawIdentity(item);if(updates.containsKey(key))continue;
+                    int count=continueRetryCount.containsKey(key)?continueRetryCount.get(key):0;
+                    if(count<2){continueRetryCount.put(key,count+1);retry.add(key);}
+                }
+                if(!retry.isEmpty())main.postDelayed(()->{if(session==s&&scope.equals(catalogScope())&&foreground&&"home".equals(tab)&&!isFinishing()){continueTried.removeAll(retry);enrichContinueAsync(rows);}},8000L);
+            });
         });
     }
     /** Section heading: purple accent + title, one style for every
@@ -2645,7 +2654,7 @@ public final class NativeMainActivity extends Activity {
         image.setContentDescription(null);
         artFrame.addView(image,new android.widget.FrameLayout.LayoutParams(-1,-1));
         TextView noCover=null;
-        if(item.optBoolean("_locally_played")&&NativeImages.allowed(art(item,true)).isEmpty()){
+        if(NativeImages.allowed(art(item,true)).isEmpty()){
             noCover=text("Capa indisponível",12,MUTED,false);noCover.setGravity(Gravity.CENTER);
             artFrame.addView(noCover,new android.widget.FrameLayout.LayoutParams(-1,-1));
         }
