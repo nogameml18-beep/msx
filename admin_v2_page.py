@@ -587,9 +587,8 @@ function readDraft(){
  // Playlist URLs and passwords are never retained off the form.
 }
 async function refresh(){
- const [ds,gs,stats]=await Promise.all([api('devices'),api('client-groups'),api('dashboard/summary').catch(()=>null)]);
- devices=ds.filter(d=>!d.archived);archivedDevices=ds.filter(d=>d.archived);groups=gs;summary=stats;
- api('billing-overview?view=receivables').then(ov=>{homeData=ov?.dashboard?.home||null;if(page==='home'&&account)drawHome()}).catch(()=>{});
+ const [ds,gs,stats,ov]=await Promise.all([api('devices'),api('client-groups'),api('dashboard/summary').catch(()=>null),api('billing-overview?view=receivables').catch(()=>null)]);
+ devices=ds.filter(d=>!d.archived);archivedDevices=ds.filter(d=>d.archived);groups=gs;summary=stats;homeData=ov?.dashboard?.home||null;
 }
 function applyBrand(){
  const brand=(account&&account.brand_name)||'WhoVision';

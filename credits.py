@@ -1537,7 +1537,7 @@ def _home_snapshot(db,viewer,now,cards=None):
 def home_snapshot(db,viewer,now,cards=None):
     # Inicio nunca derruba o painel: sem snapshot, a UI usa os dados locais.
     try:
-        return None  # diagnostico
+        return _home_snapshot(db,viewer,now,cards)
     except Exception:
         return None
 
