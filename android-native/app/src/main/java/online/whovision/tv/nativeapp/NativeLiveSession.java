@@ -37,7 +37,8 @@ final class NativeLiveSession {
         JSONArray categories=new JSONArray();String category="",catKey="",categoryName="Todos";
         final String profile;
         int index;
-        volatile boolean revoked;
+        volatile boolean revoked,activePlayer;
+        NativeEmbeddedLive.Handoff pendingPreview;
         Holder(NativeApi api, NativeApi.Session session, JSONArray channels, int index,
                String profile) {
             this.api = api; this.session = session;
@@ -94,9 +95,14 @@ final class NativeLiveSession {
         Holder h=holder;if(h!=null){h.categories=categories==null?new JSONArray():categories;h.category=category==null?"":category;h.catKey=catKey==null?"":catKey;h.categoryName=name==null?"Todos":name;}
     }
     static Holder get() { return holder; }
-    static void revoke(NativeApi.Session session){Holder h=holder;if(h!=null&&h.session==session)h.revoked=true;}
+    static boolean presentationActive(){Holder h=holder;return h!=null&&(h.activePlayer||h.pendingPreview!=null);}
+    static void offerPreview(Holder h,NativeEmbeddedLive.Handoff preview){if(h==null||holder!=h||h.revoked){if(preview!=null)preview.discard();return;}if(h.pendingPreview!=null)h.pendingPreview.discard();h.pendingPreview=preview;}
+    static NativeEmbeddedLive.Handoff claimPreview(Holder h){if(h==null||holder!=h||h.revoked)return null;NativeEmbeddedLive.Handoff value=h.pendingPreview;h.pendingPreview=null;return value;}
+    static void expirePreview(Holder h,NativeEmbeddedLive.Handoff expected){if(h!=null&&h.pendingPreview==expected){h.pendingPreview=null;expected.discard();}}
+    static void revoke(NativeApi.Session session){Holder h=holder;if(h!=null&&h.session==session){h.revoked=true;if(h.pendingPreview!=null)expirePreview(h,h.pendingPreview);}}
 
     static void clear(Holder expected) {
+        if(expected!=null){expected.activePlayer=false;if(expected.pendingPreview!=null)expirePreview(expected,expected.pendingPreview);}
         if (holder == expected) holder = null;
     }
 

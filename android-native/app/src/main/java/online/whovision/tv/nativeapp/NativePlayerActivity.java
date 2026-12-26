@@ -186,7 +186,9 @@ public final class NativePlayerActivity extends Activity {
     private final Map<String,JSONArray> liveQualityCache=new HashMap<>();
     private JSONObject liveSource(int index,JSONObject fallback){JSONObject source=selectedLiveSources.get(index);return source==null?NativeLiveGroups.source(fallback):source;}
     private final ExecutorService io=Executors.newSingleThreadExecutor();private final ExecutorService guideWork=Executors.newFixedThreadPool(2);private java.util.concurrent.Future<?> guideTask;private int guideEpoch,guideCategoryIndex,guideIndexedCount=-1;private View guideClose;private JSONArray guideCategories=new JSONArray(),guideRows=new JSONArray();private android.widget.ListView guideList;private TextView guideTitle,guideCount;private NativeImages guideImages;
-    private boolean fillScreen,osdVisible=true,wasInPip,favorite,favoriteBusy;
+    private boolean fillScreen,osdVisible=true,wasInPip,pipEntering,favorite,favoriteBusy;
+    private boolean adoptedPreview;
+    private int presentationFrames;
     private int zapGeneration,previousIndex=-1;
     private final Map<Integer,long[]> authorizedAt=new HashMap<>();
     private final Map<Integer,String> authorizedUrl=new HashMap<>();
@@ -264,7 +266,7 @@ public final class NativePlayerActivity extends Activity {
         handler.postDelayed(this,30000);}};
     private final Runnable checkpoint = new Runnable() {
         @Override public void run() {
-            boolean pip=Build.VERSION.SDK_INT>=26&&isInPictureInPictureMode();
+            boolean pip=pipPresenting();
             if ((!foreground&&!pip) || player == null) return;
             if(liveHolder!=null&&liveHolder.revoked){if(playerPresence!=null)playerPresence.stop();finish();return;}
             if (player.isPlaying()) publishProgress();
@@ -292,6 +294,7 @@ public final class NativePlayerActivity extends Activity {
         }
         live = getIntent().getBooleanExtra("live", false);
         liveHolder=NativeLiveSession.get();
+        if(liveHolder!=null){if(liveHolder.revoked){finish();return;}liveHolder.activePlayer=true;}
         hasSwitchedVod=state!=null&&state.getBoolean("switched_vod",false);
         manualOpeningUsed=state!=null&&state.getBoolean("manual_opening_used",false);
         if(!live&&hasSwitchedVod&&liveHolder==null){
@@ -789,7 +792,7 @@ public final class NativePlayerActivity extends Activity {
     }
     private void refreshEpisodeActions(){
         if(episodeActionPanel==null)return;
-        boolean pip=Build.VERSION.SDK_INT>=26&&isInPictureInPictureMode();
+        boolean pip=pipPresenting();
         boolean available=foreground&&!pip&&!live&&!failed&&!vodReloading&&!episodeSwitchPending&&!progressSwitching&&!variantPending()
             &&player!=null&&(player.getPlaybackState()==Player.STATE_READY||player.getPlaybackState()==Player.STATE_ENDED)&&liveHolder!=null&&!liveHolder.revoked
             &&(guidePanel==null||guidePanel.getVisibility()!=View.VISIBLE);
@@ -842,6 +845,7 @@ public final class NativePlayerActivity extends Activity {
             }).setNegativeButton("Cancelar",null).show();
     }
     private void showSeekHint(String text){
+        if(pipPresenting())return;
         if(seekHint==null||seekHintText==null)return;
         seekHintText.setText(text);
         seekHint.setVisibility(View.VISIBLE);
@@ -879,12 +883,13 @@ public final class NativePlayerActivity extends Activity {
             loadingShownSince==0?0:now-loadingShownSince);
         if(show&&!shown)loadingShownSince=now;
         if(!show)loadingShownSince=0;
-        loadingChip.setVisibility(show?View.VISIBLE:View.GONE);
-        if(live&&foreground&&buffering&&!recovering&&bufferingSince>0&&now-bufferingSince>=("fast".equals(activeBuffer)?12000:20000)&&fixtureMedia==null)recoverLive(NativeRecoveryPolicy.Fault.WATCHDOG,0,true);
+        loadingChip.setVisibility(show&&!pipPresenting()?View.VISIBLE:View.GONE);
+        if(live&&(foreground||pipPresenting())&&buffering&&!recovering&&bufferingSince>0&&now-bufferingSince>=("fast".equals(activeBuffer)?12000:20000)&&fixtureMedia==null)recoverLive(NativeRecoveryPolicy.Fault.WATCHDOG,0,true);
     }
 
     // ---- OSD visibility: tap toggles, auto-hide, panels close on tap ----
     private void setOsdVisible(boolean visible){
+        if(pipPresenting())visible=false;
         osdVisible=visible;
         int shown=visible?View.VISIBLE:View.GONE;
         if(playerHeader!=null)playerHeader.setVisibility("guia".equals(panelKind)?View.GONE:shown);
@@ -992,6 +997,7 @@ public final class NativePlayerActivity extends Activity {
                 subtitle.isEmpty()?View.GONE:View.VISIBLE);
         }
     }
+    private boolean pipPresenting(){return pipEntering||(Build.VERSION.SDK_INT>=26&&isInPictureInPictureMode());}
     private boolean pipSupported(){
         return Build.VERSION.SDK_INT>=26&&getPackageManager()
             .hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE);
@@ -999,46 +1005,29 @@ public final class NativePlayerActivity extends Activity {
     private PictureInPictureParams pipParams(){
         int w=16,h=9;
         if(alternate!=null&&alternateState!=null&&alternateState.width>0&&alternateState.height>0){w=alternateState.width;h=alternateState.height;}
-        else if(player!=null){
-            VideoSize size=player.getVideoSize();
-            if(size.width>0&&size.height>0){w=size.width;h=size.height;}
-        }
+        else if(player!=null){VideoSize size=player.getVideoSize();if(size.width>0&&size.height>0){w=Math.max(1,Math.round(size.width*size.pixelWidthHeightRatio));h=size.height;}}
         double ratio=NativeParity.pipAspect(w,h);
-        PictureInPictureParams.Builder builder=new PictureInPictureParams.Builder()
-            .setAspectRatio(new Rational((int)Math.round(ratio*1000),1000));
-        Rect hint=new Rect();
-        View visible=alternate==null?view:alternate.view();if(visible!=null&&visible.getGlobalVisibleRect(hint))builder.setSourceRectHint(hint);
-        if(Build.VERSION.SDK_INT>=31)builder.setAutoEnterEnabled(false);
-        return builder.build();
+        PictureInPictureParams.Builder builder=new PictureInPictureParams.Builder().setAspectRatio(new Rational((int)Math.round(ratio*1000),1000));
+        Rect hint=new Rect(),bounds=new Rect();View visible=alternate==null?(view==null?null:view.getVideoSurfaceView()):alternate.view();
+        if(visible!=null&&visible.getGlobalVisibleRect(hint)&&stage!=null&&stage.getGlobalVisibleRect(bounds)&&hint.intersect(bounds))builder.setSourceRectHint(hint);
+        if(Build.VERSION.SDK_INT>=31){builder.setAutoEnterEnabled(false);builder.setSeamlessResizeEnabled(true);}return builder.build();
+    }
+    private void hidePipChrome(){
+        closeTrackPanel(false);closePanels();handler.removeCallbacks(hideOsd);setOsdVisible(false);
+        if(loadingChip!=null)loadingChip.setVisibility(View.GONE);if(seekHint!=null)seekHint.setVisibility(View.GONE);
+        if(episodeActionPanel!=null)episodeActionPanel.setVisibility(View.GONE);if(errorCard!=null)errorCard.setVisibility(View.GONE);
     }
     private void enterPip(){
-        if(!pipSupported()){
-            Toast.makeText(this,"PiP não disponível neste aparelho",Toast.LENGTH_SHORT).show();
-            return;
-        }
-        // Video only in PiP: no OSD/controller inside the small window.
-        closeTrackPanel(false);closePanels();handler.removeCallbacks(hideOsd);setOsdVisible(false);
-        if(loadingChip!=null)loadingChip.setVisibility(View.GONE);
-        if(seekHint!=null)seekHint.setVisibility(View.GONE);
-        if(episodeActionPanel!=null)episodeActionPanel.setVisibility(View.GONE);
-        try{enterPictureInPictureMode(pipParams());}
-        catch(Exception e){
-            showOsd();
-            Toast.makeText(this,"Não foi possível abrir o PiP",Toast.LENGTH_SHORT).show();
-        }
+        if(!pipSupported()){Toast.makeText(this,"Janela flutuante não disponível neste aparelho",Toast.LENGTH_SHORT).show();return;}
+        if(player==null||pipPresenting())return;pipEntering=true;hidePipChrome();applyLiveZoom();
+        try{if(!enterPictureInPictureMode(pipParams()))throw new IllegalStateException("PiP indisponível");}
+        catch(Exception e){pipEntering=false;applyLiveZoom();if(failed&&errorCard!=null)errorCard.setVisibility(View.VISIBLE);showOsd();Toast.makeText(this,"Não foi possível abrir a janela flutuante",Toast.LENGTH_SHORT).show();}
     }
     @Override public void onPictureInPictureModeChanged(boolean inPip,Configuration config){
-        super.onPictureInPictureModeChanged(inPip,config);
-        if(inPip){
-            wasInPip=true;closeTrackPanel(false);closePanels();setOsdVisible(false);
-            if(loadingChip!=null)loadingChip.setVisibility(View.GONE);
-            if(seekHint!=null)seekHint.setVisibility(View.GONE);
-            if(episodeActionPanel!=null)episodeActionPanel.setVisibility(View.GONE);
-        }else{
-            // Back to fullscreen: restore landscape, bars and OSD cleanly.
-            forceLandscape();hideBars();showOsd();
-            if(tv){if(playButton!=null)playButton.requestFocus();else if(guideButton!=null)guideButton.requestFocus();}
-        }
+        super.onPictureInPictureModeChanged(inPip,config);pipEntering=false;
+        if(inPip){wasInPip=true;hidePipChrome();applyLiveZoom();handler.removeCallbacks(checkpoint);handler.postDelayed(checkpoint,CHECKPOINT_MS);observePlayerPresence();}
+        else{applyLiveZoom();if(isFinishing()||!foreground)return;forceLandscape();hideBars();if(failed&&errorCard!=null)errorCard.setVisibility(View.VISIBLE);showOsd();
+            if(tv){if(playButton!=null)playButton.requestFocus();else if(guideButton!=null)guideButton.requestFocus();}}
     }
     private void applyLiveZoom(){
         if(!live||view==null)return;float zoom=preferences.liveZoom()/100f;
@@ -2587,7 +2576,7 @@ public final class NativePlayerActivity extends Activity {
         return trackPanel;
     }
     private void trackDialog(int type){
-        if(stage==null||trackPanel!=null||variantPending())return;
+        if(stage==null||trackPanel!=null||variantPending()||pipPresenting())return;
         final boolean combined=type==TRACKS_COMBINED;
         final boolean variants=type==TRACKS_VARIANT_CONFIRM;
         final boolean quality=type==TRACKS_QUALITY;
@@ -2917,6 +2906,16 @@ public final class NativePlayerActivity extends Activity {
         altClosing=true;altCloseWaiters.add(completion);View oldView=old.view();if(stage!=null)stage.removeView(oldView);
         old.close(()->{altClosing=false;java.util.ArrayList<Runnable> queued=new java.util.ArrayList<>(altCloseWaiters);altCloseWaiters.clear();for(Runnable next:queued)next.run();});
     }
+    /** Same already-authorized MediaItem and decoder; no prepare or seek. */
+    private void adoptLiveSurface(String url,String output){
+        boolean xtream=liveHolder!=null&&"xtream".equals(liveHolder.session.mode);
+        activeLiveFormat=NativeRecoveryPolicy.detectFormat(url,sourceHint());
+        recovery=new NativeRecoveryPolicy(true,xtream,true,true,recoveryEngine(),output,activeLiveFormat);
+        NativeRecoveryPolicy.Candidate candidate=recovery.current();activeEngine=candidate.engine;liveOutput=candidate.format;
+        telemetry.reset(SystemClock.elapsedRealtime(),engineName(),formatName());
+        openingStarted=SystemClock.elapsedRealtime();liveAttemptStarted=openingStarted;bufferingSince=0;
+        failed=false;recovering=false;view.setVisibility(View.VISIBLE);applyLiveZoom();refreshTrackButtons();refreshOsdClock();
+    }
     private void beginLiveSource(String url,String output,boolean first){
         qualitySwitch=null;
         liveTerminalDetail="";liveRejected=false;liveRetryNotBefore=0;setResult(Activity.RESULT_CANCELED);
@@ -2990,7 +2989,7 @@ public final class NativePlayerActivity extends Activity {
         if(loadingChip!=null)loadingChip.setVisibility(View.GONE);
         if(playerPresence!=null)playerPresence.stop();
         if(errorDetail!=null)errorDetail.setText(detail);
-        if(errorCard!=null)errorCard.setVisibility(View.VISIBLE);
+        if(errorCard!=null)errorCard.setVisibility(pipPresenting()?View.GONE:View.VISIBLE);
         if(!live){if(vodRejected)cancelVariantLookup();else if(NativeRecoveryPolicy.chooseVodAlternative(status))startInlineVariantLookup();refreshVodAlternativesAction();}
         showOsd();if(tv&&retryButton!=null)retryButton.requestFocus();
     }
@@ -3023,7 +3022,7 @@ public final class NativePlayerActivity extends Activity {
         recovering=false;failed=true;if(loadingChip!=null)loadingChip.setVisibility(View.GONE);
         if(playerPresence!=null)playerPresence.stop();
         if(alternate!=null)closeAlternate(()->{});if(player!=null){player.pause();player.stop();player.clearMediaItems();}
-        if(errorDetail!=null)errorDetail.setText(detail);if(errorCard!=null)errorCard.setVisibility(View.VISIBLE);view.setVisibility(View.VISIBLE);showOsd();
+        if(errorDetail!=null)errorDetail.setText(detail);if(errorCard!=null)errorCard.setVisibility(pipPresenting()?View.GONE:View.VISIBLE);view.setVisibility(View.VISIBLE);showOsd();
         if(tv&&retryButton!=null)retryButton.requestFocus();
     }
     private void recoverLive(NativeRecoveryPolicy.Fault fault,int http,boolean watchdog){recoverLive(fault,http,watchdog,watchdog?"WATCHDOG":"ENGINE_ERROR",0);}
@@ -3064,10 +3063,13 @@ public final class NativePlayerActivity extends Activity {
         });
         AudioAttributes audio = new AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build();
-        DefaultTrackSelector selector=new DefaultTrackSelector(this);trackSelector=selector;
+        NativeEmbeddedLive.Handoff handoff=live?NativeLiveSession.claimPreview(liveHolder):null;
+        boolean transferred=handoff!=null&&NativeLivePresentation.acceptsHandoff(recoveryEngine(),"")&&handoff.matches(getIntent().getStringExtra("url"))&&handoff.claim(view);
+        if(handoff!=null&&!transferred)handoff.discard();
+        DefaultTrackSelector selector=transferred?handoff.selector:new DefaultTrackSelector(this);trackSelector=selector;
         // First-generation AFTM officially supports up to 1080p30; prefer AVC
         // and never deliberately choose an out-of-bounds video rendition.
-        if(NativeDisplay.firstGenFire(Build.MANUFACTURER,Build.MODEL)){
+        if(!transferred&&NativeDisplay.firstGenFire(Build.MANUFACTURER,Build.MODEL)){
             selector.setParameters(selector.buildUponParameters().setMaxVideoSize(1920,1080)
                 .setMaxVideoFrameRate(30).setPreferredVideoMimeType(MimeTypes.VIDEO_H264)
                 .setExceedVideoConstraintsIfNecessary(false)
@@ -3079,7 +3081,7 @@ public final class NativePlayerActivity extends Activity {
         }
         // Buffer tuned per kind: live starts fast on zap but holds enough to
         // avoid rebuffer flicker; VOD buffers deeper for stable seek/resume.
-        media3Buffer=preferences.effective(live);activeBuffer=media3Buffer;int[] buffer=NativePlaybackPrefs.durations(media3Buffer,live);
+        media3Buffer=transferred?handoff.bufferProfile:preferences.effective(live);activeBuffer=media3Buffer;int[] buffer=NativePlaybackPrefs.durations(media3Buffer,live);
         DefaultLoadControl loadControl=new DefaultLoadControl.Builder()
             .setBufferDurationsMs(buffer[0],buffer[1],buffer[2],buffer[3])
             .setPrioritizeTimeOverSizeThresholds(true)
@@ -3087,16 +3089,16 @@ public final class NativePlayerActivity extends Activity {
         DataSource.Factory source=fixtureMedia==null?checked:new DefaultDataSource.Factory(this);
         if(BuildConfig.DEBUG&&previewLiveTestSource!=null&&live)source=previewLiveTestSource;
         if(BuildConfig.DEBUG&&previewVodTestSource!=null&&!live)source=previewVodTestSource;
-        player = new ExoPlayer.Builder(this,new androidx.media3.exoplayer.DefaultRenderersFactory(this).setEnableDecoderFallback(true)).setTrackSelector(selector)
+        player = transferred?handoff.player:new ExoPlayer.Builder(this,new androidx.media3.exoplayer.DefaultRenderersFactory(this).setEnableDecoderFallback(true)).setTrackSelector(selector)
             .setLoadControl(loadControl)
             .setMediaSourceFactory(new DefaultMediaSourceFactory(source))
             .setAudioAttributes(audio, true)
             .setHandleAudioBecomingNoisy(true)
             .setSeekBackIncrementMs(10000).setSeekForwardIncrementMs(10000).build();
-        view.setPlayer(player);
+        if(!transferred)view.setPlayer(player);adoptedPreview=transferred;
         player.addAnalyticsListener(new androidx.media3.exoplayer.analytics.AnalyticsListener(){
             @Override public void onRenderedFirstFrame(EventTime e,Object output,long renderTimeMs){if(alternate==null){
-                recordFrame();
+                presentationFrames++;recordFrame();
                 if(!live&&variantPending()&&e.windowIndex>=0&&e.windowIndex<e.timeline.getWindowCount()){
                     androidx.media3.common.Timeline.Window w=e.timeline.getWindow(e.windowIndex,new androidx.media3.common.Timeline.Window());
                     variantFrame(w.mediaItem.mediaId);
@@ -3158,7 +3160,8 @@ public final class NativePlayerActivity extends Activity {
                 refreshTrackButtons();refreshOpenTrackPanel();
             }
             @Override public void onVideoSizeChanged(VideoSize size) {
-                if(Build.VERSION.SDK_INT>=26&&isInPictureInPictureMode()){
+                if(live)applyLiveZoom();
+                if(pipPresenting()&&Build.VERSION.SDK_INT>=26){
                     try{setPictureInPictureParams(pipParams());}
                     catch(Exception ignored){}
                 }
@@ -3172,7 +3175,7 @@ public final class NativePlayerActivity extends Activity {
                 if(playing)pokeOsd();else{showOsd();}
             }
         });
-        if(live&&!liveTerminalDetail.isEmpty()){failed=true;if(errorDetail!=null)errorDetail.setText(liveTerminalDetail);if(errorCard!=null)errorCard.setVisibility(View.VISIBLE);showOsd();return;}
+        if(live&&!liveTerminalDetail.isEmpty()){failed=true;if(errorDetail!=null)errorDetail.setText(liveTerminalDetail);if(errorCard!=null)errorCard.setVisibility(pipPresenting()?View.GONE:View.VISIBLE);showOsd();return;}
         // A terminal refusal or throttle persists over Activity Stop/Start;
         // do not silently reopen the previously rejected source.
         if(!live&&!vodTerminalDetail.isEmpty()){
@@ -3187,7 +3190,8 @@ public final class NativePlayerActivity extends Activity {
         String startUrl=fixtureMedia;
         if(startUrl==null&&liveHolder!=null)startUrl=freshAuthorized(liveHolder.index);
         if(startUrl==null)startUrl=getIntent().getStringExtra("url");
-        if(live){beginLiveSource(startUrl,requestedOutput(),true);}
+        if(live&&transferred){adoptLiveSurface(startUrl,requestedOutput());}
+        else if(live){beginLiveSource(startUrl,requestedOutput(),true);}
         else{
             activeEngine="exo";activeLiveFormat="auto";telemetry.reset(SystemClock.elapsedRealtime(),"ExoPlayer","VOD");
             player.setMediaItem(vodMediaItem(startUrl,liveHolder==null?null:liveHolder.current(),getIntent().getStringExtra("mime")));player.setPlaybackSpeed(playbackSpeed);
@@ -3212,7 +3216,7 @@ public final class NativePlayerActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         if (Build.VERSION.SDK_INT <= 23) initialize();
-        boolean pip=Build.VERSION.SDK_INT>=26&&isInPictureInPictureMode();
+        boolean pip=pipPresenting();
         if(!pip){wasInPip=false;forceLandscape();hideBars();relaxOrientationDelayed();}
         if (player == null) return;
         foreground = true;
@@ -3221,20 +3225,21 @@ public final class NativePlayerActivity extends Activity {
         observePlayerPresence();
         handler.removeCallbacks(checkpoint);
         handler.postDelayed(checkpoint, CHECKPOINT_MS);
-        if(!pip)showOsd();
+        if(!pip){applyLiveZoom();if(failed&&errorCard!=null)errorCard.setVisibility(View.VISIBLE);showOsd();}
     }
 
     @Override protected void onPause() {
         if(liveQualityWindow!=null){android.app.Dialog dialog=liveQualityWindow;liveQualityWindow=null;dialog.setOnDismissListener(null);dialog.dismiss();}
         closeTrackPanel(false);foreground = false;
         handler.removeCallbacks(checkpoint);
-        boolean pip = Build.VERSION.SDK_INT >= 26 && isInPictureInPictureMode();
+        boolean pip=pipPresenting();
         if (player != null) {
             resumePlay=variantPending()&&progressSwitching?variantChange.tx.checkpoint().play:playingRequested();
             publishProgress();
             if(!pip){if(alternate!=null)alternate.pause();else player.pause();telemetry.state(SystemClock.elapsedRealtime(),false,false);}
         }
         if(!pip&&playerPresence!=null)playerPresence.stop();
+        if(pip){handler.postDelayed(checkpoint,CHECKPOINT_MS);hidePipChrome();observePlayerPresence();}
         // Fire OS 5/API 22 has limited decoder resources. Release during
         // pause, not only Stop, following Media3's older-device lifecycle.
         if (Build.VERSION.SDK_INT <= 23) release();
@@ -3242,7 +3247,7 @@ public final class NativePlayerActivity extends Activity {
     }
 
     @Override protected void onStop() {
-        boolean pip=Build.VERSION.SDK_INT>=26&&isInPictureInPictureMode();
+        boolean pip=pipPresenting();
         if(!pip){
             release();
             // PiP window was closed by the user: finish cleanly instead of
@@ -3254,7 +3259,7 @@ public final class NativePlayerActivity extends Activity {
 
     private void observePlayerPresence(){
         if(playerPresence==null||player==null||liveHolder==null)return;
-        boolean pip=Build.VERSION.SDK_INT>=26&&isInPictureInPictureMode();
+        boolean pip=pipPresenting();
         if((!foreground&&!pip)||failed||recovering||vodReloading||(!live&&progressSwitching)){playerPresence.stop();return;}
         String state;
         if(alternate!=null){if(alternateState==null||alternateState.state==NativeAlternateLiveEngine.State.ERROR||alternateState.state==NativeAlternateLiveEngine.State.ENDED||alternateState.state==NativeAlternateLiveEngine.State.CLOSED){playerPresence.stop();return;}
