@@ -88,6 +88,40 @@ class GroupedVodTests(unittest.TestCase):
         raw=self.store.vod_browse('owner',rev,'movie')
         self.assertEqual(raw['total'],13)
 
+    def test_explicit_category_variant_labels_and_unresolved_year(self):
+        rows=[
+            ('movie','FILMES','Obra','year="2021"'),
+            ('movie','FILMES | LEGENDADOS','Obra','year="2021"'),
+            ('movie','FILMES 4K','Obra','year="2021"'),
+            ('movie','FILMES - DUBLADOS','Obra','year="2021"'),
+            ('movie','FILMES | DUBLADOS','Obra',''),
+            ('movie','FILMES | LEGENDADOS','Obra','year="2022"'),
+            ('series','Séries','Exemplo (2021) S01E01',''),
+            ('series','SÉRIES | LEGENDADAS','Exemplo (2021) S01E01',''),
+            ('series','SÉRIES - DUBLADAS','Exemplo (2021) S01E02',''),
+            ('series','SERIES FULL HD','Exemplo (2021) S01E02',''),
+            ('series','SÉRIES | LEGENDADAS','Exemplo S01E01',''),
+        ]
+        rev=self.load(rows)
+        sources=variants(self.store,'owner',rev,'movie',1)['items']
+        self.assertEqual([r['seq'] for r in sources],[1,2,3,4])
+        self.assertEqual(sources[1]['variant_subtitles'],'legendado')
+        self.assertEqual(sources[2]['variant_quality'],'4K')
+        self.assertEqual(sources[3]['variant_audio'],'dublado')
+        self.assertEqual([r['seq'] for r in variants(self.store,'owner',rev,'movie',5)['items']],[5])
+        self.assertEqual([r['seq'] for r in variants(self.store,'owner',rev,'movie',6)['items']],[6])
+        eps=episodes(self.store,'owner',rev,7)
+        self.assertEqual([(e['episode'],e['variants_count']) for e in eps],[('1',2),('2',2)])
+        ep1=variants(self.store,'owner',rev,'episode',7)['items']
+        ep2=variants(self.store,'owner',rev,'episode',9)['items']
+        self.assertEqual(ep1[1]['variant_subtitles'],'legendado')
+        self.assertEqual(ep2[0]['variant_audio'],'dublado')
+        self.assertEqual(ep2[1]['variant_quality'],'Full HD')
+        self.assertEqual([r['seq'] for r in variants(self.store,'owner',rev,'episode',11)['items']],[11])
+        from vod_grouped_index import describe
+        self.assertEqual(describe('movie','Obra','FILMES | Ação HD',{'year':'2021'},1)[10],'')
+        self.assertEqual(describe('movie','Obra','FILMES | Não Legendados',{'year':'2021'},1)[12],'')
+
     def test_old_algorithm_marker_retrofit_keeps_raw_revision(self):
         rev=self.load([('movie','A','Filme','year="2021"'),('movie','B','Filme (2021)','')])
         with self.store.connect() as db:
@@ -112,6 +146,10 @@ class GroupedVodTests(unittest.TestCase):
         movies=f.answers[('get_vod_streams','')]
         movies[0].update(name='Filme',releaseDate='2003-01-01')
         movies[1].update(name='Filme (2003)')
+        movies[2].update(name='Filme (2003)')
+        f.answers[('get_vod_categories','')][1]['category_name']='FILMES | LEGENDADOS'
+        f.answers[('get_series_categories','')][1]['category_name']='SÉRIES - DUBLADAS'
+        f.answers[('get_series','')][2].update(name='Série (2020)')
         with sqlite3.connect(':memory:') as db:
             db.execute('CREATE TABLE direct_playlists(owner,revision,source)')
             db.execute('CREATE TABLE catalog_vod_group_optin(owner PRIMARY KEY)')
@@ -131,12 +169,14 @@ class GroupedVodTests(unittest.TestCase):
             response=direct.vod_browse('owner','r1',f.source,'movie',vod_groups=True)
             self.assertEqual((response['total'],response['catalog_total'],response['vod_groups']),(1,1,True))
             self.assertEqual([c['count'] for c in response['categories']],[1,1])
-            self.assertEqual(direct.vod_browse('owner','r1',f.source,'movie',vod_groups=True,query='L')['total'],1)
+            self.assertEqual(direct.vod_browse('owner','r1',f.source,'movie',vod_groups=True,query='legendado')['total'],1)
             self.assertEqual(direct.vod_browse('owner','r1',f.source,'movie')['total'],3)
-            index=xtream_indexed(direct,'owner','r1','movie');names={'1':'One','2':'Two'}
+            index=xtream_indexed(direct,'owner','r1','movie');names={'1':'One','2':'FILMES | LEGENDADOS'}
             page=xtream_work_sources(index,names,'1','1',limit=1)
             self.assertEqual(page['anchor']['id'],'1');self.assertEqual(page['next'],1)
-            self.assertEqual({r['id'] for r in xtream_work_sources(index,names,'2','3')['items']},{'1','2','3'})
+            group_sources=xtream_work_sources(index,names,'2','3')['items']
+            self.assertEqual({r['id'] for r in group_sources},{'1','2','3'})
+            self.assertEqual(next(r for r in group_sources if r['id']=='3')['variant_subtitles'],'legendado')
             self.assertEqual(f.calls,before)
             from vod_grouped_index import xt_ready,xt_build,GROUP_ALGORITHM
             self.assertTrue(xt_ready(db,index.collection,'movie'))
