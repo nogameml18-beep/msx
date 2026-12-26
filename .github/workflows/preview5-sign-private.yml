@@ -98,6 +98,14 @@ jobs:
               assert os.environ["UI_RUN"]=="51857111213"
               assert os.environ["ARTIFACT_ID"]=="17876835385"
               assert os.environ["APK_SHA"]=="6539aac3a8b1e8e1fec88749c8ea5bebd73fbfc0aef0487fbf56561723b58589"
+          # Version 36 is restricted to the exact reviewed PR #296 candidate.
+          if os.environ["VERSION_CODE"]=="36":
+              candidate_branch="feat/native-preview5-unified-vod-live-223"
+              assert os.environ["TESTED_COMMIT"]=="e7627ccb095e0954bc7328b10cd6e7035d23fc5d"
+              assert os.environ["BUILD_RUN"]=="51872062076"
+              assert os.environ["UI_RUN"]=="51872062134"
+              assert os.environ["ARTIFACT_ID"]=="17882331946"
+              assert os.environ["APK_SHA"]=="12d79fd6c7e3d8576782b2236e95548f3d9fa7690e535b5be34c8608218fc8fc"
           for file, workflow in (("build.json",466160783), ("ui.json",466174206)):
               run=read(file)
               assert run["workflow_id"]==workflow
@@ -107,7 +115,7 @@ jobs:
               assert run["event"]=="pull_request" and run["status"]=="completed" and run["conclusion"]=="success"
           jobs=read("jobs.json")["jobs"]
           expected={"Mobile API 35 journey","Mobile API 35 playback","Tablet API 35","Legacy Android TV API 22","Modern Android TV API 36"}
-          if os.environ["VERSION_CODE"]=="35":
+          if os.environ["VERSION_CODE"] in ("35","36"):
               expected.remove("Tablet API 35")
               expected.update({"Tablet API 35 journey","Tablet API 35 playback"})
           assert {job["name"] for job in jobs if job["conclusion"]=="success"}==expected
