@@ -1,7 +1,7 @@
 name: Android native emulator UI
 on:
   pull_request:
-    branches: [android-tv-apk-v1]
+    branches: [android-tv-apk-v1, feat/native-preview5-premium-vod-menus-224]
     paths:
       - 'android-native/**'
       - '.github/workflows/test-android-native-emulators.yml'
