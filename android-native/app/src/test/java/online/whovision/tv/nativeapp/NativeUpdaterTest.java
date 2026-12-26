@@ -68,4 +68,24 @@ public final class NativeUpdaterTest {
         assertTrue(NativeUpdatePolicy.shouldOffer(38,37,false));
         assertTrue(NativeUpdatePolicy.shouldOffer(37,37,true));
     }
+    @Test public void premiumProgressUsesActualBytesAndSeparatesVerification(){
+        assertEquals(68,NativeUpdatePresentation.percent(68000000,100000000));
+        assertEquals(99,NativeUpdatePresentation.percent(99999999,100000000));
+        assertEquals(100,NativeUpdatePresentation.percent(100000000,100000000));
+        assertEquals(0,NativeUpdatePresentation.percent(0,100000000));
+        assertEquals(-1,NativeUpdatePresentation.percent(12,0));
+        assertEquals("Baixando atualização",NativeUpdatePresentation.title(NativeUpdatePresentation.Stage.DOWNLOAD));
+        assertEquals("Verificando segurança",NativeUpdatePresentation.title(NativeUpdatePresentation.Stage.VERIFY));
+        assertEquals("Atualização pronta",NativeUpdatePresentation.title(NativeUpdatePresentation.Stage.READY));
+        assertTrue(NativeUpdatePresentation.detail(NativeUpdatePresentation.Stage.READY).contains("assinatura verificados"));
+        assertFalse(NativeUpdatePresentation.detail(NativeUpdatePresentation.Stage.DOWNLOAD).contains("assinatura"));
+    }
+    @Test public void releaseNotesRemainConciseAndPlainText(){
+        assertEquals("Melhorias\nCorreções",NativeUpdatePresentation.notes("  Melhorias\r\n\nCorreções"+(char)1+"  "));
+        assertEquals("",NativeUpdatePresentation.notes(null));
+        String lines=NativeUpdatePresentation.notes("1\n2\n3\n4\n5\n6\n7\n8");
+        assertEquals("1\n2\n3\n4\n5\n6\n…",lines);
+        char[] longText=new char[1200];java.util.Arrays.fill(longText,'a');
+        assertEquals(751,NativeUpdatePresentation.notes(new String(longText)).length());
+    }
 }

@@ -132,6 +132,37 @@ public final class NativeUiSmokeTest {
         new NativeTokenStore(target).clear();
     }
 
+    @Test public void premiumOtaShowsOneRealPercentThenVerificationAndReady()throws Exception{
+        final java.util.concurrent.atomic.AtomicReference<NativeUpdateDialog> shown=new java.util.concurrent.atomic.AtomicReference<>();
+        try{
+            instrumentation.runOnMainSync(()->{
+                NativeUpdateDialog card=new NativeUpdateDialog(activity,NativeUpdatePresentation.Stage.DOWNLOAD,
+                    "2.0.25","2.0.26",100000000,null,null,null,"Cancelar",null,null);
+                shown.set(card);card.show();card.update(NativeUpdatePresentation.Stage.DOWNLOAD,68000000,100000000);
+            });
+            assertTrue(ui.wait(Until.hasObject(By.text("Baixando atualização")),5000));
+            assertEquals("Exactly one genuine percentage",1,ui.findObjects(By.text("68%")).size());
+            UiObject2 value=ui.findObject(By.text("68%"));assertNotNull(value);
+            android.graphics.Rect bounds=value.getVisibleBounds();
+            assertTrue("Download value fits screen",bounds.width()>0&&bounds.height()>0&&bounds.left>=0&&bounds.top>=0&&
+                bounds.right<=ui.getDisplayWidth()&&bounds.bottom<=ui.getDisplayHeight());
+            instrumentation.runOnMainSync(()->shown.get().update(NativeUpdatePresentation.Stage.VERIFY,100000000,100000000));
+            assertTrue(ui.wait(Until.hasObject(By.text("Verificando segurança")),5000));
+            assertFalse(ui.hasObject(By.text("68%")));assertFalse(ui.hasObject(By.text("100%")));
+            instrumentation.runOnMainSync(()->{
+                shown.get().dialog.dismiss();
+                NativeUpdateDialog card=new NativeUpdateDialog(activity,NativeUpdatePresentation.Stage.READY,
+                    "2.0.25","2.0.26",100000000,null,null,null,"Continuar",null,null);
+                shown.set(card);card.show();
+            });
+            assertTrue(ui.wait(Until.hasObject(By.text("Atualização pronta")),5000));
+            assertTrue(ui.hasObject(By.textContains("assinatura verificados")));
+            assertFalse(ui.hasObject(By.text("100%")));
+        }finally{
+            if(shown.get()!=null)instrumentation.runOnMainSync(()->shown.get().dialog.dismiss());
+        }
+    }
+
     @Test public void privateOtaPromptIsOptionalAndDeclineIsPerVersion()throws Exception{
         android.content.SharedPreferences prefs=target.getSharedPreferences("wv_native_update",Context.MODE_PRIVATE);
         prefs.edit().clear().commit();
