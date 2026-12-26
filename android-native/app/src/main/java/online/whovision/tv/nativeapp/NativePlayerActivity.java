@@ -146,6 +146,7 @@ public final class NativePlayerActivity extends Activity {
     private LinearLayout episodeActionPanel;
     private Button skipOpeningButton,nextEpisodeButton;
     private JSONObject nextEpisodeCandidate;
+    private boolean manualOpeningUsed;
     private TextView playerState,programTitle,programNext,titleView,categoryView;
     private TextView errorDetail,timeNow,timeEnd,playCaption,favoriteCaption;
     private TextView clockTimeView,clockDateView,seekHintText;
@@ -292,6 +293,7 @@ public final class NativePlayerActivity extends Activity {
         live = getIntent().getBooleanExtra("live", false);
         liveHolder=NativeLiveSession.get();
         hasSwitchedVod=state!=null&&state.getBoolean("switched_vod",false);
+        manualOpeningUsed=state!=null&&state.getBoolean("manual_opening_used",false);
         if(!live&&hasSwitchedVod&&liveHolder==null){
             // Cannot recreate a switched episode from the original Intent's
             // receiver alone. Its last authorized checkpoint is preserved.
@@ -771,8 +773,10 @@ public final class NativePlayerActivity extends Activity {
         LinearLayout.LayoutParams nextParams=new LinearLayout.LayoutParams(-2,-2);
         nextParams.topMargin=dp(8);episodeActionPanel.addView(nextEpisodeButton,nextParams);
         episodeActionPanel.setVisibility(View.GONE);
-        FrameLayout.LayoutParams panel=new FrameLayout.LayoutParams(-2,-2,Gravity.END|Gravity.CENTER_VERTICAL);
-        panel.rightMargin=dp(tv?32:18);
+        // Side invitation above the transport bar, with a stable position
+        // while OSD visibility changes; never cover its controls.
+        FrameLayout.LayoutParams panel=new FrameLayout.LayoutParams(-2,-2,Gravity.END|Gravity.BOTTOM);
+        panel.rightMargin=dp(tv?32:18);panel.bottomMargin=dp(tv?150:126);
         stage.addView(episodeActionPanel,panel);
     }
     private NativeEpisodeActions.Opening currentOpening(){
@@ -781,7 +785,7 @@ public final class NativePlayerActivity extends Activity {
                 ||player.getPlaybackState()!=Player.STATE_READY)return null;
         JSONObject current=liveHolder.current();
         return NativeEpisodeActions.opening(current,player.getCurrentPosition(),
-            player.getDuration(),player.isCurrentMediaItemSeekable(),preferences.skipOpeningSeconds());
+            player.getDuration(),player.isCurrentMediaItemSeekable(),preferences.skipOpeningSeconds(),manualOpeningUsed);
     }
     private void refreshEpisodeActions(){
         if(episodeActionPanel==null)return;
@@ -791,11 +795,12 @@ public final class NativePlayerActivity extends Activity {
             &&(guidePanel==null||guidePanel.getVisibility()!=View.VISIBLE);
         if(!available){episodeActionPanel.setVisibility(View.GONE);return;}
         NativeEpisodeActions.Opening opening=currentOpening();
-        boolean next=NativeEpisodeActions.nextVisible(liveHolder.current(),nextEpisodeCandidate!=null,
+        boolean next=NativeEpisodeActions.nextVisible(liveHolder.current(),nextEpisodeCandidate!=null
+            &&(!nextEpisodeCandidate.optBoolean("adult")||liveHolder.session.parentalUnlocked()),
             player.getCurrentPosition(),player.getDuration(),player.getPlaybackState()==Player.STATE_ENDED);
         if(opening!=null&&!opening.label.equals(skipOpeningButton.getText().toString())){
             skipOpeningButton.setText(opening.label);
-            skipOpeningButton.setContentDescription(opening.label+(opening.exact?"":" · Mantenha pressionado para mudar duração"));
+            skipOpeningButton.setContentDescription(opening.label+(opening.exact?"":" · avanço manual; mantenha pressionado para mudar duração"));
         }
         // Do not repeatedly request focus while the viewer watches; D-pad UP
         // can reach these contextual actions directly once they are visible.
@@ -803,13 +808,20 @@ public final class NativePlayerActivity extends Activity {
         skipOpeningButton.setVisibility(opening==null?View.GONE:View.VISIBLE);
         nextEpisodeButton.setVisibility(next?View.VISIBLE:View.GONE);
         episodeActionPanel.setVisibility(opening==null&&!next?View.GONE:View.VISIBLE);
-        if(losingFocus&&tv&&osdVisible&&playButton!=null)playButton.requestFocus();
+        if(losingFocus&&tv){
+            if(osdVisible&&playButton!=null)playButton.requestFocus();
+            else if(view!=null)view.requestFocus();
+        }
     }
     private void skipOpening(){
         if(variantPending())return;
         NativeEpisodeActions.Opening opening=currentOpening();
         if(opening==null)return;
         long delta=opening.target-player.getCurrentPosition();
+        // Consume a manual invitation before invoking the seek, even if
+        // Media3 updates its current position asynchronously. Exact markers
+        // may still be offered again after a deliberate seek into the intro.
+        if(!opening.exact)manualOpeningUsed=true;
         player.seekTo(opening.target);
         showSeekTarget(opening.target,delta);
         refreshOsdClock();
@@ -823,7 +835,7 @@ public final class NativePlayerActivity extends Activity {
             labels[i]="Avançar "+options[i]+" segundos";
             if(options[i]==preferences.skipOpeningSeconds())checked=i;
         }
-        new AlertDialog.Builder(this).setTitle("Abertura sem marcador · escolha o avanço manual")
+        new AlertDialog.Builder(this).setTitle("Escolha o avanço manual")
             .setSingleChoiceItems(labels,checked,(dialog,which)->{
                 preferences.setSkipOpeningSeconds(options[which]);
                 dialog.dismiss();refreshEpisodeActions();
@@ -1366,6 +1378,10 @@ public final class NativePlayerActivity extends Activity {
                 Toast.LENGTH_SHORT).show();
             refreshVodButtons();return;
         }
+        if(next.optBoolean("adult")&&!liveHolder.session.parentalUnlocked()){
+            Toast.makeText(this,"Conteúdo protegido.",Toast.LENGTH_SHORT).show();
+            refreshEpisodeActions();return;
+        }
         switchToItem(next);
     }
     private void toggleRelated(){
@@ -1459,6 +1475,9 @@ public final class NativePlayerActivity extends Activity {
                 Toast.LENGTH_LONG).show();
             return;
         }
+        // Keep consumption across source variants or a replay of this same
+        // confirmed episode; a genuinely different item starts fresh.
+        if(!NativeVodGroups.sameWork(previous,item)&&!NativeLiveSession.sameEpisode(previous,item))manualOpeningUsed=false;
         // Suppress stale callbacks while replacing the timeline; subsequent
         // checkpoints use the new current item and independent dedup state.
         lastSentPosition=-1;lastSentDuration=0;lastSentAt=0;lastDuration=0;
@@ -3468,6 +3487,7 @@ public final class NativePlayerActivity extends Activity {
         out.putLong("duration", lastDuration);
         out.putLong("progress_sequence",progressSequence);
         out.putBoolean("switched_vod",hasSwitchedVod);
+        out.putBoolean("manual_opening_used",manualOpeningUsed);
         out.putBoolean("resume_play",
             variantPending()&&progressSwitching?variantChange.tx.checkpoint().play:foreground && player != null ? playingRequested() : resumePlay);
         out.putBoolean("fill_screen", fillScreen);
