@@ -1358,8 +1358,8 @@ public final class NativeMainActivity extends Activity {
         settingsRow(box,d,"Buffer",("auto".equals(prefs.liveMode())?"Automático · ":"")+NativePlaybackPrefs.label(prefs.effective(true)),()->choosePlaybackBuffer());
         settingsRow(box,d,"Player",engineLabel(prefs.liveEngine()),()->chooseLiveEngine());
         settingsRow(box,d,"Formato do ao vivo",NativeRecoveryPolicy.formatLabel(prefs.liveOutput())+(session!=null&&"m3u".equals(session.mode)?" · M3U mantém a fonte":""),()->chooseLiveFormat());
-        settingsRow(box,d,"Zoom do ao vivo",prefs.liveZoom()+"%",()->chooseLiveZoom());
-        settingsRow(box,d,"Enquadramento do ao vivo",prefs.cover()?"Preencher tela":"Imagem completa",()->{prefs.set("fit",prefs.cover()?"contain":"cover");playerSettings();});
+        settingsRow(box,d,"Zoom do ao vivo","auto".equals(prefs.liveAspectMode())?"Automático":prefs.liveZoom()+"%",()->chooseLiveZoom());
+        settingsRow(box,d,"Enquadramento do ao vivo","auto".equals(prefs.liveAspectMode())?"Automático":prefs.cover()?"Preencher tela":"Imagem completa",()->chooseLiveZoom());
         settingsRow(box,d,"Tempo de abertura",prefs.timing()?"Mostrar":"Não mostrar",()->{prefs.setEnabled("timing",!prefs.timing());playerSettings();});
         settingsRow(box,d,"Maratona inteligente",prefs.marathon()?"Ativada · próximo episódio":"Desativada",()->{prefs.setEnabled("marathon",!prefs.marathon());playerSettings();});
         box.addView(text("Automático prioriza a fonte rápida e estável. As opções de motor e buffer são aplicadas na próxima abertura. Alternativas só são tentadas após falha.",12,MUTED,false));gap(box,8);
@@ -1389,7 +1389,9 @@ public final class NativeMainActivity extends Activity {
     }
     private void chooseLiveZoom(){
         NativePlaybackPrefs prefs=playbackPrefs();LinearLayout box=linear(LinearLayout.VERTICAL);Dialog d=sheet("Zoom do ao vivo",box,500);
-        for(int value:new int[]{100,110,120,130,150}){box.addView(button(value+"%"+(value==prefs.liveZoom()?" ✓":""),value==prefs.liveZoom(),()->{prefs.setLiveZoom(value);d.dismiss();playerSettings();}));gap(box,6);}displaySheet(d,500);
+        String mode=prefs.liveAspectMode();for(String option:new String[]{"auto","contain","cover"}){String text="auto".equals(option)?"Automático (recomendado)":"cover".equals(option)?"Preencher tela":"Imagem inteira · 100%";
+            box.addView(button(text+(option.equals(mode)?" ✓":""),option.equals(mode),()->{prefs.setLiveAspect(option,100);d.dismiss();playerSettings();}));gap(box,6);}
+        for(int value:new int[]{110,120,130,150}){boolean selected="manual".equals(mode)&&value==prefs.liveZoom();box.addView(button("Zoom "+value+"%"+(selected?" ✓":""),selected,()->{prefs.setLiveAspect("manual",value);d.dismiss();playerSettings();}));gap(box,6);}displaySheet(d,500);
     }
     private void chooseBuffer(boolean live){
         NativePlaybackPrefs prefs=playbackPrefs();String[] modes={"fast","normal","stable"};String current=live?prefs.liveManual():prefs.buffer();
