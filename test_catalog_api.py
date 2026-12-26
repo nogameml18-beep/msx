@@ -2108,7 +2108,19 @@ class ApiTests(unittest.TestCase):
                 self.assertEqual(self.post('/api/device/catalog/page',dict(body,version='0'*32))[0],400)
             with original() as db:
                 self.assertEqual(db.execute('SELECT seen FROM devices WHERE code=?',(owner,)).fetchone()[0],0)
-        with original() as db:db.execute('UPDATE devices SET blocked=1 WHERE code=?',(owner,))
+        # First-use accounting is not telemetry. Under SQLITE_FULL the
+        # status must not return active on an uncommitted billing record.
+        with original() as db:
+            db.execute('UPDATE billing_device_usage SET first_used_at=NULL WHERE code=?',(owner,))
+            db.execute('CREATE TRIGGER pressure_first_use BEFORE UPDATE OF first_used_at ON billing_device_usage BEGIN INSERT INTO pressure_fixture VALUES(zeroblob(1048576)); END')
+        with patch.object(server,'connect',exhausted):
+            status,error,_=self.post('/api/device/status',{'token':token})
+            self.assertEqual(status,503)
+            self.assertEqual(error['state'],'storage')
+        with original() as db:
+            self.assertIsNone(db.execute('SELECT first_used_at FROM billing_device_usage WHERE code=?',(owner,)).fetchone()[0])
+            db.execute('UPDATE devices SET blocked=1 WHERE code=?',(owner,))
+
         with patch.object(server,'connect',exhausted):
             self.assertEqual(self.post('/api/device/catalog/page',body)[0],403)
             self.assertEqual(self.post('/api/device/catalog/play',dict(body,seq=2))[0],403)
