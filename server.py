@@ -17875,6 +17875,7 @@ class Handler(BaseHTTPRequestHandler):
         artwork_only=d.get('artwork_only') is True
         provider_artwork=d.get('provider_artwork') is True
         hero_artwork=d.get('hero_artwork') is True
+        premium_artwork=d.get('premium_artwork') is True and artwork_only and not provider_artwork and not legacy
         if 'hero_artwork' in d and not (hero_artwork and artwork_only and not provider_artwork):
             return self.send(400,{'error':'Referência de imagem inválida'})
         if 'provider_artwork' in d and not (provider_artwork and artwork_only):
@@ -17883,7 +17884,7 @@ class Handler(BaseHTTPRequestHandler):
         if 'artwork_only' in d and (not artwork_only or has_actor):
             return self.send(400,{'error':'Referência de imagem inválida'})
         series_fields={'token','version','category','id','seq','actor','actor_name','artwork_only','provider_artwork','hero_artwork','parental_filter','parental_grant','adult_category'}
-        if artwork_only:series_fields.add('legacy_index')
+        if artwork_only:series_fields.update(('legacy_index','premium_artwork'))
         if series and (legacy and not artwork_only or set(d)-series_fields):
             return self.send(400,{'error':'Referência de série inválida'})
         current,status=device()
@@ -18053,7 +18054,7 @@ class Handler(BaseHTTPRequestHandler):
         backdrop_candidates=playlist_candidates(item,info,backdrop=True)
         def select(candidates,wide=False,verify=False):
             return select_playlist_art(ARTWORK_THUMBS,candidates,scope,
-                credentials=private,backdrop=wide,verify=verify,series_poster=series and not wide,movie_poster=not series and not wide)
+                credentials=private,backdrop=wide,verify=verify,series_poster=series and not wide,movie_poster=not series and not wide,premium=premium_artwork)
         if artwork_only:
             # The provider-only route remains a lightweight grant issuer.
             # Explicit fallback routes prove failure from the scoped provider
@@ -18086,7 +18087,18 @@ class Handler(BaseHTTPRequestHandler):
                 response['backdrop_source']='playlist'
             if 'pending' in (poster_state,backdrop_state):
                 response['artwork_pending']=True
-            if not provider_artwork:
+            if premium_artwork:
+                from artwork_thumbs import premium_tmdb_url
+                if known['year'] and (poster_state=='none' or hero_artwork and backdrop_state=='none'):
+                    found=MOVIE_METADATA.hero_art(use_name,known['year'],series=series) or {}
+                    for label,state,wide in (('poster',poster_state,False),('backdrop',backdrop_state,True)):
+                        if state!='none' or wide and not hero_artwork:continue
+                        fixed=premium_tmdb_url(movie_meta.public_tmdb_art(found.get(label),wide),wide)
+                        if not fixed or verify_current()!=200:continue
+                        ref,resolved=select([fixed],wide,verify=True)
+                        if ref and resolved=='playlist':
+                            response[label]=ref;response[label+'_source']='tmdb_fallback'
+            elif not provider_artwork:
                 if hero_artwork and poster_state==backdrop_state=='none':
                     for field,raw in (MOVIE_METADATA.hero_art(use_name,known['year'],series=series) or {}).items():
                         if field not in ('backdrop','poster'):continue
@@ -21736,6 +21748,7 @@ class Handler(BaseHTTPRequestHandler):
                             return 403,{'error':'Dispositivo sem licença ativa'}
                     return None
                 def issue_page_artwork(rows,revision,source=None):
+                    premium=d.get('premium_artwork') is True and media_delivery.thumbnail_enabled() and media_delivery.EGRESS.allows(1) and path in ('/api/device/catalog/home','/api/device/catalog/vod-browse')
                     if policy.enabled:
                         # Avoid artwork grants/raw URLs for adult entries that would
                         # remain in browser caches beyond a PIN unlock window.
@@ -21755,7 +21768,7 @@ class Handler(BaseHTTPRequestHandler):
                     secrets=tuple(source.get('auth',{}).values()) if source else ()
                     # Tickets+status da página inteira em lote (1
                     # transação); o laço abaixo acerta o memo.
-                    ARTWORK_THUMBS.prepare_page(rows,scope,credentials=secrets)
+                    ARTWORK_THUMBS.prepare_page(rows,scope,credentials=secrets,premium=premium)
                     for item in rows:
                         # Do not blindly expose a provider URL; only a
                         # trusted direct reference or scoped JPEG ticket.
@@ -21766,12 +21779,12 @@ class Handler(BaseHTTPRequestHandler):
                             original=item.pop(direct_key,None)
                             item.pop(private_key,None)
                             ref,state=select_playlist_art(ARTWORK_THUMBS,candidates,scope,
-                                credentials=secrets,backdrop=wide,series_poster=item.get('kind')=='series' and not wide,movie_poster=item.get('kind')=='movie' and not wide)
+                                credentials=secrets,backdrop=wide,series_poster=item.get('kind')=='series' and not wide,movie_poster=item.get('kind')=='movie' and not wide,premium=premium)
                             item.pop(thumb_key,None)
                             if ref:item[thumb_key if ref.startswith(ARTWORK_PREFIX) else direct_key]=ref
                             label='backdrop' if wide else 'poster'
                             item[label+'_source']='playlist' if ref else 'none'
-                            item[label+'_available']=playlist_art_available(ARTWORK_THUMBS,candidates,scope,credentials=secrets,backdrop=wide,series_poster=item.get('kind')=='series' and not wide,movie_poster=item.get('kind')=='movie' and not wide)
+                            item[label+'_available']=playlist_art_available(ARTWORK_THUMBS,candidates,scope,credentials=secrets,backdrop=wide,series_poster=item.get('kind')=='series' and not wide,movie_poster=item.get('kind')=='movie' and not wide,premium=premium)
                             if state=='pending':item['artwork_pending']=True;item[label+'_pending']=True
                         for alias in ('_provider_posters','_provider_metadata','poster','cover','stream_icon','cover_big','movie_image','tvg-logo','backdrop_path','backdrops','fanart'):
                             item.pop(alias,None)
@@ -21844,12 +21857,28 @@ class Handler(BaseHTTPRequestHandler):
                         originals=[dict(item) for item in result] if fast else []
                         issue_page_artwork(result,revision,selected[1] if selected else None)
                         for item in result:
-                            if fast:HOME_HERO_WARMUP.apply_fallback(ARTWORK_THUMBS,hero_scope,kind,item,credentials=home_private_credentials)
+                            if fast and d.get('premium_artwork') is not True:HOME_HERO_WARMUP.apply_fallback(ARTWORK_THUMBS,hero_scope,kind,item,credentials=home_private_credentials)
                             poster=item.get('thumb') or item.get('logo')
                             backdrop=item.get('backdrop_thumb') or item.get('backdrop')
                             if poster:item['poster_url']=poster
                             if backdrop:item['backdrop_url']=backdrop
-                        if fast:
+                        if fast and d.get('premium_artwork') is True:
+                            from premium_vod_artwork import PREMIUM_VOD_ARTWORK
+                            from home_curator import top10,hero_pool
+                            art_path=DB.with_suffix('.premium-vod-art.sqlite3')
+                            priority=top10(originals,kind)+hero_pool(originals)[:12]
+                            refs={(str(row.get('id',row.get('seq'))),str(row.get('category'))) for row in priority}
+                            visible=[row for row in result if (str(row.get('id',row.get('seq'))),str(row.get('category'))) in refs]
+                            PREMIUM_VOD_ARTWORK.apply(ARTWORK_THUMBS,hero_scope,visible,credentials=home_private_credentials,path=art_path,wide=True)
+                            # Recompute public refs after the scoped warmed result.
+                            for item in result:
+                                if item.get('thumb') or item.get('logo'):item['poster_url']=item.get('thumb') or item.get('logo')
+                                if item.get('backdrop_thumb') or item.get('backdrop'):item['backdrop_url']=item.get('backdrop_thumb') or item.get('backdrop')
+                            unique=list({str(row.get('id',row.get('seq')))+':'+str(row.get('category')):row for row in priority}.values())
+                            with suppress(Exception):
+                                hero_refreshing=PREMIUM_VOD_ARTWORK.request(ARTWORK_THUMBS,hero_scope,kind,unique,
+                                    credentials=home_private_credentials,metadata=MOVIE_METADATA,valid=home_artwork_valid(CATALOG_V3,device['code'],owner,revision),path=art_path,wide=True)
+                        elif fast:
                             with suppress(Exception):
                                 hero_refreshing=HOME_HERO_WARMUP.request(ARTWORK_THUMBS,hero_scope,kind,originals,
                                     credentials=home_private_credentials,metadata=MOVIE_METADATA,valid=home_artwork_valid(CATALOG_V3,device['code'],owner,revision))
@@ -21867,7 +21896,13 @@ class Handler(BaseHTTPRequestHandler):
                             public=static_artwork_url(item.get('logo'),tmdb=True)
                             if not public or public.scheme!='https':item.pop('logo',None)
                     from home_curator import home_layout
-                    payload={'version':revision,'items':result,'shelves':home_layout(result,kind),
+                    shelves=home_layout(result,kind)
+                    if d.get('premium_artwork') is True:
+                        from home_curator import item_identity
+                        real_wide=[item_identity(row) for row in result if row.get('backdrop_available') and
+                                   (row.get('backdrop_thumb') or row.get('backdrop')) and item_identity(row)]
+                        shelves['hero_candidates']=list(dict.fromkeys(real_wide+shelves['hero_candidates']))[:6]
+                    payload={'version':revision,'items':result,'shelves':shelves,
                              'hero_refreshing':hero_refreshing}
                     if grouped_home:payload['vod_groups']=True
                     if grouped_pending:payload.update(vod_groups=False,vod_groups_pending=True,refreshing=True)
@@ -21958,7 +21993,18 @@ class Handler(BaseHTTPRequestHandler):
                         return self.send(409,{'error':'Lista alterada; atualize o catálogo'})
                     denied=recheck_license()
                     if denied:return self.send(*denied)
+                    premium=d.get('premium_artwork') is True and d.get('artwork_thumbs') is True and kind in ('movie','series')
+                    originals=[dict(row) for row in result['items'][:24]] if premium else []
                     issue_page_artwork(result['items'],revision,source[1] if source else None)
+                    if premium:
+                        from premium_vod_artwork import PREMIUM_VOD_ARTWORK
+                        private=tuple(source[1].get('auth',{}).values()) if source else ()
+                        scope=(device['code'],owner,revision)
+                        art_path=DB.with_suffix('.premium-vod-art.sqlite3')
+                        PREMIUM_VOD_ARTWORK.apply(ARTWORK_THUMBS,scope,result['items'],credentials=private,path=art_path)
+                        with suppress(Exception):
+                            result['artwork_refreshing']=PREMIUM_VOD_ARTWORK.request(ARTWORK_THUMBS,scope,kind,originals,
+                                credentials=private,metadata=MOVIE_METADATA,valid=home_artwork_valid(CATALOG_V3,device['code'],owner,revision),path=art_path)
                     denied=recheck_license()
                     if denied:return self.send(*denied)
                     return self.send(200,result)
