@@ -45,7 +45,7 @@ def init(db):
     db.execute("CREATE INDEX IF NOT EXISTS reseller_parent_idx ON reseller_parents(parent_id)")
     db.execute("""CREATE TABLE IF NOT EXISTS reseller_profiles (
         group_id INTEGER PRIMARY KEY, phone TEXT NOT NULL DEFAULT '', created_at INTEGER)""")
-    _history_columns(db,"reseller_profiles",(("brand_name","TEXT NOT NULL DEFAULT ''"),))
+    _history_columns(db,"reseller_profiles",(("brand_name","TEXT NOT NULL DEFAULT ''"),("note","TEXT NOT NULL DEFAULT ''")))
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='reseller_accounts'").fetchone():
         _history_columns(db,"reseller_accounts",(("username","TEXT"),))
     db.execute("""CREATE TABLE IF NOT EXISTS reseller_audit (
@@ -104,17 +104,21 @@ def init(db):
     db.execute("""CREATE TABLE IF NOT EXISTS billing_archive_history (
         code TEXT PRIMARY KEY, archived_at INTEGER NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS billing_terms (
-        group_id INTEGER PRIMARY KEY, unit_cents INTEGER NOT NULL CHECK(unit_cents BETWEEN 1 AND 100000000),
-        basis TEXT NOT NULL CHECK(basis IN ('operations','devices','active_network')), due_day INTEGER NOT NULL CHECK(due_day BETWEEN 1 AND 28),
+        group_id INTEGER PRIMARY KEY, unit_cents INTEGER NOT NULL CHECK(unit_cents BETWEEN 0 AND 100000000),
+        basis TEXT NOT NULL CHECK(basis IN ('operations','devices','active_network')), due_day INTEGER NOT NULL CHECK(due_day BETWEEN 1 AND 31),
         updated_at INTEGER NOT NULL)""")
-    if "'active_network'" not in db.execute("SELECT sql FROM sqlite_master WHERE name='billing_terms'").fetchone()[0]:
+    _terms_sql=db.execute("SELECT sql FROM sqlite_master WHERE name='billing_terms'").fetchone()[0]
+    if "'active_network'" not in _terms_sql or "BETWEEN 1 AND 100000000" in _terms_sql :
         db.execute("ALTER TABLE billing_terms RENAME TO billing_terms_old")
         db.execute("""CREATE TABLE billing_terms (
-            group_id INTEGER PRIMARY KEY, unit_cents INTEGER NOT NULL CHECK(unit_cents BETWEEN 1 AND 100000000),
+            group_id INTEGER PRIMARY KEY, unit_cents INTEGER NOT NULL CHECK(unit_cents BETWEEN 0 AND 100000000),
             basis TEXT NOT NULL CHECK(basis IN ('operations','devices','active_network')),
-            due_day INTEGER NOT NULL CHECK(due_day BETWEEN 1 AND 28),updated_at INTEGER NOT NULL)""")
-        db.execute("INSERT INTO billing_terms SELECT * FROM billing_terms_old")
+            due_day INTEGER NOT NULL CHECK(due_day BETWEEN 1 AND 31),updated_at INTEGER NOT NULL)""")
+        db.execute("INSERT INTO billing_terms(group_id,unit_cents,basis,due_day,updated_at) SELECT group_id,unit_cents,basis,due_day,updated_at FROM billing_terms_old")
         db.execute("DROP TABLE billing_terms_old")
+    db.execute("""CREATE TABLE IF NOT EXISTS billing_ativos_terms (
+        group_id INTEGER PRIMARY KEY, min_cents INTEGER NOT NULL DEFAULT 0 CHECK(min_cents BETWEEN 0 AND 100000000000),
+        courtesy INTEGER NOT NULL DEFAULT 0 CHECK(courtesy IN (0,1)), first_due TEXT)""")
     db.execute("""CREATE TABLE IF NOT EXISTS monthly_invoices (
         id INTEGER PRIMARY KEY, group_id INTEGER NOT NULL, period TEXT NOT NULL, basis TEXT NOT NULL,
         quantity INTEGER NOT NULL, unit_cents INTEGER NOT NULL, total_cents INTEGER NOT NULL,
@@ -405,7 +409,7 @@ def detail(db, target, viewer, now):
     row=next((r for r in rows if r["group_id"]==target),None)
     if not row:raise PermissionError("Revenda não autorizada")
     allowed=can_manage(db,target,viewer)
-    profile=db.execute("SELECT phone,created_at FROM reseller_profiles WHERE group_id=?",(target,)).fetchone()
+    profile=db.execute("SELECT phone,created_at,note FROM reseller_profiles WHERE group_id=?",(target,)).fetchone()
     parent=db.execute("SELECT name FROM client_groups WHERE id=?",(row["parent_id"],)).fetchone()
     own=network(db,target)
     counts=dict(db.execute("""SELECT COUNT(*) AS total,
@@ -424,7 +428,7 @@ def detail(db, target, viewer, now):
             WHERE group_id=? ORDER BY id DESC LIMIT 100""",(target,))]
     return dict(row,phone=profile["phone"] if profile and allowed else "",
         created_at=profile["created_at"] if profile else None,parent_name=parent["name"] if parent else "Administrador",
-        counts=counts,monthly_capacity=monthly_usage(db,target,now),children=own,can_manage=allowed,
+        counts=counts,tvs_status=tvs_status(db,target,now),note=(profile["note"] if profile and allowed else ""),ativos_terms=(_terms(db,target) or {} if allowed else {}),monthly_capacity=monthly_usage(db,target,now),children=own,can_manage=allowed,
         manual_financial_block=manual_financial_block(db,target) if allowed else None,financial_blocked=financial_blocked(db,target,now),clients=clients,entries=entries,history=history,monthly_history=monthly_history,
         source_balance=balance(db,viewer) if viewer is not None else None,unlimited=viewer is None,
         can_grant_annual=viewer is None or annual_enabled(db,viewer),
@@ -1197,6 +1201,32 @@ def provider_start_trial(db,code,group,now):
     return provider_activate_paid(db,code,group,now)
 
 
+def _terms(db,group):
+    row=db.execute("SELECT * FROM billing_terms WHERE group_id=?",(group,)).fetchone()
+    if not row:return None
+    out=dict(row);extra=db.execute("SELECT min_cents,courtesy,first_due FROM billing_ativos_terms WHERE group_id=?",(group,)).fetchone()
+    out.update(dict(extra) if extra else {"min_cents":0,"courtesy":0,"first_due":None});return out
+
+def ativos_total(quantity,terms):
+    # Sistema de ativos: fatura = ativos x preco, com minimo mensal e cortesia.
+    if not terms or terms.get("courtesy"):return 0
+    total=quantity*terms["unit_cents"]
+    if quantity>0:total=max(total,terms.get("min_cents") or 0)
+    return total
+
+def tvs_status(db,group,now):
+    row=db.execute("""WITH RECURSIVE subtree(id) AS (
+        SELECT ? UNION SELECT p.group_id FROM reseller_parents p JOIN subtree s ON p.parent_id=s.id)
+        SELECT count(*) AS cadastradas,
+        COALESCE(sum(CASE WHEN d.expires>? AND d.blocked=0 THEN 1 ELSE 0 END),0) AS funcionando,
+        COALESCE(sum(CASE WHEN d.expires>? AND d.expires<=? AND d.blocked=0 THEN 1 ELSE 0 END),0) AS vencem_7d,
+        COALESCE(sum(CASE WHEN d.expires<=? THEN 1 ELSE 0 END),0) AS vencidas
+        FROM devices d JOIN client_meta m ON m.code=d.code
+        WHERE m.group_id IN (SELECT id FROM subtree) AND m.archived=0 AND m.category IN ('monthly','annual')""",
+        (group,now,now,now+7*86400,now)).fetchone()
+    out=dict(row);out["pct_em_dia"]=round(100*out["funcionando"]/out["cadastradas"]) if out["cadastradas"] else 100
+    return out
+
 def billable_network(db,group,now):
     """Monthly category only; an expired or manually blocked device remains billable until archived."""
     row=db.execute("""WITH RECURSIVE subtree(id) AS (
@@ -1219,7 +1249,7 @@ def billing_forecast(db,group,now,terms):
     if due:period=due[:7]
     return dict(usage,period=period,due_date=due,
         unit_cents=terms["unit_cents"] if terms and terms["basis"]=="active_network" else None,
-        total_cents=usage["billable"]*terms["unit_cents"] if terms and terms["basis"]=="active_network" else None)
+        total_cents=ativos_total(usage["billable"],terms) if terms and terms["basis"]=="active_network" else None,min_cents=terms.get("min_cents") if terms else None,courtesy=bool(terms.get("courtesy")) if terms else False)
 
 def billing_scope(db,viewer,group):
     if type(group) is not int or not 1<=group<=2**63-1:raise ValueError("Revenda inválida")
@@ -1252,7 +1282,7 @@ def billing_snapshot(db,viewer,group,now):
     creditor=parent_of(db,group)
     creditor_name=db.execute("SELECT name FROM client_groups WHERE id=?",(creditor,)).fetchone() if creditor is not None else None
     result["creditor_name"]="WhoVision" if creditor is None else creditor_name[0] if creditor_name else "Credor não encontrado"
-    terms=db.execute("SELECT * FROM billing_terms WHERE group_id=?",(group,)).fetchone()
+    terms=_terms(db,group)
     result["terms"]=dict(terms) if terms else None
     result["forecast"]=billing_forecast(db,group,now,terms)
     automation=db.execute("SELECT * FROM billing_automation WHERE group_id=?",(group,)).fetchone()
@@ -1275,16 +1305,16 @@ def billing_preview(db,group,period,now):
     start=int(datetime(year,month,1,tzinfo=tz).timestamp())
     year,month=year+(month==12),1 if month==12 else month+1
     end=int(datetime(year,month,1,tzinfo=tz).timestamp())
-    terms=db.execute("SELECT * FROM billing_terms WHERE group_id=?",(group,)).fetchone()
+    terms=_terms(db,group)
     if not terms:raise ValueError("Configure o preço e a forma de cobrança primeiro")
     if terms["basis"]=="active_network":
         forecast=billing_forecast(db,group,now,terms)
         if period!=forecast["period"]:raise ValueError("Selecione a competência do próximo vencimento; não reconstruímos contagens passadas")
         if forecast["total_cents"]>10**14:raise ValueError("Total acima do limite")
-        return {"group_id":group,"period":period,"basis":"active_network","quantity":forecast["billable"],"unit_cents":terms["unit_cents"],"total_cents":forecast["total_cents"],"due_date":forecast["due_date"],"issued":bool(db.execute("SELECT 1 FROM monthly_invoices WHERE group_id=? AND period=?",(group,period)).fetchone())}
+        return {"group_id":group,"period":period,"basis":"active_network","quantity":forecast["billable"],"unit_cents":terms["unit_cents"],"min_cents":terms.get("min_cents",0),"courtesy":bool(terms.get("courtesy")),"total_cents":forecast["total_cents"],"due_date":forecast["due_date"],"issued":bool(db.execute("SELECT 1 FROM monthly_invoices WHERE group_id=? AND period=?",(group,period)).fetchone())}
     if end>now:raise ValueError("Somente competências encerradas podem ser faturadas")
     counts=db.execute("SELECT count(*) AS operations,count(DISTINCT code) AS devices FROM monthly_operations WHERE group_id=? AND created_at>=? AND created_at<?",(group,start,end)).fetchone()
-    qty=counts[terms["basis"]];total=qty*terms["unit_cents"]
+    qty=counts[terms["basis"]];total=ativos_total(qty,terms)
     if total>10**14:raise ValueError("Total acima do limite")
     return {"group_id":group,"period":period,"basis":terms["basis"],"quantity":qty,"unit_cents":terms["unit_cents"],"total_cents":total,
         "due_date":f"{year:04d}-{month:02d}-{terms['due_day']:02d}","operations":counts["operations"],"devices":counts["devices"],
@@ -1301,7 +1331,7 @@ def billing_change(db,viewer,data,now):
     if action=="automation":
         enabled=data.get("enabled")
         if type(enabled) is not bool:raise ValueError("Escolha habilitado ou desabilitado")
-        terms=db.execute("SELECT * FROM billing_terms WHERE group_id=?",(group,)).fetchone()
+        terms=_terms(db,group)
         if enabled and (not terms or terms["basis"]!="active_network"):raise ValueError("Configure cobrança por TVs da rede primeiro")
         prior=db.execute("SELECT * FROM billing_automation WHERE group_id=?",(group,)).fetchone()
         if enabled and prior and prior["enabled"]:return {"ok":True}
@@ -1310,22 +1340,36 @@ def billing_change(db,viewer,data,now):
         return {"ok":True}
     if action=="terms":
         cents=data.get("unit_cents");basis=data.get("basis");day=data.get("due_day")
+        min_cents=data.get("min_cents",0);courtesy=data.get("courtesy",False);note=data.get("note");first_due=data.get("first_due")
+        if first_due is not None:
+            if not isinstance(first_due,str) or not re.fullmatch(r'20[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])',first_due):raise ValueError("Data da primeira fatura inválida")
+            day=int(first_due[8:10])
+        if type(min_cents) is not int or not 0<=min_cents<=100000000000 or type(courtesy) is not bool:raise ValueError("Mínimo mensal ou cortesia inválido")
+        if note is not None and (not isinstance(note,str) or len(note.strip())>500):raise ValueError("Observação inválida")
+        if (courtesy or cents==0) and not (note and note.strip()) and not db.execute("SELECT 1 FROM reseller_profiles WHERE group_id=? AND note<>''",(group,)).fetchone():
+            raise ValueError("Observação obrigatória quando a revenda fica sem valor (cortesia ou preço zero)")
         if monthly_day_wallet(db,group)["enabled"] or db.execute("""WITH RECURSIVE subtree(id) AS (
             SELECT ? UNION SELECT p.group_id FROM reseller_parents p JOIN subtree s ON p.parent_id=s.id)
             SELECT 1 FROM monthly_day_events WHERE event_type='monthly_credit_add' AND group_id IN (SELECT id FROM subtree)
             LIMIT 1""",(group,)).fetchone():
             raise ValueError("Rede possui carteira mensal pré-paga; não adicione cobrança por fatura")
-        if type(cents) is not int or not 1<=cents<=100000000 or basis not in ("operations","devices","active_network") or type(day) is not int or not 1<=day<=28:raise ValueError("Preço, forma de cobrança ou vencimento inválido")
+        if type(cents) is not int or not 0<=cents<=100000000 or basis not in ("operations","devices","active_network") or type(day) is not int or not 1<=day<=31:raise ValueError("Preço, forma de cobrança ou vencimento inválido")
         auto=db.execute("SELECT enabled FROM billing_automation WHERE group_id=?",(group,)).fetchone()
         if auto and auto["enabled"]:raise ValueError("Desative o fechamento automático antes de alterar as condições")
         db.execute("""INSERT INTO billing_terms VALUES (?,?,?,?,?) ON CONFLICT(group_id) DO UPDATE SET
-            unit_cents=excluded.unit_cents,basis=excluded.basis,due_day=excluded.due_day,updated_at=excluded.updated_at""",(group,cents,basis,day,now))
+            unit_cents=excluded.unit_cents,basis=excluded.basis,due_day=excluded.due_day,updated_at=excluded.updated_at""",
+            (group,cents,basis,day,now))
+        db.execute("""INSERT INTO billing_ativos_terms VALUES (?,?,?,?) ON CONFLICT(group_id) DO UPDATE SET
+            min_cents=excluded.min_cents,courtesy=excluded.courtesy,first_due=excluded.first_due""",
+            (group,min_cents,int(courtesy),first_due))
+        if note is not None:
+            db.execute("INSERT INTO reseller_profiles(group_id,phone,created_at,note) VALUES (?,'',?,?) ON CONFLICT(group_id) DO UPDATE SET note=excluded.note",(group,now,note.strip()))
         return {"ok":True}
     if action in ("preview","issue"):
         p=billing_preview(db,group,data.get("period"),now)
         if action=="preview":return p
         if p["issued"]:raise ValueError("Já existe fatura desta competência")
-        if not p["quantity"]:raise ValueError("Nenhuma TV ou operação faturável nesta competência")
+        if not p["quantity"] and not p.get("courtesy"):raise ValueError("Nenhuma TV ou operação faturável nesta competência")
         expected=data.get("expected")
         if not isinstance(expected,dict) or any(expected.get(k)!=p[k] for k in ("basis","quantity","unit_cents","total_cents","due_date")):raise ValueError("Prévia alterada; consulte novamente")
         ident=db.execute("INSERT INTO monthly_invoices(group_id,period,basis,quantity,unit_cents,total_cents,due_date,created_at) VALUES (?,?,?,?,?,?,?,?)",(group,p["period"],p["basis"],p["quantity"],p["unit_cents"],p["total_cents"],p["due_date"],now)).lastrowid
@@ -1382,7 +1426,7 @@ def billing_overview(db,viewer,period,now,view='network',delegated=False):
     cards=[];outstanding=[]
     for g in groups:
         group=g["group_id"]
-        terms=db.execute("SELECT * FROM billing_terms WHERE group_id=?",(group,)).fetchone()
+        terms=_terms(db,group)
         forecast=billing_forecast(db,group,now,terms)
         invoices=[billing_invoice(db,r,now) for r in db.execute("SELECT * FROM monthly_invoices WHERE group_id=? ORDER BY period DESC",(group,))]
         invoice=next((i for i in invoices if i["period"]==period),None)
@@ -1398,7 +1442,24 @@ def billing_overview(db,viewer,period,now,view='network',delegated=False):
             if i["balance_cents"]>0:outstanding.append(dict(i,name=g["name"],creditor_name=creditor_name,can_receive=can_receive))
     outstanding.sort(key=lambda i:i["due_date"])
     invoices=[g["invoice"] for g in cards if g["invoice"]]
-    return {"period":period,"view":view,"groups":cards,"outstanding":outstanding,"total_cents":sum(i["total_cents"] for i in invoices),
+    _direct=[c for c in cards if c["can_receive"]]
+    _received=db.execute("""SELECT COALESCE(sum(p.amount_cents),0) FROM invoice_payments p
+        JOIN monthly_invoices i ON i.id=p.invoice_id JOIN reseller_parents rp ON rp.group_id=i.group_id
+        WHERE rp.parent_id IS ? AND strftime('%Y-%m',p.created_at,'unixepoch','-3 hours')=?""",(viewer,period)).fetchone()[0] if viewer is not None else db.execute(
+        "SELECT COALESCE(sum(amount_cents),0) FROM invoice_payments WHERE strftime('%Y-%m',created_at,'unixepoch','-3 hours')=?",(period,)).fetchone()[0]
+    _mine=None
+    if viewer is not None:
+        _t=_terms(db,viewer)
+        _f=billing_forecast(db,viewer,now,_t)
+        _mine={"total_cents":_f["total_cents"],"due_date":_f["due_date"],"billable":_f["billable"]}
+    dashboard={"recebido_mes_cents":_received,
+        "falta_receber_cents":sum(i["balance_cents"] for i in outstanding if i["can_receive"]),
+        "atrasado_cents":sum(i["balance_cents"] for i in outstanding if i["can_receive"] and i["status"]=="overdue"),
+        "atrasado_revendas":len({i["group_id"] for i in outstanding if i["can_receive"] and i["status"]=="overdue"}),
+        "minha_fatura":_mine,
+        "creditos_anuais":balance(db,viewer) if viewer is not None else None,
+        "tvs_status":tvs_status(db,viewer,now) if viewer is not None else None}
+    return {"period":period,"view":view,"dashboard":dashboard,"groups":cards,"outstanding":outstanding,"total_cents":sum(i["total_cents"] for i in invoices),
         "paid_cents":sum(i["paid_cents"] for i in invoices),"balance_cents":sum(i["balance_cents"] for i in invoices),
         "overdue_cents":sum(i["balance_cents"] for i in outstanding if i["status"]=="overdue"),
         "direct_outstanding_cents":sum(i["balance_cents"] for i in outstanding if i["can_receive"]),
@@ -1406,15 +1467,19 @@ def billing_overview(db,viewer,period,now,view='network',delegated=False):
 
 BILLING_TZ=timezone(timedelta(hours=-3))
 
+def _clamp_day(y,m,day):
+    import calendar;return min(day,calendar.monthrange(y,m)[1])
+
 def next_billing_due(now,day):
     current=datetime.fromtimestamp(now,BILLING_TZ)
     y,m=current.year,current.month
-    if current.day>day:y,m=y+(m==12),1 if m==12 else m+1
-    return f"{y:04d}-{m:02d}-{day:02d}"
+    if current.day>_clamp_day(y,m,day):y,m=y+(m==12),1 if m==12 else m+1
+    return f"{y:04d}-{m:02d}-{_clamp_day(y,m,day):02d}"
 
 def advance_billing_due(due,day):
     y,m=map(int,due[:7].split('-'))
-    return f"{y+(m==12):04d}-{1 if m==12 else m+1:02d}-{day:02d}"
+    y,m=y+(m==12),1 if m==12 else m+1
+    return f"{y:04d}-{m:02d}-{_clamp_day(y,m,day):02d}"
 
 def manual_financial_block(db,group):
     row=db.execute("SELECT reason,actor,created_at FROM billing_manual_blocks WHERE group_id=?",(group,)).fetchone()
@@ -1456,8 +1521,8 @@ def device_financial_blocked(db,code,now):
 def billing_tick(db,now):
     """Close scheduled invoices near midnight. Never invent a historical count after an outage."""
     today=datetime.fromtimestamp(now,BILLING_TZ).date().isoformat()
-    rows=db.execute("""SELECT a.group_id,a.next_due,t.unit_cents,t.due_day
-        FROM billing_automation a JOIN billing_terms t ON t.group_id=a.group_id
+    rows=db.execute("""SELECT a.group_id,a.next_due,t.unit_cents,t.due_day,COALESCE(x.min_cents,0) AS min_cents,COALESCE(x.courtesy,0) AS courtesy
+        FROM billing_automation a JOIN billing_terms t ON t.group_id=a.group_id LEFT JOIN billing_ativos_terms x ON x.group_id=a.group_id
         WHERE a.enabled=1 AND t.basis='active_network' AND a.next_due<?
         AND NOT EXISTS (SELECT 1 FROM monthly_invoices i WHERE i.group_id=a.group_id AND i.basis='active_network'
             AND i.period<substr(a.next_due,1,7)
@@ -1473,7 +1538,7 @@ def billing_tick(db,now):
         # The timestamp records the actual capture, not an invented historical snapshot.
         if not invoice and 0<=now-cutoff<=120:
             qty=billable_network(db,group,cutoff)["billable"]
-            total=qty*r["unit_cents"]
+            total=ativos_total(qty,dict(r))
             if total<=10**14 and not db.execute("SELECT 1 FROM monthly_invoices WHERE group_id=? AND period=?",(group,period)).fetchone():
                 ident=db.execute("INSERT INTO monthly_invoices(group_id,period,basis,quantity,unit_cents,total_cents,due_date,created_at) VALUES (?,?,?,?,?,?,?,?)",(group,period,"active_network",qty,r["unit_cents"],total,due,now)).lastrowid
                 state="closed"
@@ -1491,7 +1556,7 @@ def restore_billing_device(db,code,now):
     db.execute("DELETE FROM billing_archive_history WHERE code=?",(code,))
 
 def settle_billing_cycle(db,group,invoice,now):
-    auto=db.execute("""SELECT a.next_due,t.due_day FROM billing_automation a JOIN billing_terms t ON t.group_id=a.group_id
+    auto=db.execute("""SELECT a.next_due,t.due_day FROM billing_automation a JOIN billing_terms t ON t.group_id=a.group_id LEFT JOIN billing_ativos_terms x ON x.group_id=a.group_id
         WHERE a.group_id=? AND a.enabled=1 AND t.basis='active_network'""",(group,)).fetchone()
     if not auto:return
     # Settle the cycle only when all outstanding active-network invoices are paid,
