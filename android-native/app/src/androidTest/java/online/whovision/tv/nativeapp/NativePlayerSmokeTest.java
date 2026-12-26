@@ -381,7 +381,17 @@ public final class NativePlayerSmokeTest {
             });
             fail("Diálogo focado e alvo plenamente visível: "+debug[0]);
         }
-        assertTrue("Diálogo fechado: "+startsWith,waitPlayer(instrumentation,5000,()->screen.trackDialogDecorForTest()==null));
+        if(!waitPlayer(instrumentation,5000,()->screen.trackDialogDecorForTest()==null)){
+            final String[] details={""};
+            instrumentation.runOnMainSync(()->{
+                View current=screen.trackDialogDecorForTest(), row=trackRow(current,startsWith);
+                PlayerView pv=findPlayer(screen.getWindow().getDecorView());Player player=pv==null?null:pv.getPlayer();
+                details[0]=" modal="+trackViewState(current)+" row="+trackViewState(row)+" focus="+trackViewState(screen.getCurrentFocus())
+                    +(player==null?"":" state="+player.getPlaybackState()+" groups="+player.getCurrentTracks().getGroups().size());
+            });
+            android.util.Log.e("WV_TrackTest","Touch did not close: "+startsWith+details[0]);
+            fail("Diálogo fechado: "+startsWith+details[0]);
+        }
     }
     private void activateTrackTarget(View decor,View row,android.graphics.Rect visible,
                                      android.graphics.Rect overlayRect,String startsWith,boolean accessibility){

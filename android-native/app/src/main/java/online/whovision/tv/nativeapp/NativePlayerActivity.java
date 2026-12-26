@@ -133,6 +133,11 @@ public final class NativePlayerActivity extends Activity {
     private View panelScrim,audioBox,subtitleBox,combinedTracksBox,previousBox,qualityBox;
     private static final int TRACKS_COMBINED=-100, TRACKS_VARIANT_CONFIRM=-102, TRACKS_QUALITY=-103;
     private FrameLayout trackPanel;
+    private Tracks trackPanelSnapshot;
+    private MediaItem trackPanelMedia;
+    private int trackPanelState,trackPanelGeneration,trackGestureEpoch;
+    private boolean trackTouchSettling,trackRefreshDeferred;
+    private InlineVariantLookup trackInlineDeferred;
     private int trackPanelType=TRACKS_COMBINED;
     private View trackReturnFocus;
     private final java.util.ArrayList<Button> trackFocusRows=new java.util.ArrayList<>();
@@ -1639,6 +1644,7 @@ public final class NativePlayerActivity extends Activity {
     private void updateInlineVariantRows(InlineVariantLookup lookup){
         if(trackPanel==null||(trackPanelType!=TRACKS_COMBINED&&trackPanelType!=TRACKS_QUALITY)||inlineVariantRows==null||
                 !inlineVariantRows.isAttachedToWindow()||!inlineVariantCurrent(lookup))return;
+        if(trackTouchSettling){trackInlineDeferred=lookup;return;}
         View focused=getCurrentFocus();String previousFocus=focused==null?"":String.valueOf(focused.getContentDescription());
         boolean focusInSection=inlineVariantButtons.contains(focused);
         trackFocusRows.removeAll(inlineVariantButtons);
@@ -2572,6 +2578,8 @@ public final class NativePlayerActivity extends Activity {
         final ExoPlayer source=player;final DefaultTrackSelector selector=trackSelector;
         final MediaItem item=source==null?null:source.getCurrentMediaItem();
         final int generation=episodeGeneration;
+        trackPanelSnapshot=source==null?null:source.getCurrentTracks();
+        trackPanelMedia=item;trackPanelGeneration=generation;trackPanelState=source==null?Player.STATE_IDLE:source.getPlaybackState();
         LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(dp(18),dp(16),dp(18),dp(14));panel.setBackground(shape(0xff181320,18,0xff503c69));
         panel.addView(label(variants?"Trocar edição":quality?"Qualidade":combined?"Áudios e legendas":audio?"Áudio":"Legendas",tv?24:20,Color.WHITE,true));
@@ -2603,6 +2611,25 @@ public final class NativePlayerActivity extends Activity {
         // Keep the menu inside the existing immersive player window.
         // A separately measured Dialog can shift under rotation/system bars.
         final FrameLayout overlay=new FrameLayout(this){
+            @Override public boolean dispatchTouchEvent(MotionEvent event){
+                int action=event.getActionMasked();
+                if(action==MotionEvent.ACTION_DOWN){trackGestureEpoch++;trackTouchSettling=true;}
+                boolean handled=super.dispatchTouchEvent(event);
+                if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL||action==MotionEvent.ACTION_DOWN&&!handled){
+                    final int epoch=trackGestureEpoch;
+                    // View posts its OnClick callback during super.dispatchTouchEvent.
+                    // Flush after that callback, not before it can be removed by a
+                    // Media3 refresh or a variant lookup changing the row hierarchy.
+                    post(()->{
+                        if(trackPanel!=this||trackGestureEpoch!=epoch)return;
+                        trackTouchSettling=false;
+                        InlineVariantLookup inline=trackInlineDeferred;trackInlineDeferred=null;
+                        if(inline!=null)updateInlineVariantRows(inline);
+                        if(trackRefreshDeferred){trackRefreshDeferred=false;refreshOpenTrackPanel();}
+                    });
+                }
+                return handled;
+            }
             @Override protected void onMeasure(int w,int h){
                 FrameLayout.LayoutParams lp=(FrameLayout.LayoutParams)panel.getLayoutParams();
                 int maxW=Math.max(1,View.MeasureSpec.getSize(w)-dp(24));
@@ -2671,15 +2698,25 @@ public final class NativePlayerActivity extends Activity {
         }
         return preferred;
     }
+    private boolean trackPanelChanged(){
+        if(player==null)return trackPanelSnapshot!=null;
+        Tracks actual=player.getCurrentTracks();
+        return !java.util.Objects.equals(trackPanelSnapshot,actual)
+            ||!java.util.Objects.equals(trackPanelMedia,player.getCurrentMediaItem())
+            ||episodeGeneration!=trackPanelGeneration
+            ||(actual.isEmpty()&&player.getPlaybackState()!=trackPanelState);
+    }
     private void refreshOpenTrackPanel(){
         final FrameLayout open=trackPanel;
-        if(open==null)return;
+        if(open==null||trackPanelType==TRACKS_VARIANT_CONFIRM||!trackPanelChanged())return;
+        if(trackTouchSettling){trackRefreshDeferred=true;return;}
         final int type=trackPanelType;
-        if(type==TRACKS_VARIANT_CONFIRM)return;
         handler.post(()->{
-            // Selection and dismissal may already have completed. Never reopen
-            // a panel the user closed, and never reload the playing media.
-            if(trackPanel!=open||isFinishing())return;
+            // A track/READY callback can coincide with ACTION_UP. Android
+            // dispatches the ordinary button click asynchronously: don't
+            // detach that button until the gesture's posted click settles.
+            if(trackPanel!=open||isFinishing()||!trackPanelChanged())return;
+            if(trackTouchSettling){trackRefreshDeferred=true;return;}
             View focused=getCurrentFocus();String wanted=focused==null?"":String.valueOf(focused.getContentDescription()).replace(" · selecionada","");
             closeTrackPanel(false);trackDialog(type);
             final FrameLayout replacement=trackPanel;
@@ -2692,6 +2729,8 @@ public final class NativePlayerActivity extends Activity {
     private void closeTrackPanel(boolean restoreFocus){
         if(trackPanel==null)return;
         FrameLayout old=trackPanel;trackPanel=null;
+        trackGestureEpoch++;trackTouchSettling=false;trackRefreshDeferred=false;trackInlineDeferred=null;
+        trackPanelSnapshot=null;trackPanelMedia=null;
         inlineVariantRows=null;inlineVariantButtons.clear();
         if(stage!=null)stage.removeView(old);
         for(java.util.Map.Entry<View,Integer> entry:trackAccessibility.entrySet())
