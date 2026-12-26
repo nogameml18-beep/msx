@@ -40,6 +40,12 @@ public final class NativeUiSmokeTest {
     private NativeMainActivity activity;
     @Rule public final org.junit.rules.TestName testName=new org.junit.rules.TestName();
     private final AtomicReference<Throwable> failure=new AtomicReference<>();
+    // A real entitlement has a fixed expiry timestamp. Returning now+2 days
+    // on every status refresh simulated a new expiry every second and reopened
+    // the legitimate notice on return from PiP, despite acknowledging it.
+    private final long fixtureClock=System.currentTimeMillis()/1000L;
+    private final long fixtureLicenseExpiry=fixtureClock+2*86400L;
+    private final long fixtureListExpiry=fixtureClock+3*86400L;
     private volatile String chosenCategory="";
     private volatile String activeRevision=REV;
     private volatile boolean staleRejected=false;
@@ -56,6 +62,7 @@ public final class NativeUiSmokeTest {
     private volatile boolean updatedHome;
     private volatile boolean holdResumeWrite;
     private final java.util.concurrent.atomic.AtomicInteger detailFixtureAttempts=new java.util.concurrent.atomic.AtomicInteger();
+    private final java.util.concurrent.atomic.AtomicInteger liveGrants=new java.util.concurrent.atomic.AtomicInteger(),liveMediaOpens=new java.util.concurrent.atomic.AtomicInteger();
     private final java.util.concurrent.CountDownLatch resumeWriteStarted=new java.util.concurrent.CountDownLatch(1);
     private final java.util.concurrent.CountDownLatch resumeWriteRelease=new java.util.concurrent.CountDownLatch(1);
     private final java.util.List<Long> heldCheckTimes=java.util.Collections.synchronizedList(new java.util.ArrayList<>());
@@ -65,8 +72,10 @@ public final class NativeUiSmokeTest {
         target=instrumentation.getTargetContext();
         ui=UiDevice.getInstance(instrumentation);
         new NativeTokenStore(target).clear();
+        // Reset notice history once between independent synthetic tests.
+        target.getSharedPreferences("wv_expiry_notice",Context.MODE_PRIVATE).edit().clear().commit();
         NativeImages.installTestArtwork(url->{
-            boolean wide=url.contains("wide");int w=wide?480:200,h=wide?270:300;
+            boolean wide=url.contains("wide");int w=wide?960:480,h=wide?540:720;
             android.graphics.Bitmap bitmap=android.graphics.Bitmap.createBitmap(w,h,android.graphics.Bitmap.Config.ARGB_8888);
             android.graphics.Canvas canvas=new android.graphics.Canvas(bitmap);
             android.graphics.Paint brush=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
@@ -128,7 +137,7 @@ public final class NativeUiSmokeTest {
         resumeWriteRelease.countDown();
         if(activity!=null)instrumentation.runOnMainSync(activity::finish);
         instrumentation.waitForIdleSync();
-        NativeMainActivity.installTestTransport(null);NativeImages.installTestArtwork(null);
+        NativeMainActivity.installTestTransport(null);NativeImages.installTestArtwork(null);NativeEmbeddedLive.installTestSource(null);NativePlayerActivity.installTestLiveSource(null);
         new NativeTokenStore(target).clear();
     }
 
@@ -254,8 +263,8 @@ public final class NativeUiSmokeTest {
             }
             boolean first=statusChecks.incrementAndGet()==1;
             if(first||stalePresenceRejected&&!temporaryProfileWaitSent){if(!first)temporaryProfileWaitSent=true;
-                return NativeApi.json("status","active","catalog_v3",false,"catalog_state","loading","playlist_linked",true,"playlist_status","importing","code","ABCDEF1234","expires",System.currentTimeMillis()/1000+2*86400L);}
-            return NativeApi.json("status","active","catalog_v3",true,"revision",activeRevision,"catalog_mode","m3u","code","ABCDEF1234","expires",System.currentTimeMillis()/1000+2*86400L,"playlist_status",holdPartialIndex?"ready_partial":"ready_complete","items_count",holdPartialIndex?330477:14,"playlist_exp_date",String.valueOf(System.currentTimeMillis()/1000+3*86400L));
+                return NativeApi.json("status","active","catalog_v3",false,"catalog_state","loading","playlist_linked",true,"playlist_status","importing","code","ABCDEF1234","expires",fixtureLicenseExpiry);}
+            return NativeApi.json("status","active","catalog_v3",true,"revision",activeRevision,"catalog_mode","m3u","code","ABCDEF1234","expires",fixtureLicenseExpiry,"playlist_status",holdPartialIndex?"ready_partial":"ready_complete","items_count",holdPartialIndex?330477:14,"playlist_exp_date",String.valueOf(fixtureListExpiry));
         }
         if(path.equals("/api/device/player-presence")){assertEquals(TOKEN,bearer);assertFalse(b.has("token"));return NativeApi.json("ok",true);}
         if(path.startsWith("/api/device/profile-cloud")){
@@ -297,6 +306,7 @@ public final class NativeUiSmokeTest {
         }
         if(path.equals("/api/device/catalog/summary"))return NativeApi.json("groups",new JSONArray().put(NativeApi.json("kind","live","id","ação|test","name","Ação","count",12,"cat_key","chave-categoria")).put(NativeApi.json("kind","live","id","esportes","name","Futebol e esportes","count",1,"cat_key","esportes-real")));
         if(path.equals("/api/device/catalog/page")){if("Busca teste".equalsIgnoreCase(b.optString("query")))return NativeApi.json("items",new JSONArray().put(row("live",91,"Canal Encontrado HD")).put(row("live",92,"Canal Encontrado FHD")));if("esportes".equals(b.optString("category")))return NativeApi.json("count",1,"items",new JSONArray().put(row("live",42,"Canal esportivo de teste")));if(b.optInt("after",0)==12)return NativeApi.json("total",14,"count",2,"items",new JSONArray().put(row("live",101,"Canal de teste 1 HD")).put(row("live",13,"Canal de teste 13")));JSONArray first=rows("live");first.put(0,row("live",1,"Canal de teste 1 UHD"));return NativeApi.json("total",14,"count",12,"next",12,"items",first);}
+        if(path.equals("/api/device/catalog/play")&&NativeEmbeddedLive.hasTestSource()){liveGrants.incrementAndGet();return NativeApi.json("url","https://fixture.invalid/live/presentation.mp4");}
         if(path.equals("/api/device/catalog/epg"))return NativeApi.json("programs",new JSONArray().put(NativeApi.json("title","Guia de teste","start",1700000000,"end",4102444800L)));
         if(path.equals("/api/device/movie/details")||path.equals("/api/device/msx/series/details")){if(b.optBoolean("artwork_only")){artworkRequests.incrementAndGet();return NativeApi.json("poster","https://image.tmdb.org/t/p/w342/wv_fixture_recovered_series.jpg","poster_source","tmdb_fallback");}if(b.optInt("seq")==998){
             int attempt=detailFixtureAttempts.incrementAndGet();
@@ -416,7 +426,7 @@ public final class NativeUiSmokeTest {
     }
 
     private NativeHeroSwipe findHero(View v){if(v instanceof NativeHeroSwipe)return (NativeHeroSwipe)v;if(v instanceof ViewGroup){ViewGroup group=(ViewGroup)v;for(int i=0;i<group.getChildCount();i++){NativeHeroSwipe h=findHero(group.getChildAt(i));if(h!=null)return h;}}return null;}
-    @Test public void authorizedNativeJourney() {
+    @Test public void authorizedNativeJourney() throws Exception {
         // The opening window has a dark background before Activity content is drawn.
         android.util.TypedValue splash=new android.util.TypedValue();instrumentation.runOnMainSync(()->{int attr=android.os.Build.VERSION.SDK_INT>=31?android.R.attr.windowSplashScreenBackground:android.R.attr.windowBackground;assertTrue(activity.getTheme().resolveAttribute(attr,splash,true));assertEquals(0xff09090e,splash.data);});
         // On startup the actual cloud profile dialog appears from fixture.
@@ -547,6 +557,7 @@ public final class NativeUiSmokeTest {
         long artDeadline=android.os.SystemClock.elapsedRealtime()+7000;while(artworkRequests.get()==0&&android.os.SystemClock.elapsedRealtime()<artDeadline)android.os.SystemClock.sleep(100);
         assertTrue("A capa faltante da série usa a rota dedicada em vez de detalhes completos",artworkRequests.get()>0);
         screenshot("series");
+        installLivePresentationFixture();
         activateTab("Ao vivo");
         assertTrue("Live grid not rendered",ui.wait(Until.hasObject(By.text("Canal de teste 1")),12000));assertFalse("Live tab hides global header",ui.hasObject(By.desc("Configurações")));
         long until=android.os.SystemClock.elapsedRealtime()+10000;final int[] liveCount={0};
@@ -554,6 +565,8 @@ public final class NativeUiSmokeTest {
         assertEquals("All live pages, one row for both quality sources",13,liveCount[0]);
         assertFalse("No live next-page button",ui.hasObject(By.text("Próxima →")));assertFalse("No large live guide button",ui.hasObject(By.text("Programação")));
         screenshot("live");
+        verifyLivePresentationHandoff();
+        NativeEmbeddedLive.installTestSource(null);NativePlayerActivity.installTestLiveSource(null);
         activeRevision="fedcba9876543210fedcba9876543210";
         activateTab("Futebol");
         assertTrue("Sports catalog not rendered",ui.wait(Until.hasObject(By.text("Canal esportivo de teste")),12000));
@@ -567,6 +580,152 @@ public final class NativeUiSmokeTest {
         screenshot("settings");ui.pressBack();
         // Controlled fixture: no real account, no real stream.
         assertNull("Unhandled fixture contract",failure.get());
+    }
+    private void installLivePresentationFixture()throws Exception{
+        final byte[] bytes;
+        try(java.io.InputStream in=instrumentation.getContext().getAssets().open("wv-vod-tracks-fixture.mp4");java.io.ByteArrayOutputStream out=new java.io.ByteArrayOutputStream()){
+            byte[] buffer=new byte[4096];int n;while((n=in.read(buffer))!=-1)out.write(buffer,0,n);bytes=out.toByteArray();
+        }
+        androidx.media3.datasource.DataSource.Factory source=()->new androidx.media3.datasource.DataSource(){
+            private androidx.media3.datasource.ByteArrayDataSource delegate;
+            public void addTransferListener(androidx.media3.datasource.TransferListener listener){}
+            public long open(androidx.media3.datasource.DataSpec spec)throws java.io.IOException{
+                if(spec.position==0)liveMediaOpens.incrementAndGet();delegate=new androidx.media3.datasource.ByteArrayDataSource(bytes);return delegate.open(spec);
+            }
+            public int read(byte[] b,int offset,int length)throws java.io.IOException{return delegate==null?-1:delegate.read(b,offset,length);}
+            public android.net.Uri getUri(){return delegate==null?null:delegate.getUri();}
+            public void close()throws java.io.IOException{if(delegate!=null){delegate.close();delegate=null;}}
+        };
+        NativeEmbeddedLive.installTestSource(source);NativePlayerActivity.installTestLiveSource(source);
+    }
+    private static androidx.media3.ui.PlayerView presentationView(Object host,String name)throws ReflectiveOperationException{
+        java.lang.reflect.Field f=host.getClass().getDeclaredField(name);f.setAccessible(true);return (androidx.media3.ui.PlayerView)f.get(host);
+    }
+    private boolean awaitPresentation(long timeout,java.util.concurrent.Callable<Boolean> condition){
+        long end=android.os.SystemClock.elapsedRealtime()+timeout;final boolean[] ready={false};
+        do{instrumentation.runOnMainSync(()->{try{ready[0]=condition.call();}catch(Exception e){throw new AssertionError(e);}});
+            if(ready[0])return true;android.os.SystemClock.sleep(100);
+        }while(android.os.SystemClock.elapsedRealtime()<end);return false;
+    }
+    private static View presentationControl(View root,String prefix){
+        if(root==null)return null;CharSequence description=root.getContentDescription();
+        if(description!=null&&description.toString().startsWith(prefix))return root;
+        if(root instanceof ViewGroup){ViewGroup group=(ViewGroup)root;for(int n=0;n<group.getChildCount();n++){View target=presentationControl(group.getChildAt(n),prefix);if(target!=null)return target;}}
+        return null;
+    }
+    private void selectPresentationControl(NativePlayerActivity screen,String prefix){
+        assertTrue("Actual visible live control: "+prefix,awaitPresentation(8000,()->{
+            View target=presentationControl(screen.getWindow().getDecorView(),prefix);
+            if(target==null||!target.isShown()||!target.isEnabled()||target.getHeight()<=0){
+                if(screen.trackDialogDecorForTest()==null){screen.dispatchKeyEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN,android.view.KeyEvent.KEYCODE_DPAD_LEFT));screen.dispatchKeyEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_UP,android.view.KeyEvent.KEYCODE_DPAD_LEFT));}
+                return false;
+            }
+            android.graphics.Rect rect=new android.graphics.Rect();if(!target.getGlobalVisibleRect(rect)||rect.height()<target.getHeight()-2){screen.revealTrackRow(target);return false;}
+            if(remoteDevice()){if(!target.requestFocus()&&!target.hasFocus())return false;boolean down=screen.dispatchKeyEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN,android.view.KeyEvent.KEYCODE_DPAD_CENTER));
+                boolean up=screen.dispatchKeyEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_UP,android.view.KeyEvent.KEYCODE_DPAD_CENTER));return down||up;}
+            return target.performAccessibilityAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK,null);
+        }));
+    }
+    /** Exercise the actual Android Shell PiP dismissal, not Activity.finish()
+     * on the separately pinned task (which bypasses Shell's focus handback). */
+    private void dismissPinnedWindow(NativePlayerActivity screen)throws Exception{
+        if(remoteDevice()){
+            assertTrue("Open system PiP menu with remote",ui.pressKeyCode(android.view.KeyEvent.KEYCODE_WINDOW));
+        }else{
+            AtomicReference<android.graphics.Rect> bounds=new AtomicReference<>();
+            assertTrue("Actual pinned window bounds",awaitPresentation(5000,()->{
+                if(!screen.isInPictureInPictureMode())return false;
+                android.graphics.Rect b;
+                if(android.os.Build.VERSION.SDK_INT>=30)b=new android.graphics.Rect(screen.getWindowManager().getCurrentWindowMetrics().getBounds());
+                else{View decor=screen.getWindow().getDecorView();int[] at=new int[2];decor.getLocationOnScreen(at);b=new android.graphics.Rect(at[0],at[1],at[0]+decor.getWidth(),at[1]+decor.getHeight());}
+                int w=ui.getDisplayWidth(),h=ui.getDisplayHeight();
+                if(b.width()<=0||b.height()<=0||b.width()>=w||b.height()>=h||b.left<0||b.top<0||b.right>w||b.bottom>h)return false;
+                bounds.set(b);return true;
+            }));
+            android.graphics.Rect b=bounds.get();
+            assertTrue("Tap actual pinned window",ui.click(b.centerX(),b.centerY()));
+        }
+        UiObject2 close=ui.wait(Until.findObject(By.res("com.android.systemui","dismiss")),5000);
+        if(close==null)close=ui.wait(Until.findObject(By.pkg("com.android.systemui").descContains("Close")),2500);
+        if(close==null)close=ui.wait(Until.findObject(By.pkg("com.android.systemui").text("Close")),1500);
+        assertNotNull("Actual system PiP close control",close);
+        screenshot("livepipmenu");close.click();
+        assertTrue("Shell closes actual pinned Activity",awaitPresentation(10000,()->!screen.isInPictureInPictureMode()&&(screen.isFinishing()||screen.isDestroyed())));
+    }
+    private void verifyLivePresentationHandoff()throws Exception{
+        AtomicReference<androidx.media3.common.Player> original=new AtomicReference<>();AtomicReference<androidx.media3.common.MediaItem> item=new AtomicReference<>();
+        assertTrue("Native catalogue preview renders synthetic source",awaitPresentation(18000,()->{
+            androidx.media3.ui.PlayerView preview=presentationView(activity,"liveMiniPlayer");androidx.media3.common.Player player=preview==null?null:preview.getPlayer();
+            if(player==null||!player.isPlaying()||player.getPlaybackState()!=androidx.media3.common.Player.STATE_READY||player.getVideoSize().height<=0)return false;
+            java.lang.reflect.Field embedded=NativeMainActivity.class.getDeclaredField("embeddedLive");embedded.setAccessible(true);
+            if(!((NativeEmbeddedLive)embedded.get(activity)).ready())return false;
+            original.set(player);item.set(player.getCurrentMediaItem());return true;
+        }));
+        final int grants=liveGrants.get(),opens=liveMediaOpens.get();assertTrue(grants>0&&opens>0);
+        Instrumentation.ActivityMonitor monitor=instrumentation.addMonitor(NativePlayerActivity.class.getName(),null,false);
+        NativePlayerActivity fullscreen=null;
+        try{
+            if(remoteDevice())activateRemoteButton("Abrir canal em tela cheia",false);
+            else{UiObject2 expand=ui.wait(Until.findObject(By.desc("Abrir canal em tela cheia")),5000);assertNotNull(expand);expand.click();}
+            fullscreen=(NativePlayerActivity)instrumentation.waitForMonitorWithTimeout(monitor,12000);assertNotNull("Actual fullscreen Activity opened",fullscreen);
+            final NativePlayerActivity screen=fullscreen;java.lang.reflect.Field frames=NativePlayerActivity.class.getDeclaredField("presentationFrames");frames.setAccessible(true);
+            assertTrue("Same Media3, same MediaItem, new actual surface frame",awaitPresentation(12000,()->{
+                androidx.media3.ui.PlayerView full=presentationView(screen,"view"),mini=presentationView(activity,"liveMiniPlayer");
+                return full.getPlayer()==original.get()&&item.get().equals(full.getPlayer().getCurrentMediaItem())&&(mini==null||mini.getPlayer()==null)
+                    &&frames.getInt(screen)>0&&full.getPlayer().isPlaying();
+            }));
+            assertEquals("No extra grant for fullscreen",grants,liveGrants.get());assertEquals("No new source open",opens,liveMediaOpens.get());
+            assertTrue("Premium chrome visible",awaitPresentation(5000,()->{
+                View zoom=presentationControl(screen.getWindow().getDecorView(),"Zoom do ao vivo");if(zoom!=null&&zoom.isShown())return true;
+                screen.dispatchKeyEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN,android.view.KeyEvent.KEYCODE_DPAD_LEFT));
+                screen.dispatchKeyEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_UP,android.view.KeyEvent.KEYCODE_DPAD_LEFT));return false;
+            }));
+            screenshot("livefullscreen");selectPresentationControl(screen,"Zoom do ao vivo");
+            assertTrue("Premium in-stage zoom selector",awaitPresentation(5000,()->screen.trackDialogDecorForTest()!=null));
+            screenshot("livezoom");selectPresentationControl(screen,"Zoom: Zoom 120%");
+            assertTrue("Actual zoom without resetting MediaItem or decoder",awaitPresentation(5000,()->{
+                androidx.media3.ui.PlayerView full=presentationView(screen,"view");
+                return full.getPlayer()==original.get()&&Math.abs(full.getScaleX()-1.2f)<.01f&&Math.abs(full.getScaleY()-1.2f)<.01f&&item.get().equals(full.getPlayer().getCurrentMediaItem());
+            }));
+            assertEquals(grants,liveGrants.get());assertEquals(opens,liveMediaOpens.get());
+            boolean pip=android.os.Build.VERSION.SDK_INT>=26&&target.getPackageManager().hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE);
+            if(pip){
+                selectPresentationControl(screen,"PiP");
+                assertTrue("System PiP keeps sole player and no app chrome",awaitPresentation(10000,()->{
+                    if(!screen.isInPictureInPictureMode())return false;
+                    androidx.media3.ui.PlayerView full=presentationView(screen,"view"),mini=presentationView(activity,"liveMiniPlayer");
+                    for(String field:new String[]{"playerHeader","osdBar","loadingChip","errorCard","guidePanel"}){java.lang.reflect.Field f=NativePlayerActivity.class.getDeclaredField(field);f.setAccessible(true);View chrome=(View)f.get(screen);if(chrome!=null&&chrome.isShown())return false;}
+                    return full.getPlayer()==original.get()&&original.get().isPlaying()&&Math.abs(full.getScaleX()-1f)<.01f&&(mini==null||mini.getPlayer()==null)&&NativeLiveSession.presentationActive();
+                }));
+                assertEquals("No duplicate preview grant in PiP",grants,liveGrants.get());assertEquals(opens,liveMediaOpens.get());
+                // Wait until the OS PiP window transition settles before recording proof.
+                android.os.SystemClock.sleep(650);
+                assertTrue("PiP remains active after system transition",awaitPresentation(4000,()->screen.isInPictureInPictureMode()&&original.get().isPlaying()&&NativeLiveSession.presentationActive()));
+                assertEquals(grants,liveGrants.get());assertEquals(opens,liveMediaOpens.get());screenshot("livepip");
+                dismissPinnedWindow(screen);
+            }else{
+                instrumentation.runOnMainSync(()->assertNull("Unsupported device has no PiP control",presentationControl(screen.getWindow().getDecorView(),"PiP")));
+                instrumentation.runOnMainSync(screen::finish);
+            }
+            AtomicReference<String> restoreState=new AtomicReference<>("");
+            boolean restored=awaitPresentation(15000,()->{
+                androidx.media3.ui.PlayerView preview=presentationView(activity,"liveMiniPlayer");
+                java.lang.reflect.Field foreground=NativeMainActivity.class.getDeclaredField("foreground");foreground.setAccessible(true);
+                java.lang.reflect.Field selected=NativeMainActivity.class.getDeclaredField("livePreviewItem");selected.setAccessible(true);
+                java.lang.reflect.Field playing=NativeMainActivity.class.getDeclaredField("playing");playing.setAccessible(true);
+                androidx.media3.common.Player resumed=preview==null?null:preview.getPlayer();
+                restoreState.set("owner="+NativeLiveSession.presentationActive()+", foreground="+foreground.getBoolean(activity)+", selected="+(selected.get(activity)!=null)+", playing="+(playing.get(activity)!=null)+", preview="+(resumed==null?"null":resumed.getPlaybackState())+", grants="+liveGrants.get()+", opens="+liveMediaOpens.get());
+                return !NativeLiveSession.presentationActive()&&resumed!=null&&resumed!=original.get()&&resumed.isPlaying();
+            });
+            assertTrue("Catalogue restores preview only after fullscreen owner closes: "+restoreState.get(),restored);
+            // Decoder restoration alone does not certify a user-visible catalogue.
+            // Wait for the actual Activity window to be focused after PiP/rotation.
+            boolean focusRestored=awaitPresentation(10000,()->activity.hasWindowFocus()&&!activity.isFinishing()&&activity.getWindow().getDecorView().isShown());
+            screenshot("livereturn");
+            assertTrue("Catalogue window regained focus; active package="+ui.getCurrentPackageName(),focusRestored);
+            assertFalse("Acknowledged unchanged expiry must not reopen on PiP return",ui.hasObject(By.text("Validade da assinatura")));
+            ui.waitForIdle(2000);
+        }finally{instrumentation.removeMonitor(monitor);if(fullscreen!=null){final NativePlayerActivity closing=fullscreen;instrumentation.runOnMainSync(()->{if(!closing.isFinishing())closing.finish();});}}
     }
     @Test public void reopenedActivityRecoversWithDurableInstallationProof() {
         assertTrue(ui.wait(Until.hasObject(By.text("Quem está assistindo?")),35000));

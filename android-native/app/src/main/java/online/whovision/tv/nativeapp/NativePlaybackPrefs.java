@@ -19,7 +19,13 @@ final class NativePlaybackPrefs {
     String liveOutput(){return NativeRecoveryPolicy.normalize(get("liveOutput","auto"));}
     String liveEngine(){String value=get("liveEngine","auto");return value.matches("auto|exo|vlc|web")?value:"auto";}
     int liveZoom(){try{int value=Integer.parseInt(get("liveZoom","100"));return value==100||value==110||value==120||value==130||value==150?value:100;}catch(Exception ignored){return 100;}}
-    void setLiveZoom(int value){if(value==100||value==110||value==120||value==130||value==150)set("liveZoom",String.valueOf(value));}
+    void setLiveZoom(int value){if(value==100||value==110||value==120||value==130||value==150)setLiveAspect(value==100?"contain":"manual",value);}
+    String liveAspectMode(){return NativeLivePresentation.aspectMode(get("liveAspect",""),cover(),liveZoom());}
+    void setLiveAspect(String mode,int zoom){
+        if(!("auto".equals(mode)||"contain".equals(mode)||"cover".equals(mode)||"manual".equals(mode)))return;
+        int safe="manual".equals(mode)&&(zoom==110||zoom==120||zoom==130||zoom==150)?zoom:100;
+        p.edit().putString(key+"liveAspect",mode).putString(key+"fit","cover".equals(mode)?"cover":"contain").putString(key+"liveZoom",String.valueOf(safe)).apply();
+    }
     void rememberLive(String playlist,String sourceFormat,String engine,String output){
         if(playlist==null||playlist.length()>100||!engine.matches("exo|vlc|web"))return;
         String memory=key+"liveSuccess|"+playlist+"|"+NativeRecoveryPolicy.normalize(sourceFormat);

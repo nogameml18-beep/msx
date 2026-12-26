@@ -41,6 +41,11 @@ final class NativeWebIcon extends Drawable {
             case "star":case "star_on":{float[] pts=new float[20];for(int i=0;i<10;i++){double a=-Math.PI/2+i*Math.PI/5;float r=i%2==0?10:4.5f;pts[2*i]=12+r*(float)Math.cos(a);pts[2*i+1]=12+r*(float)Math.sin(a);}if(kind.endsWith("_on"))p.setStyle(Paint.Style.FILL);polygon(c,pts);break;}
             case "bookmark":case "bookmark_on":if(kind.endsWith("_on"))p.setStyle(Paint.Style.FILL);polygon(c,6,3,18,3,18,21,12,16,6,21);break;
             case "expand":path(c,9,3,3,3,3,9);path(c,15,3,21,3,21,9);path(c,3,15,3,21,9,21);path(c,15,21,21,21,21,15);break;
+            case "pip":rectangle(c,2.5f,4,21.5f,20,2);rectangle(c,12,12,19,17.5f,1);break;
+            case "zoom":rectangle(c,3,5,21,19,2);path(c,8,8,6,8,6,10);path(c,16,8,18,8,18,10);path(c,6,14,6,16,8,16);path(c,16,16,18,16,18,14);break;
+            case "reload":c.drawArc(new RectF(3.5f,3.5f,20.5f,20.5f),-40,290,false,p);path(c,15,3.5f,20.5f,3.5f,20.5f,9);break;
+            case "guide":rectangle(c,3,3,21,21,2);line(c,3,8,21,8);line(c,10,8,10,21);line(c,10,14,21,14);break;
+            case "program":rectangle(c,3,5,21,21,2);line(c,3,9,21,9);line(c,8,3,8,7);line(c,16,3,16,7);line(c,7,13,17,13);line(c,7,17,14,17);break;
             case "edit":path(c,4,16,15,5,19,9,8,20,4,20,4,16);line(c,13,7,17,11);break;
             case "close":line(c,6,6,18,18);line(c,6,18,18,6);break;
             case "down":path(c,5,9,12,16,19,9);break;
