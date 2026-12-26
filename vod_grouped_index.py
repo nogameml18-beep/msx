@@ -95,7 +95,7 @@ def media_hint(category,genre):
     if re.search(r'\b(?:anime|anim[eé]s|animes|animação|animation)\b',hint):return 'animation'
     return ''
 
-GROUP_ALGORITHM=3
+GROUP_ALGORITHM=4
 
 def _ready_algorithm_column(db,table):
     # Old ready markers are not proof of the new grouping contract. Existing

@@ -56,7 +56,7 @@ class EpisodeCatalogTests(unittest.TestCase):
                 '01': [
                     {'id': '10', 'episode_num': '01', 'title': '1 Contra Todos - S01E01 - Piloto [4K]', 'container_extension': 'mkv'},
                     {'id': '11', 'episode_num': 1, 'title': '1 Contra Todos - S01E01 - Piloto [FHD]'},
-                    {'id': '12', 'episode_num': 2, 'title': '1 Contra Todos - S01E02'},
+                    {'id': '12', 'episode_num': 1028, 'title': '1 Contra Todos - S01E1028'},
                     {'id': '13', 'title': 'Extra A'},
                     {'id': '14', 'title': 'Extra B'},
                 ],
@@ -69,12 +69,22 @@ class EpisodeCatalogTests(unittest.TestCase):
         series = direct._token('device', 'current', 'series', '5', 'mp4')
         rows = direct.episodes('device', 'current', source, series)
         self.assertEqual([(r['season'], r['episode'], r['id'], r['name']) for r in rows],
-            [('1', '1', '11', 'Piloto'), ('1', '2', '12', '1 Contra Todos - S01E02'),
+            [('1', '1', '11', 'Piloto'), ('1', '1028', '12', '1 Contra Todos - S01E1028'),
              ('1', '', '13', 'Extra A'), ('1', '', '14', 'Extra B'), ('2', '1', '20', 'Outro piloto')])
         selected = direct.episodes('device', 'current', source, series, episode_id='10')
         self.assertEqual([r['id'] for r in selected], ['10'])
         self.assertTrue(direct.playback('device', 'current', source, selected[0]['token']).endswith('/10.mkv'))
         self.assertEqual(direct.episodes('device', 'current', source, series, episode_id='999'), [])
+
+    def test_long_coordinate_bounds_and_distinct_title(self):
+        from movie_details import episode_metadata
+        for code,season,num in [('S01E1027',1,1027),('T21 E1002',21,1002),
+                                ('21x1001',21,1001),('S00E999999',0,999999),
+                                ('Temporada 2 Episódio 12345',2,12345)]:
+            self.assertEqual(episode_metadata('One Piece '+code)[:3],('One Piece',season,num))
+        self.assertIsNone(episode_metadata('One Piece S01E1234567')[2])
+        self.assertIsNone(episode_metadata('One Piece S01E1001A')[2])
+        self.assertIsNone(episode_metadata('One Piece',{'episode_number':'1234567'})[2])
 
     def test_episode_original_arts_are_retained_only_for_authorized_grant_path(self):
         original='http://covers.example.org:8080/episode.webp?signature=private'

@@ -230,7 +230,7 @@ def rows(value,limit):
 
 def series_title(value):
     """Remove an episode suffix without merging different series/sequels."""
-    return re.split(r'(?i)[\s.\-_]+(?:[st]\d{1,3}\s*[ex]\d{1,3}|\d{1,3}x\d{1,3})(?:\b|[._\-])',
+    return re.split(r'(?i)[\s.\-_]+(?:[st]\d{1,3}\s*[ex]\d{1,6}|\d{1,3}x\d{1,6})(?:\b|[._\-])',
                     str(value or ''),maxsplit=1)[0].strip()
 
 
@@ -240,14 +240,14 @@ def series_title(value):
 # ("Série - Episódio 3", "Série Ep 03", "Série E03"): temporada fica
 # None (nunca inventada), mas episódio explícito + título identifica a
 # série para agrupar 1 card por série igual no Android e no MSX.
-_EPISODE_CODE = re.compile(r'(?:^|[\s._·:|\-\[(])(?:[ST]([0-9]{1,3})[ ._-]*(?:[EX]|EP\.?|EPIS[OÓ]DIO|EPISODE)\s*([0-9]{1,3})|([0-9]{1,3})x([0-9]{1,3})|(?:temporada|season)\s*([0-9]{1,3})[ ._:\-]+(?:epis[oó]dio|episode|ep\.?)\s*([0-9]{1,3})|(?:epis[oó]dio|episode|ep\.?|e)\s*([0-9]{1,3}))(?=$|[\s._·:|\-\])])', re.I)
-_EPISODE_LEAD = re.compile(r'^(?:(?:[ST][0-9]{1,3}[ ._-]*[EX][0-9]{1,3}|[0-9]{1,3}x[0-9]{1,3}|(?:epis[oó]dio\s*|E)[0-9]{1,3})(?=$|[\s._·:|\-])[\s._·:|\-]*)+', re.I)
+_EPISODE_CODE = re.compile(r'(?:^|[\s._·:|\-\[(])(?:[ST]([0-9]{1,3})[ ._-]*(?:[EX]|EP\.?|EPIS[OÓ]DIO|EPISODE)\s*([0-9]{1,6})|([0-9]{1,3})x([0-9]{1,6})|(?:temporada|season)\s*([0-9]{1,3})[ ._:\-]+(?:epis[oó]dio|episode|ep\.?)\s*([0-9]{1,6})|(?:epis[oó]dio|episode|ep\.?|e)\s*([0-9]{1,6}))(?=$|[\s._·:|\-\])])', re.I)
+_EPISODE_LEAD = re.compile(r'^(?:(?:[ST][0-9]{1,3}[ ._-]*[EX][0-9]{1,6}|[0-9]{1,3}x[0-9]{1,6}|(?:epis[oó]dio\s*|E)[0-9]{1,6})(?=$|[\s._·:|\-])[\s._·:|\-]*)+', re.I)
 _EPISODE_QUALITY = re.compile(r'(?:\s*[\[(]\s*(?:4k|uhd|2160p|fhd|1080p|720p|hd|hdr10|hdr|dv)\s*[)\]]|\s+(?:2160p|1080p|720p))$', re.I)
 
 
-def episode_number(value, minimum=0):
+def episode_number(value, minimum=0, *, digits=3):
     raw = str(value)
-    return int(raw) if re.fullmatch(r'[0-9]{1,3}', raw) and int(raw) >= minimum else None
+    return int(raw) if re.fullmatch(r'[0-9]{1,'+str(digits)+'}', raw) and int(raw) >= minimum else None
 
 
 def episode_metadata(name, fields=None):
@@ -271,12 +271,12 @@ def episode_metadata(name, fields=None):
             hit,source=locator,tvg_name
     title = str(fields.get('series_title') or fields.get('original_title') or '').strip()
     season = episode_number(fields.get('season_number'))
-    episode = episode_number(fields.get('episode_number'), 1)
+    episode = episode_number(fields.get('episode_number'), 1, digits=6)
     subtitle = str(fields.get('episode_title') or '').strip()
     if hit:
         title = title or source[:hit.start()].strip(' ._·:|-').rstrip('([ ').strip(' ._·:|-')
         if season is None: season = episode_number(hit[1] or hit[3] or hit[5])
-        if episode is None: episode = episode_number(hit[2] or hit[4] or hit[6] or hit[7], 1)
+        if episode is None: episode = episode_number(hit[2] or hit[4] or hit[6] or hit[7], 1, digits=6)
         subtitle = subtitle or source[hit.end():].strip(' ._·:|-')
         if subtitle in (']',')'):subtitle='' or (raw if source==tvg_name else '')
     subtitle = _EPISODE_LEAD.sub('', subtitle).strip()
