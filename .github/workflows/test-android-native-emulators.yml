@@ -1,0 +1,130 @@
+name: Android native emulator UI
+on:
+  pull_request:
+    branches: [android-tv-apk-v1]
+    paths:
+      - 'android-native/**'
+      - '.github/workflows/test-android-native-emulators.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: android-native-emulator-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  native-ui:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      WV_CI_USE_GOOGLE_CENTRAL_MIRROR: 'true'
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - name: Mobile API 35 journey
+            api: 35
+            # Official API 35 image and same hardware configuration as the
+            # passing playback job. The AOSP Pixel 5 VM repeatedly disappeared
+            # from ADB mid-instrumentation; the journey and viewport are unchanged.
+            target: google_apis
+            arch: x86_64
+            shape: phone
+            suite: journey
+          - name: Mobile API 35 playback
+            api: 35
+            target: google_apis
+            arch: x86_64
+            shape: phone
+            suite: player
+          - name: Tablet API 35 journey
+            api: 35
+            target: google_apis
+            arch: x86_64
+            shape: tablet
+            # Fresh emulator per suite; avoid cumulative GPU/codec state
+            # after player instrumentation on the tablet viewport.
+            suite: journey
+            # The runner has no CUDA host decoder and the goldfish H264
+            # decoder crashes the emulator after repeated intro playback.
+            # Keep actual guest MediaCodec video/audio and all assertions.
+            features: '-Vulkan,-HardwareDecoder'
+            # Tablet layout repeatedly loses its emulator surface with the
+            # default OpenGL translator. Use Google's supported ANGLE backend
+            # while retaining software rendering, same viewport and tests.
+            gpu: swangle
+          - name: Tablet API 35 playback
+            api: 35
+            target: google_apis
+            arch: x86_64
+            shape: tablet
+            suite: player
+          - name: Legacy Android TV API 22
+            api: 22
+            target: android-tv
+            arch: x86
+            shape: tv
+            profile: tv_1080p
+          - name: Modern Android TV API 36
+            api: 36
+            target: android-tv
+            arch: x86_64
+            shape: tv
+            profile: tv_1080p
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Prebuild app and test APK before starting emulator
+        run: ./android-tv/android/gradlew -p android-native --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Obtain exact existing preview for the side-by-side test
+        if: matrix.suite == 'journey' && matrix.shape == 'phone'
+        run: |
+          set -euo pipefail
+          old="$RUNNER_TEMP/whovision-preview4-2.0.18.apk"
+          curl -fLsS --retry 3 -o "$old" 'https://github.com/nogameml18-beep/msx/releases/download/native-preview-v2.0.18-b31/WhoVision-Native-preview.apk'
+          echo "e6727c66e7cb677f7ad2badd5140d86225b168389d2291c835d57f9c6a3e2ad2  $old" | sha256sum -c -
+          echo "WV_LEGACY_PREVIEW_APK=$old" >> "$GITHUB_ENV"
+      - name: Enable KVM for Android emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run native UI instrumented fixture tests
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          WV_TEST_SHAPE: ${{ matrix.shape }}
+          WV_TEST_SUITE: ${{ matrix.suite || 'all' }}
+        with:
+          api-level: ${{ matrix.api }}
+          target: ${{ matrix.target }}
+          arch: ${{ matrix.arch }}
+          profile: ${{ matrix.profile }}
+          cores: 2
+          ram-size: ${{ matrix.ram || '2048M' }}
+          emulator-options: "-no-window -gpu ${{ matrix.gpu || 'swiftshader' }} -feature ${{ matrix.features || '-Vulkan' }} -no-snapshot -noaudio -no-boot-anim"
+          disable-animations: true
+          script: bash android-native/ci/emulator_ui.sh
+      - name: Diagnose tablet emulator host failure
+        if: failure() && matrix.shape == 'tablet' && matrix.suite == 'journey'
+        run: |
+          free -m
+          (sudo dmesg | grep -Ei 'out of memory|oom|killed process|segfault|qemu' | tail -40) || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-ui-${{ matrix.api }}-${{ matrix.shape }}-${{ matrix.suite || 'all' }}
+          path: |
+            android-native/app/build/reports/androidTests/
+            android-native/app/build/outputs/androidTest-results/
+            android-native/app/build/outputs/androidTest/
+            android-native/app/build/native-ui-screenshots/
+          if-no-files-found: warn
+          retention-days: 7
