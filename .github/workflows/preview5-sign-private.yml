@@ -106,6 +106,14 @@ jobs:
               assert os.environ["UI_RUN"]=="51872062134"
               assert os.environ["ARTIFACT_ID"]=="17882331946"
               assert os.environ["APK_SHA"]=="12d79fd6c7e3d8576782b2236e95548f3d9fa7690e535b5be34c8608218fc8fc"
+          # Version 37 is restricted to the exact reviewed PR #302 candidate.
+          if os.environ["VERSION_CODE"]=="37":
+              candidate_branch="feat/native-preview5-premium-vod-menus-224"
+              assert os.environ["TESTED_COMMIT"]=="438eebaecbd984e42cc67e7443ffd96671924c95"
+              assert os.environ["BUILD_RUN"]=="51883297974"
+              assert os.environ["UI_RUN"]=="51883297856"
+              assert os.environ["ARTIFACT_ID"]=="17886467122"
+              assert os.environ["APK_SHA"]=="1cafe362379c2df5b27f8857b064abc48aa97e1b7d5ad9582e7483d8354b3dd5"
           for file, workflow in (("build.json",466160783), ("ui.json",466174206)):
               run=read(file)
               assert run["workflow_id"]==workflow
@@ -115,7 +123,7 @@ jobs:
               assert run["event"]=="pull_request" and run["status"]=="completed" and run["conclusion"]=="success"
           jobs=read("jobs.json")["jobs"]
           expected={"Mobile API 35 journey","Mobile API 35 playback","Tablet API 35","Legacy Android TV API 22","Modern Android TV API 36"}
-          if os.environ["VERSION_CODE"] in ("35","36"):
+          if os.environ["VERSION_CODE"] in ("35","36","37"):
               expected.remove("Tablet API 35")
               expected.update({"Tablet API 35 journey","Tablet API 35 playback"})
           assert {job["name"] for job in jobs if job["conclusion"]=="success"}==expected
@@ -163,6 +171,8 @@ jobs:
               assert "versionName='2.0.21-native-preview-debug'" in line
           if os.environ["VERSION_CODE"]=="35":
               assert "versionName='2.0.22-native-preview-debug'" in line
+          if os.environ["VERSION_CODE"]=="37":
+              assert "versionName='2.0.24-native-preview-debug'" in line
           assert re.search(r"^sdkVersion:'22'$",raw,re.M)
           PY
           echo "All CI, APK and recipient checks passed."
