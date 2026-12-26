@@ -839,7 +839,7 @@ function drawHome(){
   '<div><small>Vencem em 7 dias</small><strong>'+num(tvs.vencem_7d)+'</strong></div>'+
   '<div><small>Vencidas</small><strong>'+num(tvs.vencidas)+'</strong></div></div></section>'+
   '<section class="card"><div class="sectionHead"><div><h2>Para a fatura</h2><small>Contagem de agora; fecha no vencimento</small></div></div>'+
-  '<div class="homeGrid" style="margin-top:14px">'+mini('Ativos',num(f.ativos),'entram na cobrança')+
+  '<div class="homeGrid metrics" style="margin-top:14px">'+mini('Ativos',num(f.ativos),'entram na cobrança')+
   mini('Em teste',num(f.em_teste),'ainda sem 12 h de uso; não é cobrado')+
   mini('Anuais com crédito',num(f.anuais),'pagas com crédito; fora da fatura')+'</div></section>'+
   (precisa.length?'<section class="card"><h2>Precisa de você</h2><div class="inline" style="justify-content:space-between;margin-top:10px"><span><b style="font-size:1.6rem;color:var(--violet)">'+num(precisa.length)+'</b> sub-revendas com créditos acabando (menos de 5)</span>'+btn('Colocar','id="homeColocar"')+'</div></section>':'')+
