@@ -589,6 +589,26 @@ body #settingsModal .playerbar button{
   width:min(46vw,176px)!important;margin:0 auto!important}
  body.wvPhoneDevice .wvmd.wvmdTouch h1{font-size:26px!important;line-height:1.15!important}
 }
+/* pos-300 OSD/Diagnostico: rotulos contidos, sem scrollbar,
+   uma unica area rolavel opaca no Diagnostico. */
+body.wvPhoneDevice #play.wvFsTarget .wvLiveActions{
+ scrollbar-width:none!important;contain:paint}
+body.wvPhoneDevice #play.wvFsTarget .wvLiveActions::-webkit-scrollbar{display:none!important;width:0;height:0}
+body.wvPhoneDevice #play.wvFsTarget .wvLiveControl{overflow:hidden}
+body.wvPhoneDevice #play.wvFsTarget .wvLiveControlLabel{
+ white-space:nowrap!important;overflow:hidden!important;
+ text-overflow:ellipsis!important;min-height:15px!important}
+body.wvPhoneDevice #play.wvFsTarget #wvLiveDiagnostics{
+ overflow:hidden!important;background:#120d1d!important;contain:paint}
+body.wvPhoneDevice #play.wvFsTarget #wvLiveDiagnostics .wvLiveStats{
+ overflow-y:auto!important;-webkit-overflow-scrolling:touch;
+ overscroll-behavior:contain;min-height:0;contain:paint;
+ scrollbar-width:none}
+body.wvPhoneDevice #play.wvFsTarget #wvLiveDiagnostics .wvLiveStats::-webkit-scrollbar{display:none;width:0}
+body.wvPhoneDevice #play.wvFsTarget #wvLiveDiagnostics .wvLiveStats dt,
+body.wvPhoneDevice #play.wvFsTarget #wvLiveDiagnostics .wvLiveStats dd{
+ min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
 </style>
 """
 

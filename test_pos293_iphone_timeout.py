@@ -32,7 +32,7 @@ class Pos293Tests(unittest.TestCase):
     def test_rebuffer_cooldown_contagem_epg_ghosting(self):
         for name in ("server.py", "msx_classic.html"):
             src = (ROOT / name).read_text()
-            self.assertIn("Date.now()-(metric._wvRebufferAt||0)>20000", src, name)
+            self.assertIn("Date.now()-(metric._wvRebufferAt||0)>12000", src, name)
             self.assertIn("epgSettled=true;paintSchedule()\n  })", src, name)
         sheet = (ROOT / "cinema_mobile_live_sheet.py").read_text()
         self.assertIn(".wvUnifiedDialog{background:#0b0714!important", sheet)

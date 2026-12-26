@@ -10,7 +10,10 @@ class IosCongelamentoSafeArea(unittest.TestCase):
         for name, src in self.srcs.items():
             self.assertIn(marker, src, name)
     def test_ios_auto_hls_nativo(self):
-        self.both("format==='auto'&&/iPhone|iPad|iPod/i.test(navigator.userAgent||''))format='m3u8'")
+        self.both("function liveRequestedOutput(override)")
+        self.both("return 'm3u8'")
+        self.both("liveFormatArgs({seq:i.seq,relay_hls:true},override)")
+        self.both("liveFormatArgs({seq:item.seq,relay_hls:true})")
     def test_watchdog_frames_4s_sem_nudge(self):
         self.both('getVideoPlaybackQuality')
         self.both('now-moved>=4000')

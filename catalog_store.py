@@ -634,9 +634,6 @@ class CatalogStore:
                 ) WITHOUT ROWID;
             """)
         with self.connect() as db:
-            from vod_grouped_index import schema
-            schema(db)
-        with self.connect() as db:
             db.execute('CREATE INDEX IF NOT EXISTS cat_provider_age ON catalog_provider_metadata(version,seq) WHERE '+_ADULT_META_CANDIDATE)
         if 'kind_epoch' not in cols:
             # The bootstrap schema handles new databases. Serialize upgrades of
@@ -680,8 +677,6 @@ class CatalogStore:
             # MSX) são reconstruídos uma vez, sem mudar revisão/IDs.
             db.execute('DELETE FROM catalog_series_cards WHERE version=?',(key,))
             db.execute('DELETE FROM catalog_series_ready WHERE version=?',(key,))
-            db.execute('DELETE FROM catalog_vod_group_ready WHERE version=?',(key,))
-            db.execute('DELETE FROM catalog_vod_group_members WHERE version=?',(key,))
             if changed:
                 db.execute("""UPDATE catalog_items SET kind=(SELECT kind FROM wv_kind_changes WHERE seq=catalog_items.seq)
                     WHERE version=? AND seq IN (SELECT seq FROM wv_kind_changes)""",(key,))
@@ -1061,8 +1056,6 @@ class CatalogStore:
                 with db:
                     require_stage(db)
                     self._build_series_cards(db,key)
-                from vod_grouped_index import build_stage
-                build_stage(self,db,key,owner,require_stage,self.series_budget_guard)
                 if before_publish:before_publish(db)
                 with db:
                     require_stage(db)
@@ -1256,7 +1249,12 @@ class CatalogStore:
                 adults=self._metadata_adult_counts(db,a['storage_id'],group_series=group_series) if group_series else adults
                 for row in groups:
                     if not row['adult']:row['count']=max(0,row['count']-adults.get((row['kind'],row['category']),0))
-            result={'version':a['id'],'count':count,'groups':groups}
+            live_counts=dict(db.execute("""SELECT CASE WHEN lower(i.url) LIKE '%.m3u8%' THEN 'hls' WHEN lower(i.url) LIKE '%.ts%' THEN 'ts' ELSE 'other' END,COUNT(*) FROM catalog_items i WHERE i.version=? AND i.kind='live' GROUP BY 1""",(a['storage_id'],)))
+            ts_count=int(live_counts.get('ts',0));hls_count=int(live_counts.get('hls',0))
+            dominant='hls' if hls_count>ts_count else 'ts' if ts_count else 'unknown'
+            result={'version':a['id'],'count':count,'groups':groups,
+                    'live_format':{'dominant':dominant,'ts':ts_count,'hls':hls_count,
+                                   'mixed':bool(ts_count and hls_count)}}
             if group_series:
                 result['raw_count']=count
                 result['count']=sum(g['count'] for g in groups if not g.get('adult'))
