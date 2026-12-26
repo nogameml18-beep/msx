@@ -71,12 +71,12 @@ class MonthlyDayCredits(unittest.TestCase):
         with self.db:
             self.db.execute('BEGIN IMMEDIATE')
             result=credits.monthly_activate(self.db,dict(code=CODE,request_id='renewal-fixture-001'),'reseller:1',NOW,1)
-        self.assertEqual(result['expires'],shorter['expires']+30*86400)
-        self.assertEqual(credits.monthly_day_wallet(self.db,1)['available_days'],30)
+        self.assertEqual(result['expires'],max(shorter['expires'],NOW+365*86400))
+        self.assertEqual(credits.monthly_day_wallet(self.db,1)['available_days'],60)
         with self.db:
             self.db.execute('BEGIN IMMEDIATE')
             self.assertTrue(credits.monthly_activate(self.db,dict(code=CODE,request_id='renewal-fixture-001'),'reseller:1',NOW,1)['replayed'])
-        self.assertEqual(credits.monthly_day_wallet(self.db,1)['available_days'],30)
+        self.assertEqual(credits.monthly_day_wallet(self.db,1)['available_days'],60)
     def test_invoice_terms_conflict_and_blocked_expiry(self):
         with self.db:
             self.db.execute("INSERT INTO billing_terms VALUES(1,100,'active_network',10,?)",(NOW,))

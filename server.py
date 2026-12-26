@@ -19179,9 +19179,7 @@ class Handler(BaseHTTPRequestHandler):
                 if 'restore_playlist' in data and data['restore_playlist'] is not True:
                     raise ValueError('Confirmação de reconexão inválida')
                 if action=='renew':
-                    actor=('reseller:'+str(identity['id']) if identity['role']=='reseller' else
-                           'admin:'+str((c.execute('SELECT email FROM admin_identity WHERE singleton=1').fetchone() or {'email':'admin'})['email']))
-                    billing=credits.monthly_activate(c,{'code':code,'request_id':data.get('request_id')},actor,now,identity.get('group_id'))
+                    raise ValueError('Cliente não tem renovação: a ativação vale 1 ano e a cobrança é por ativos na fatura mensal da revenda.')
                 elif action=='reset_pin':
                     # Escopo já conferido acima: admin ou revenda dona do
                     # cliente (client_access + senha do MAC, se houver).
@@ -22542,6 +22540,8 @@ class Handler(BaseHTTPRequestHandler):
                             'pinned':bool(d['pinned']),'pin_order':order},
                             headers={'Cache-Control':'no-store'})
                     if action in ('expiry_quote','expiry_adjust'):
+                        raise ValueError('Validade do cliente é de 1 ano por ativação; ajuste de vencimento não existe no sistema de ativos.')
+                    if False:
                         required={'action','code','expected_expires','date'}
                         if action=='expiry_adjust':required.update({'request_id','quoted_expires','quoted_days'})
                         if not required<=set(d) or set(d)-required-{'mac_password','mac_passwords'}:

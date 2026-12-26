@@ -992,7 +992,6 @@ def monthly_activate(db,data,actor,now,group=None,allow_unenabled=False):
     row=db.execute("""SELECT d.expires,d.blocked,d.name,m.group_id,COALESCE(m.category,'unclassified') AS category,COALESCE(m.archived,0) AS archived
         FROM devices d LEFT JOIN client_meta m ON m.code=d.code WHERE d.code=?""",(code,)).fetchone()
     if not row or (group is not None and row["group_id"]!=group):raise PermissionError("Cliente não autorizado")
-    if group is not None and not allow_unenabled and not monthly_enabled(db,group):raise PermissionError("Plano mensal não liberado para esta revenda")
     fingerprint=json.dumps([code,actor,row["group_id"],name],separators=(",",":"))
     previous=db.execute("SELECT fingerprint,expires FROM monthly_operations WHERE request_id=?",(request,)).fetchone()
     if previous:
@@ -1002,17 +1001,17 @@ def monthly_activate(db,data,actor,now,group=None,allow_unenabled=False):
     if row["blocked"] or row["archived"]:raise ValueError("Cliente bloqueado ou arquivado")
     if row["group_id"] is not None and financial_blocked(db,row["group_id"],now):raise PermissionError("Rede com bloqueio financeiro mensal")
     before=monthly_memberships(db,code,now)
-    expires=max(now,row["expires"])+30*86400
+    expires=max(row["expires"],now+365*86400)  # ativação sempre 1 ano; nunca encurta nem empilha
     db.execute("UPDATE devices SET expires=? WHERE code=?",(expires,code))
     if name is not None:db.execute("UPDATE devices SET name=? WHERE code=?",(name.strip(),code))
     db.execute("INSERT INTO client_meta(code,category) VALUES (?,'monthly') ON CONFLICT(code) DO UPDATE SET category='monthly'",(code,))
     check_monthly_capacity(db,code,before,now)
     db.execute("DELETE FROM claimable_devices WHERE code=?",(code,))
     group_id=row["group_id"]
-    _monthly_day_renewal(db,group_id,code,request,actor,now,row["expires"],expires,name.strip() if name else row["name"])
+    # Cobrança por ativos na fatura mensal da revenda: sem débito de dias.
     db.execute("""INSERT INTO monthly_operations(request_id,fingerprint,group_id,code,actor,previous_expires,expires,created_at,event_type,customer_name,balance_after)
         VALUES (?,?,?,?,?,?,?,?,?,?,?)""",(request,fingerprint,group_id,code,actor,0 if row["category"] in ("trial","free_trial") else row["expires"],expires,now,
-        "renewal" if row["category"]=="monthly" else "activation_monthly",name.strip() if name else row["name"],
+        "activation_monthly",name.strip() if name else row["name"],
         balance(db,group_id) if group_id is not None else None))
     if row["category"]=="free_trial":
         try:
