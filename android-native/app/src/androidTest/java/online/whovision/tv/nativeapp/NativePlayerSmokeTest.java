@@ -258,7 +258,7 @@ public final class NativePlayerSmokeTest {
         }
         NativePlaybackPrefs prefs=new NativePlaybackPrefs(target,"preview","principal");
         try{
-            for(String file:new String[]{"wv-tracks-multi.mkv","wv-tracks-multi.ts","wv-tracks-master.m3u8","wv-dash.mpd"}){
+            for(String file:new String[]{"wv-tracks-multi.mkv","wv-tracks-multi.ts","wv-tracks-master.m3u8","wv-tracks-dash.mpd"}){
                 android.util.Log.i("WV_TrackTest","Testing actual container "+file);
                 boolean hasText=!file.endsWith(".ts")&&!file.endsWith(".mpd");prefs.rememberVodAudioLanguage(null);
                 NativePlayerActivity.installTestMediaFile(file);
@@ -341,7 +341,7 @@ public final class NativePlayerSmokeTest {
         assertEquals(2,prepared.size());
         NativeApi fake=new NativeApi((path,body,bearer)->new JSONObject());
         NativeApi.Session session=new NativeApi.Session("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-            NativeApi.json("status","active","catalog_mode","m3u","code","TRACKTEST228","expires",4102444800L));
+            NativeApi.json("status","active","catalog_v3",true,"revision","0123456789abcdef0123456789abcdef","catalog_mode","m3u","code","TRACKTEST228","expires",4102444800L));
         NativeLiveSession.install(fake,session,new JSONArray().put(NativeApi.json("kind","movie","seq",1,"name","Fixture")),0);
         NativeLiveSession.Holder holder=NativeLiveSession.get();
         holder.vodGrant=new NativeApi.LiveGrant(url,"auto",false,prepared,false);
